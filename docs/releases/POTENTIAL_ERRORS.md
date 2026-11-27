@@ -72,3 +72,47 @@ The two server corrections are in [PR #49](https://github.com/BorisDruzak/endpoi
   test CA, including wrong-signer rejection. Run the power-history route
   test with the fixture clock pinned and check the authenticated response,
   pagination, and cache header. [Failed run](https://github.com/BorisDruzak/endpoint_platform/actions/runs/45948539298)
+
+### Older Windows tests inherit services and Job restrictions from the runner
+
+- **Status** Fixture corrections from main are in the production hotfix branch.
+- **Observed** Six Setup tests reached the hosted service or user-session
+  boundary and failed with unavailable companion or service state. The
+  independent Support test also failed to start the isolated servicing
+  child. An enclosing runner Job can prevent that child from breaking away.
+- **Verify a fix** Stub host services and sessions only where they are outside
+  the test's scope. For Support, verify either a detached child or observed
+  breakaway refusal before any servicing call. [Failed run](https://github.com/BorisDruzak/endpoint_platform/actions/runs/45949078148)
+
+### Lost launcher pipe can leave a Windows 11 upgrade without an MSI result
+
+- **Status** Open. The point where the owner process exited or lost the pipe
+  is unverified.
+- **Observed** At 11:08:42 local time on NACH-ARH-SPEC-3, Windows 11 Pro 26H2
+  build 26300.9974, the 3.2.205 to 3.2.277 upgrade returned
+  `MSI_EVIDENCE_FAILED` / exit 21. Application event 1536 reports Win32
+  error 109 in the launcher's owner transport read. The old-package uninstall
+  journal remains `msi-executing`, with both staged records at `switching`.
+  The journal records the published 3.2.277 MSI hash. The last Console report
+  is 3.2.205 with installation ACK 1.
+- **Verify a fix** Reproduce on the same Windows edition and build with an
+  exact 3.2.205 source. Interrupt the owner pipe during the old-package
+  uninstall in an isolated Lab. Correlate the owner exit with Windows
+  Installer events and the protected journal. Require deterministic ownership
+  and verified recovery without replaying MSI while its outcome is unknown.
+  Preserve private identity and compare genuine WSS, user activity and
+  installation acknowledgements before and after recovery.
+
+### Recovered Setup can leave the independent Support service unavailable
+
+- **Status** Open. The affected upgrade and original install prerequisites
+  need comparison.
+- **Observed** C1-ARHIT-N has acknowledged 3.2.277 and reports fresh WSS and
+  active-user telemetry. Windows service lookup for `EndpointSupportAccess`
+  returned 1060. Console has no current Support report. The existing
+  Support installation receipt predates the upgrade and already reported
+  `unavailable` on the source.
+- **Verify a fix** Qualify an upgrade from a 3.2.205 source with an
+  unavailable Support component. Verify that the target either restores the
+  expected service and publishes a fresh independent report or records the
+  exact remaining prerequisite. Preserve explicit Support access policies.
