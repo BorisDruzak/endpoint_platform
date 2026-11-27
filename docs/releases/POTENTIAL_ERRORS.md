@@ -192,7 +192,15 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   stopped at the last host inspection. An authorized recovery must verify
   and restore the exact source or finish the exact target while retaining
   the original journal and attempt.
-- **Verify a fix** On the exact 3.2.205 MSI and Windows 10 build 19045.6456,
+- **Source evidence** Signed Setup verified native Foundation and Core
+  3.2.205 on Windows 10 Pro 22H2, build 19045.6456. On November 27 at 12:47
+  and 12:52, the original Observer fingerprint for all four private roles
+  and both pre-upgrade selectors matched. The data capture and compound
+  plan were `prepared`. The old uninstall fence was `msi-executing`, the
+  target child was `msi-starting`, and the protected original native exit
+  was empty. A separate restoration can validate the source using these
+  records. Previous MSI End still requires its own authenticated evidence.
+- **Verify a fix** On the exact 3.2.205 MSI and Windows 10 Pro 19045.6456,
   keep an ordinary browser connected through Native Messaging while starting
   the update. Check that staged Setup stops the installed Browser Bridge and
   that browser reconnects cannot leave its file busy when MSI removes it.
@@ -200,3 +208,41 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   On interruption, require a supported source restoration or target
   completion with preserved identity, fresh WSS and user telemetry, and slot
   release. Retain the hold whenever protected evidence remains incomplete.
+
+### Offline Windows 10 lab can fail before the source uninstall callback
+
+- **Status** Open on the isolated Windows 10 Enterprise Evaluation 19045.2006
+  fixture. Scope of the underlying Windows Installer error is unverified.
+- **Observed** An offline full clone of VM226 `primary205-accepted-offline`
+  ran the exact published 3.2.277 EXE with its installed 3.2.205 Browser Bridge
+  alive. On VM490 the verbose log recorded 1601 at `InstallInitialize` and
+  Application event 1043 recorded error 5 while ending the transaction.
+  Setup and the watchdog recovery returned 21. The original fence remained
+  `msi-starting`. MSI still reported source 3.2.205 installed and target
+  3.2.277 absent. The lab trial stopped before the A2-OOG-N file-in-use event.
+  [Windows Installer initialization errors](https://learn.microsoft.com/en-us/windows/win32/msi/initialization-errors)
+- **Evidence** The VM was shut down with its journals intact. The signed
+  Setup output, sanitized MSI log observations and recovery task receipt are
+  retained under `/ZFS-main/endpoint-a2-msi-lab-20261127` on `pve1`. The source
+  VM226 remained stopped.
+- **Verify a fix** Test the 1601 path on a matched source and Windows build.
+  Correlate the calling process, Windows Installer service and transaction
+  ownership across `InstallInitialize` and End. Confirm controlled source
+  restoration using authentic evidence and keep unresolved outcomes held.
+
+### 3.2.277 Console qualification does not retain the verified Windows edition
+
+- **Status** Coverage gap observed. Its relationship to the MSI exit is
+  unverified.
+- **Observed** A2-OOG-N is Windows 10 Pro 22H2, build 19045.6456. Console
+  showed a qualified 3.2.277 release and accepted a manual pilot from
+  Foundation 3.2.205. The published evidence records Windows 10 Enterprise
+  Evaluation for that build. The current qualification table keys the
+  proof by release, EXE digest and source Foundation. The live row's
+  current proof is linked to an assignment, with no edition or detailed
+  build field. [Publication evidence](windows-3.2.277-production.json)
+- **Verify a fix** Verify the edition and build of the active proof and the
+  devices eligible for ordinary rollout. Compare two devices on the same
+  source Foundation and base build with different Windows editions. The
+  Console should display the profile actually verified when distinguishing
+  qualified delivery from a new pilot.
