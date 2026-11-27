@@ -293,7 +293,8 @@ def main():
         with _windows_transaction(0), durable.installer_mutation_checkpoints(identity.assert_alive):
             result, inputs = _restore(paths, scope, identity, apply=mode == 'restore')
         if mode == 'restore':
-            result['runtime'] = _start_source(paths, scope['operation'], inputs['service_states'])
+            with durable.installer_mutation_checkpoints(identity.assert_alive):
+                result['runtime'] = _start_source(paths, scope['operation'], inputs['service_states'])
         print(stage._canonical(result).decode('utf-8'), flush=True)
         return 0
     finally:
