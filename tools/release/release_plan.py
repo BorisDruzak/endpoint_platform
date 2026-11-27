@@ -49,12 +49,20 @@ PACKAGED_INPUTS = {
     'browser_sensor': ('browser_sensor/', 'tools/register_browser_sensor_release.py', 'requirements/browser-sensor-release.txt'),
     'provider': ('endpoint_server/', 'deploy/server/', 'webapp/', 'alembic.ini', 'endpoint_contracts/', 'contracts/'),
 }
+# Operator-invoked Windows evidence and recovery inputs are reviewed separately
+# from the normal Setup/Core packages. Actual builder reachability still wins.
+WINDOWS_OPERATOR_INPUTS = (
+    'pc_agent/platform/windows/signed_interrupted_source.py',
+    'tools/canary/Collect-WindowsAgentPreflight.ps1',
+    'tools/support/Resolve-AdoptedSetupHold.ps1',
+)
 REVIEW_ONLY = ('docs/', 'tests/', 'pc_agent/docs/', 'pc_agent/tests/', 'tools/release/', 'tools/contracts/',
                'tools/keycloak/', 'tools/provision_ubuntu_server_pilot.py', 'tools/provision_ubuntu_server_pilot.sh',
                'tools/ubuntu_console_enrollment.py', 'tools/register_windows_setup_release.py', '.github/', 'PLANS.md', 'AGENTS.md', 'README.md',
                'pc_agent/AGENTS.md', 'pytest.ini', 'requirements-ci.txt',
                'tools/canary/install_alt_factory_offline.py', 'tools/canary/observe_alt_factory_offline.py',
-               'tools/canary/run_alt_factory_offline.py', 'tools/canary/staged_windows_update.py')
+               'tools/canary/run_alt_factory_offline.py', 'tools/canary/staged_windows_update.py',
+               *WINDOWS_OPERATOR_INPUTS)
 WINDOWS_PACKAGING_DOCS = ('packaging/windows/README.md', 'packaging/windows/support-openssh/QUALIFICATION.md')
 REVISION = re.compile(r'[0-9a-f]{40}')
 VERSION = re.compile(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)')

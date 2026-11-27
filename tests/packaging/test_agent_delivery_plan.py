@@ -116,6 +116,26 @@ def test_unknown_dependency_does_not_default_to_core(source):
     assert result['unclassified'] == ['pc_agent/logic/unclassified.py']
 
 
+def test_windows_operator_inputs_do_not_classify_neighboring_files(source):
+    root, _ = source
+    for path in (
+        'pc_agent/platform/windows/signed_interrupted_source.py',
+        'tools/canary/Collect-WindowsAgentPreflight.ps1',
+        'tools/support/Resolve-AdoptedSetupHold.ps1',
+    ):
+        write(root, path, '# Standalone operator entry point\n')
+    reviewed = plan(source, commit(root))
+    assert reviewed['state'] == 'planned'
+    assert reviewed['artifacts'] == []
+    unknown = ['pc_agent/platform/windows/unknown_recovery.py',
+               'tools/canary/UnknownPreflight.ps1', 'tools/support/UnknownHold.ps1']
+    for path in unknown:
+        write(root, path, '# No known owner\n')
+    result = plan(source, commit(root))
+    assert result['state'] == 'hold'
+    assert result['unclassified'] == unknown
+
+
 def test_standalone_lab_tooling_stays_out_of_agent_release(source):
     root, _ = source
     tools = ('install_alt_factory_offline.py', 'observe_alt_factory_offline.py', 'run_alt_factory_offline.py',
