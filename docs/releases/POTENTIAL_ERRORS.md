@@ -162,8 +162,9 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### A running Browser Bridge can hold the 3.2.277 upgrade during MSI uninstall
 
-- **Status** The original A2-OOG-N assignment closed after verified
-  source restoration. A new bounded test uses the same published 3.2.277.
+- **Status** The original A2-OOG-N assignment closed after verified source
+  restoration. A separate assignment of the same published 3.2.277 applied
+  at 14:36:52 local with native exit 0.
 - **Observed** On November 27, the 3.2.205 to 3.2.277 assignment
   `b41650b7-2ad2-496b-ae9c-f853bd3b5200` returned exit 21 at 12:05 local
   time. The protected stage remained `switching` for operation
@@ -192,6 +193,16 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   before and after the probe. The predecessor record for 3.2.205 matches
   its archived Complete marker byte for byte. Its Ready file also matches
   the digest recorded by that marker.
+- **Production retry** A signed helper stopped the exact old Browser Bridge
+  before and during the switch. It exited when MSI replaced the source
+  executable and a target Browser Bridge started. Assignment
+  `d819bc62-e207-49e6-8e42-2c3cda6fc261` recorded installation ACK 2,
+  182.178 seconds of stable Core, companions and WSS, fresh active-user
+  telemetry and preservation of all four private identity roles. Observer
+  1.0.13 reported ready with Core and Foundation 3.2.277. Console reported
+  zero occupied slots after acceptance. Both assignments used the same
+  published artifact. The five temporary tasks were disabled and their
+  signed files archived after acceptance.
 - **Recovery** The existing SYSTEM recovery task was checked against its
   protected XML digest and signed cached inputs. It ran at 12:08 with the
   MSI execution mutex free and returned 21 after `inspect-compound`.
