@@ -12,6 +12,58 @@ _USER_SENSOR_EXECUTABLE_NAME = "EndpointUserSensor.exe"
 _BROWSER_BRIDGE_EXECUTABLE_NAME = "EndpointBrowserBridge.exe"
 
 
+class _ProcessEntry(ctypes.Structure):
+    _fields_ = [
+        ("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD),
+        ("heap", ctypes.c_size_t), ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
+        ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD),
+        ("name", wintypes.WCHAR * 260),
+    ]
+
+
+def read_process_images(names: frozenset[str]) -> list[tuple[str, str | None]]:
+    """Read matching images across all sessions without opening unrelated processes."""
+    import win32api
+    import win32con
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateToolhelp32Snapshot
+    create.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    create.restype = wintypes.HANDLE
+    first, next_entry = kernel.Process32FirstW, kernel.Process32NextW
+    for enum in (first, next_entry):
+        enum.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry)]
+        enum.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    snapshot = create(2, 0)  # TH32CS_SNAPPROCESS
+    if snapshot == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    images = []
+    try:
+        entry = _ProcessEntry()
+        entry.size = ctypes.sizeof(entry)
+        more = first(snapshot, ctypes.byref(entry))
+        while more:
+            name = entry.name.casefold()
+            if name in names:
+                handle = None
+                try:
+                    handle = win32api.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, entry.pid)
+                    images.append((name, _process_path(handle)))
+                except (win32api.error, OSError) as error:
+                    if getattr(error, "winerror", None) != 87:  # Process no longer exists.
+                        images.append((name, None))
+                finally:
+                    if handle is not None:
+                        handle.Close()
+            more = next_entry(snapshot, ctypes.byref(entry))
+        if ctypes.get_last_error() != 18:  # ERROR_NO_MORE_FILES
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.CloseHandle(snapshot)
+    return images
+
+
 def _process_path(handle) -> str:
     # QueryFullProcessImageName supports limited query rights on Server 2012 R2.
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)

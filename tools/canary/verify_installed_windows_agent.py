@@ -373,6 +373,10 @@ def _validate_fleet_facts(
         version_tuple(facts["target_version"])
     except (ValueError, TypeError):
         raise WindowsPreflightError("fleet target is invalid") from None
+    if facts["eligibility"] == "LEGACY_BROWSER_ACTIVE":
+        raise WindowsPreflightError("LEGACY_BROWSER_ACTIVE: Close Chrome and Yandex Browser in all sessions, then rerun preflight.")
+    if facts["eligibility"] == "LEGACY_BROWSER_STATE_UNKNOWN":
+        raise WindowsPreflightError("LEGACY_BROWSER_STATE_UNKNOWN: Browser state could not be verified. Rerun elevated preflight before updating.")
     if not isinstance(facts["eligibility"], str) or facts["eligibility"] not in {
         "ALREADY_CURRENT",
         "READY_FOR_SETUP_UPGRADE",

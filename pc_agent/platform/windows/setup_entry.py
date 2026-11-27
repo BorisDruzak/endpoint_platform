@@ -72,6 +72,7 @@ EXIT_REPAIR_REQUIRED = 60
 EXIT_UPDATE_IN_PROGRESS = 61
 EXIT_SUPPORT_CLEANUP_INCOMPLETE = 68
 EXIT_OBSERVER_CLEANUP_INCOMPLETE = 69
+_LEGACY_BROWSER_EXITS = {70: "LEGACY_BROWSER_ACTIVE", 71: "LEGACY_BROWSER_STATE_UNKNOWN"}
 _UNINSTALL_CLEANUP_COMPONENTS = {
     EXIT_SUPPORT_CLEANUP_INCOMPLETE: "SUPPORT",
     EXIT_OBSERVER_CLEANUP_INCOMPLETE: "OBSERVER",
@@ -279,6 +280,8 @@ def _install_embedded_msi(
         )
     except OSError as error:
         raise SetupInstallError("MSI_EVIDENCE_FAILED") from error
+    if completed.returncode == EXIT_REPAIR_REQUIRED:
+        raise SetupInstallError('RECOVERY_REQUIRED')
     if completed.returncode == 61:
         raise SetupInstallError("UPDATE_IN_PROGRESS")
     if completed.returncode == 62:
@@ -289,6 +292,8 @@ def _install_embedded_msi(
         raise SetupInstallError("SETUP_PUBLISHER_UNTRUSTED")
     if completed.returncode == 65 and recover_failed_core:
         raise SetupInstallError("FAILED_CORE_RECOVERY_INELIGIBLE")
+    if completed.returncode in _LEGACY_BROWSER_EXITS:
+        raise SetupInstallError(_LEGACY_BROWSER_EXITS[completed.returncode])
     if completed.returncode == EXIT_PREFLIGHT_FAILED and inventory_fresh_only:
         raise SetupInstallError("INVENTORY_ASSIGNMENT_INELIGIBLE")
     if completed.returncode not in (0,67,3010,1641) and completed.returncode not in _UNINSTALL_CLEANUP_COMPONENTS:
@@ -1191,6 +1196,12 @@ def _show_result_dialog(status: str, code: int, detail: str) -> None:
     elif status in {"WAITING_APPROVAL", "REVIEW_REQUIRED"}:
         message = "Установка ожидает решения администратора."
         icon = 0x30  # MB_ICONWARNING
+    elif status == "PREFLIGHT_FAILED" and detail == _LEGACY_BROWSER_EXITS.get(code):
+        if code == 70:
+            message = "Закройте Chrome и Яндекс Браузер во всех сеансах Windows и повторите запуск Setup."
+        else:
+            message = "Не удалось проверить, закрыты ли браузеры. Закройте Chrome и Яндекс Браузер во всех сеансах Windows и повторите запуск Setup от имени администратора."
+        icon = 0x30  # MB_ICONWARNING
     elif status == "OBSERVER_CLEANUP_INCOMPLETE":
         message = "Endpoint Agent удалён. Требуется завершить очистку задачи EndpointSetupUpdater."
         icon = 0x30  # MB_ICONWARNING
@@ -1579,6 +1590,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = collect_fleet_preflight(
                 paths, config["installer_version"], setup_package=resources / "EndpointAgent.msi"
             )
+            if result["eligibility"] == "READY_FOR_SETUP_UPGRADE":
+                from pc_agent.platform.windows.browser_status import legacy_browser_upgrade_block
+
+                blocked = legacy_browser_upgrade_block(paths, result.get("foundation"), config["installer_version"])
+                if blocked:
+                    result["eligibility"] = blocked
             if getattr(sys, "frozen", False) and result["eligibility"] == "READY_FOR_SETUP_UPGRADE":
                 from pc_agent.platform.windows.native_setup_observer import (
                     ObserverArchiveFormatError, preflight_core_archive_observer,
@@ -1706,6 +1723,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             recovery_operation=recovery_operation,
             msi_path=resources / "EndpointAgent.msi",
         )
+        if (needs_msi and installed_version == "3.2.205" and not interrupted_setup
+                and recovery_operation is None and not args.recover_failed_core
+                and _is_strictly_newer_version(config.installer_version, installed_version)):
+            from pc_agent.platform.windows.browser_status import legacy_browser_upgrade_block
+            from pc_agent.platform.windows.installation_provenance import verified_foundation_release
+
+            blocked = legacy_browser_upgrade_block(paths, verified_foundation_release(paths), config.installer_version)
+            for exit_code, detail in _LEGACY_BROWSER_EXITS.items():
+                if blocked == detail:
+                    return _complete(args, data_root, status="PREFLIGHT_FAILED", code=exit_code,
+                                     stage="PREFLIGHT", detail=detail)
         if needs_msi:
             _require_setup_disk(resources / "EndpointAgent.msi")
     except UpdateInProgress:
@@ -1752,14 +1780,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if recovery_operation == 'uninstall':
                     return _complete(args,data_root,status='UNINSTALLED',code=EXIT_SUCCESS,stage='MSI',detail='UNINSTALLED')
             except SetupInstallError as error:
+                for exit_code, detail in _LEGACY_BROWSER_EXITS.items():
+                    if error.detail == detail:
+                        return _complete(args, data_root, status="PREFLIGHT_FAILED", code=exit_code,
+                                         stage="PREFLIGHT", detail=detail)
                 if args.recover_failed_core and error.detail == "FAILED_CORE_RECOVERY_INELIGIBLE":
                     return _complete(args, data_root, status="PREFLIGHT_FAILED", code=EXIT_PREFLIGHT_FAILED,
                                      stage="PREFLIGHT", detail=error.detail)
                 return _complete(
                     args,
                     data_root,
-                    status=("UPDATE_IN_PROGRESS" if error.detail == "UPDATE_IN_PROGRESS" else "REPAIR_REQUIRED" if error.detail == "UPDATE_STATE_INVALID" else "INSTALL_FAILED"),
-                    code=(EXIT_UPDATE_IN_PROGRESS if error.detail == "UPDATE_IN_PROGRESS" else EXIT_REPAIR_REQUIRED if error.detail == "UPDATE_STATE_INVALID" else EXIT_INSTALL_FAILED),
+                    status=("UPDATE_IN_PROGRESS" if error.detail == "UPDATE_IN_PROGRESS" else "REPAIR_REQUIRED" if error.detail in {"UPDATE_STATE_INVALID", "RECOVERY_REQUIRED"} else "INSTALL_FAILED"),
+                    code=(EXIT_UPDATE_IN_PROGRESS if error.detail == "UPDATE_IN_PROGRESS" else EXIT_REPAIR_REQUIRED if error.detail in {"UPDATE_STATE_INVALID", "RECOVERY_REQUIRED"} else EXIT_INSTALL_FAILED),
                     stage="MSI",
                     detail=error.detail,
                 )

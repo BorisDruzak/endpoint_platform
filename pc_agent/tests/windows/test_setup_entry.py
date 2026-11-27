@@ -1917,6 +1917,82 @@ def test_accepted_native_upgrade_attempts_support_before_core_health_check(monke
     assert result['status'] == 'unavailable'
 
 
+@pytest.mark.parametrize(('processes', 'detail', 'exit_code'), [
+    ([{'name': 'chrome.exe', 'exe': r'C:\Program Files\Google\Chrome\Application\chrome.exe'}],
+     'LEGACY_BROWSER_ACTIVE', 70),
+    ([{'name': 'browser.exe', 'exe': None}], 'LEGACY_BROWSER_STATE_UNKNOWN', 71),
+])
+@pytest.mark.parametrize('mode', ['--quiet', '--preflight'])
+def test_legacy_browser_gate_at_setup_entry(tmp_path, monkeypatch, capsys, processes, detail, exit_code, mode):
+    from pc_agent.platform.windows import browser_status, fleet_preflight, installation_provenance, native_setup_observer
+
+    foundation = {'version': '3.2.205',
+                  'package_sha256': '689e1d9dc0dcbd0e1943e98f27cfa88cc36fe99dbf9316e58e54d4292a1fc26f'}
+    _write_public_payload(tmp_path)
+    monkeypatch.setattr(setup_entry.sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(setup_entry, '_data_root', lambda: tmp_path / 'data')
+    monkeypatch.setattr(setup_entry, '_resource_root', lambda: tmp_path)
+    monkeypatch.setattr(setup_entry, '_read_public_setup_config', lambda *_: {
+        'installer_version': '3.2.280', 'installer_release_id': '3.2.280',
+        'endpoint_origin': 'https://endpoint.sosnadmin.local',
+    })
+    monkeypatch.setattr(setup_entry, '_classify_installation_state', lambda *_a, **_kw: 'valid')
+    monkeypatch.setattr(setup_entry, '_installed_msi_version', lambda: '3.2.205')
+    monkeypatch.setattr(setup_entry, '_verify_embedded_msi', lambda *_: (None, None))
+    monkeypatch.setattr(setup_entry, '_embedded_recovery_operation', lambda *_: None)
+    monkeypatch.setattr(native_setup_observer, 'preflight_core_archive_observer', lambda *_: None)
+    monkeypatch.setattr(setup_entry, '_require_setup_disk', lambda *_: None)
+    monkeypatch.setattr(installation_provenance, 'verified_foundation_release', lambda *_: foundation)
+    monkeypatch.setattr(fleet_preflight, 'collect_fleet_preflight',
+                        lambda *_a, **_kw: {'eligibility': 'READY_FOR_SETUP_UPGRADE', 'foundation': foundation})
+    monkeypatch.setattr(browser_status, 'read_process_images',
+                        lambda _: [(process['name'], process['exe']) for process in processes])
+    monkeypatch.setattr(setup_entry, '_install_embedded_msi', lambda *_: pytest.fail('native Setup started'))
+    if mode == '--preflight':
+        assert setup_entry.main([mode]) == 0
+        assert json.loads(capsys.readouterr().out)['eligibility'] == detail
+    else:
+        assert setup_entry.main([mode]) == exit_code
+        result = json.loads((tmp_path / 'diagnostics/install-result.json').read_text())
+        assert result['stage'] == 'PREFLIGHT' and result['detail'] == detail
+
+
+@pytest.mark.parametrize(('name', 'path', 'detail'), [
+    ('browser.exe', r'C:\Users\example\AppData\Local\Yandex\YandexBrowser\Application\browser.exe',
+     'LEGACY_BROWSER_ACTIVE'),
+    ('EndpointBrowserBridge.exe', r'C:\Program Files\Endpoint Platform\Agent\EndpointBrowserBridge.exe',
+     'LEGACY_BROWSER_ACTIVE'),
+    ('EndpointBrowserBridge.exe', r'C:\Temp\EndpointBrowserBridge.exe', None),
+    ('chrome.exe', r'C:\Portable\Chrome.exe', 'LEGACY_BROWSER_STATE_UNKNOWN'),
+    ('browser.exe', r'D:\Nonstandard\browser.exe', 'LEGACY_BROWSER_STATE_UNKNOWN'),
+    ('msedge.exe', r'C:\Program Files\Microsoft\Edge\Application\msedge.exe', None),
+    ('EndpointBrowserBridge.exe', None, 'LEGACY_BROWSER_STATE_UNKNOWN'),
+    (None, None, 'LEGACY_BROWSER_STATE_UNKNOWN'),
+])
+def test_legacy_browser_gate_classifies_any_session_by_image(monkeypatch, name, path, detail):
+    from pathlib import PureWindowsPath
+    from pc_agent.platform.windows import browser_status
+
+    foundation = {'version': '3.2.205',
+                  'package_sha256': '689e1d9dc0dcbd0e1943e98f27cfa88cc36fe99dbf9316e58e54d4292a1fc26f'}
+    root = SimpleNamespace(install_root=PureWindowsPath(r'C:\Program Files\Endpoint Platform\Agent'))
+    monkeypatch.setattr(browser_status, 'read_process_images',
+                        lambda _: [(name.casefold() if name is not None else None, path)])
+    assert browser_status.legacy_browser_upgrade_block(root, foundation, '3.2.280') == detail
+    assert browser_status.legacy_browser_upgrade_block(root, foundation, '3.2.205') is None
+    assert browser_status.legacy_browser_upgrade_block(root, {**foundation, 'package_sha256': 'a' * 64}, '3.2.280') is None
+
+
+@pytest.mark.parametrize(('exit_code', 'detail'), [(70, 'LEGACY_BROWSER_ACTIVE'),
+                                                   (71, 'LEGACY_BROWSER_STATE_UNKNOWN')])
+def test_late_unowned_wrapper_browser_admission_maps_exact_reason(tmp_path, monkeypatch, exit_code, detail):
+    _write_public_payload(tmp_path)
+    monkeypatch.setattr(setup_entry.subprocess, 'run', lambda *_a, **_kw: SimpleNamespace(returncode=exit_code))
+    with pytest.raises(setup_entry.SetupInstallError) as failure:
+        setup_entry._install_embedded_msi(tmp_path / 'EndpointAgent.msi')
+    assert failure.value.detail == detail
+
+
 def test_fresh_provisioner_reports_support_failure_separately_without_changing_success(tmp_path):
     config=SetupConfig(endpoint_origin='https://endpoint.sosnadmin.local',ca_file=tmp_path/'ca.pem',
         installer_version='1.0.0',installer_release_id='1.0.0')
@@ -1998,6 +2074,15 @@ def test_operator_failed_core_wrapper_ineligibility_is_bounded(tmp_path, monkeyp
     with pytest.raises(setup_entry.SetupInstallError) as failure:
         setup_entry._install_embedded_msi(tmp_path/'EndpointAgent.msi', recover_failed_core=True)
     assert failure.value.detail == 'FAILED_CORE_RECOVERY_INELIGIBLE'
+
+def test_owned_legacy_browser_hold_requires_recovery(tmp_path, monkeypatch):
+    _write_public_payload(tmp_path)
+    monkeypatch.setattr(setup_entry.subprocess, "run",
+                        lambda *_args, **_kw: SimpleNamespace(returncode=60))
+    with pytest.raises(setup_entry.SetupInstallError) as failure:
+        setup_entry._install_embedded_msi(tmp_path / "EndpointAgent.msi")
+    assert failure.value.detail == "RECOVERY_REQUIRED"
+
 
 @pytest.mark.parametrize("frozen", [True, False])
 def test_setup_admits_wrapper_media_on_cache_volume(tmp_path, monkeypatch, frozen):

@@ -8,14 +8,14 @@ import pytest
 
 @pytest.mark.skipif(os.name!='nt',reason='actual PowerShell orchestration')
 @pytest.mark.parametrize('case',['commit','old-failure','old-1601','old-1601-prepared','old-1601-metrics-unavailable','new-failure','old-reboot','new-reboot','pump-loss','end-failure','publication-loss',
-    'repair-commit','repair-failure','repair-publication-loss','replacement-recovery','prepared-commit','finalize-failure'])
+    'late-legacy-browser','late-legacy-unknown','legacy-replacement-recovery','repair-commit','repair-failure','repair-publication-loss','replacement-recovery','prepared-commit','finalize-failure'])
 def test_compound_wrapper_never_finalizes_failed_or_unsettled_native_work(tmp_path,case):
     source=Path(__file__).resolve().parents[2]/'packaging/windows/Install-EndpointAgentCanary.ps1'
     script=tmp_path/'compound.ps1'
     script.write_text(r'''param($Source,$Case)
 $ErrorActionPreference='Stop';$tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($Source,[ref]$tokens,[ref]$errors)
-foreach($name in @('Initialize-InstallerBridgeTypes','Invoke-CompoundFoundationUpgrade')){
+foreach($name in @('Initialize-InstallerBridgeTypes','Assert-LegacyBrowserRemovalStillSafe','Invoke-CompoundFoundationUpgrade')){
  $node=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
  if($null -eq $node){throw 'compound orchestration is missing'}
  Invoke-Expression $node.Extent.Text
@@ -53,7 +53,7 @@ if($Case -eq 'old-1601-metrics-unavailable'){$script:metricsRoot=Join-Path $scri
 $script:metricsBeforeAbort=@()
 function Bridge($id,$session,$package,$hash,$op){
  $policy=[EndpointInstallerBridge.Policy]::new($id,$session,$package,$op,$owner,$hash,[byte[]](1..32));$policy.MarkQuiescent()
- if($Case -eq 'replacement-recovery' -or ($Case.StartsWith('repair-') -and $op -eq 'install')){$policy.Recovery=$true}
+ if($Case -in @('replacement-recovery','legacy-replacement-recovery') -or ($Case.StartsWith('repair-') -and $op -eq 'install')){$policy.Recovery=$true}
  $peer=[EndpointInstallerBridge.Identity]::new($(if($op -eq 'uninstall'){200}else{201}),2000,$hash,'S-1-5-18',$true)
  $policy.RegisterHelper($peer,'prepare')
  foreach($action in @('begin','complete')){$grant=$policy.Issue($peer,'prepare',$action,('9'*64),$session);$policy.Accept($peer,$grant,$policy.Sign('request',$grant))|Out-Null}
@@ -61,19 +61,20 @@ function Bridge($id,$session,$package,$hash,$op){
  return @{Policy=$policy;Owner=$owner;Channel=$channel;Peers=@();SessionId=$session;TransactionId=$id;
   Capability=@{compound=@{upgrade_id='55555555-5555-4555-8555-555555555555'};package=@{source_revision=('a'*40)}}}
 }
-$old=Bridge '11111111-1111-4111-8111-111111111111' '22222222-2222-4222-8222-222222222222' ('b'*64) ('c'*64) 'uninstall'
+$oldHash=if($Case -in @('late-legacy-browser','late-legacy-unknown','legacy-replacement-recovery')){'689e1d9dc0dcbd0e1943e98f27cfa88cc36fe99dbf9316e58e54d4292a1fc26f'}else{'b'*64}
+$old=Bridge '11111111-1111-4111-8111-111111111111' '22222222-2222-4222-8222-222222222222' $oldHash ('c'*64) 'uninstall'
 $new=Bridge '33333333-3333-4333-8333-333333333333' '44444444-4444-4444-8444-444444444444' ('d'*64) ('e'*64) 'install'
 $seed=$null
-if($Case -in @('prepared-commit','old-1601-prepared')){
+if($Case -in @('prepared-commit','old-1601-prepared','late-legacy-browser','late-legacy-unknown')){
  $seed=$old
  $seed.Policy.MarkHelperExited(([EndpointInstallerBridge.Identity]::new(200,2000,('c'*64),'S-1-5-18',$true)),0)
  $seed.Policy.SealPreparedRemoval()
- $old=Bridge $seed.TransactionId '66666666-6666-4666-8666-666666666666' ('b'*64) ('c'*64) 'uninstall'
+ $old=Bridge $seed.TransactionId '66666666-6666-4666-8666-666666666666' $oldHash ('c'*64) 'uninstall'
  $old.Policy.Recovery=$true
  $new.Capability.compound.prepared_old=@{source=@{session_id=$seed.SessionId}}
 }
 $mode='fresh'
-if($Case.StartsWith('repair-')){$mode='repair-successor'}elseif($Case -eq 'replacement-recovery'){$mode='replace-foundation'}
+if($Case.StartsWith('repair-')){$mode='repair-successor'}elseif($Case -in @('replacement-recovery','legacy-replacement-recovery')){$mode='replace-foundation'}
 if($mode -ne 'fresh'){$new.Capability.recovery=$true;$new.Capability.compound.recovery=@{mode=$mode};$new.Capability.compound.old=@{package=@{package_sha256=('b'*64)}}}
 $global:driver=[pscustomobject]@{PendingTask=$null;HasNativeTransaction=$false;DiagnosticOwnerPid=100;
  DiagnosticOldResult=$(if($Case -like 'old-1601*'){1601}elseif($Case -eq 'old-failure'){1603}elseif($Case -eq 'old-reboot'){3010});
@@ -102,12 +103,25 @@ function New-InstallerConversation {param($Bridge,$Launched,$Phase,$Native)retur
 function Invoke-CompoundNativePump {if($Case -eq 'pump-loss'){throw 'OWNER_AUTH_FAILED'};$global:events.Add('pump')}
 function Invoke-InstallerHelper {param($Bridge,$Phase)$global:events.Add($Phase);if($Phase -eq 'compound-finalize' -and $Case -eq 'finalize-failure'){throw 'PROVENANCE_CONFLICT'};if($Phase -in @('compound-complete','compound-finalize')){
  return @{result='compound-ready';marker=@{upgrade_id=$Bridge.Capability.compound.upgrade_id;new_transaction_id=$Bridge.TransactionId;
- old_package_sha256=('b'*64);new_package_sha256=('d'*64);successor_product_code='{22222222-2222-4222-8222-222222222222}';source_revision=('a'*40);ready_sha256=('f'*64)}}}}
+ old_package_sha256=$oldHash;new_package_sha256=('d'*64);successor_product_code='{22222222-2222-4222-8222-222222222222}';source_revision=('a'*40);ready_sha256=('f'*64)}}}}
+$script:lateRemovalChecks=0
+function Get-Process {
+ [CmdletBinding()]param()
+ $script:lateRemovalChecks++
+ if($Case -eq 'late-legacy-unknown'){throw 'unavailable'}
+ return [pscustomobject]@{ProcessName='chrome'}
+}
 $failed=$false
 try{Invoke-CompoundFoundationUpgrade -OldBridge $(if($mode -eq 'repair-successor'){$null}else{$old}) -NewBridge $new -PreparedOldBridge $seed -OldMedia $null -NewMedia $null -SuccessorProduct '{22222222-2222-4222-8222-222222222222}' -Mode $mode -StateRoot $script:metricsRoot|Out-Null}catch{$failed=$true;$failure=$_.Exception.Message}
 if($Case -in @('commit','prepared-commit')){
  if($failed -or [string]::Join(',',@($events)) -cne 'begin,old,pump,compound-old-returned,new,pump,compound-new-returned,end,pump,compound-finalize,published,disposed'){throw 'combined finalization order differs'}
-}elseif($Case -eq 'replacement-recovery'){
+}elseif($Case -in @('late-legacy-browser','late-legacy-unknown')){
+ if(!$failed -or $failure -cne 'OWNED_LEGACY_BROWSER_HOLD' -or $script:lateRemovalChecks -ne 1 -or
+    [string]::Join(',',@($events)) -cne 'channel-closed,channel-closed,disposed'){
+  throw 'late browser admission must keep recovery ownership without any MSI call'
+ }
+}elseif($Case -in @('replacement-recovery','legacy-replacement-recovery')){
+ if($script:lateRemovalChecks -ne 0){throw 'browser guard intervened in recovery'}
  if($failed -or [string]::Join(',',@($events)) -cne 'begin,old,pump,compound-old-returned,new,pump,compound-new-returned,end,pump,compound-commit,compound-retire,reconcile,finish,compound-complete,published,disposed'){throw 'native/finalization order differs'}
 }elseif($Case -eq 'repair-commit'){
  if($failed -or [string]::Join(',',@($events)) -cne 'begin,new,pump,compound-repair-returned,end,pump,compound-repair-commit,compound-retire,reconcile,finish,compound-complete,published,disposed'){throw 'successor-only repair enlisted fictitious old work'}
@@ -143,6 +157,10 @@ Write-Output 'passed'
 ''',encoding='utf-8')
     result=subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-File',str(script),str(source),case],capture_output=True,text=True,timeout=25)
     assert result.returncode==0,result.stderr
-    assert result.stdout.strip()=='passed'
+    expected_stdout = {
+        'late-legacy-browser': 'WARNING: LEGACY_BROWSER_ACTIVE_OR_UNCLASSIFIED\npassed',
+        'late-legacy-unknown': 'WARNING: LEGACY_BROWSER_STATE_UNKNOWN\npassed',
+    }.get(case, 'passed')
+    assert result.stdout.strip() == expected_stdout
     early_records = list(tmp_path.glob('owner-old-msi-result-*.json'))
     assert len(early_records) == (1 if case in {'old-1601', 'old-1601-prepared', 'old-failure', 'old-reboot'} else 0)

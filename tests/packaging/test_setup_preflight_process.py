@@ -184,3 +184,44 @@ if(($script:stages -join ',') -ne 'admit-auto,old-owned-quarantine,old-authentic
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='actual PowerShell wrapper admission')
+@pytest.mark.parametrize(('mode', 'held', 'reason', 'code'), [
+    ('Install', False, 'LEGACY_BROWSER_ACTIVE', 70),
+    ('install', False, 'LEGACY_BROWSER_ACTIVE', 70),
+    ('Install', False, 'LEGACY_BROWSER_STATE_UNKNOWN', 71),
+    ('Install', True, 'LEGACY_BROWSER_ACTIVE', 0),
+    ('RecoverInterruptedInstall', True, 'LEGACY_BROWSER_ACTIVE', 0),
+])
+def test_wrapper_browser_guard_precedes_native_mutations(tmp_path, mode, held, reason, code):
+    harness = tmp_path / 'browser-admission.ps1'
+    harness.write_text(r"""
+param($path,$Operation,$Held,$Reason)
+$ErrorActionPreference='Stop'
+$tokens=$null;$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)
+if($errors.Count){throw 'wrapper did not parse'}
+$guard=$ast.Find({param($n)
+ $n -is [Management.Automation.Language.IfStatementAst] -and
+ $n.Clauses[0].Item1.Extent.Text.Contains('legacy_browser_admission')
+},$true)
+if($null -eq $guard){throw 'browser admission guard missing'}
+$source=[IO.File]::ReadAllText($path)
+foreach($mutation in @('$bridge=Invoke-StagedOnlinePreparation -Bridge', 'Stop-ManagedAgentServices -PreviousStates')){
+ if($source.IndexOf($mutation,$guard.Extent.EndOffset) -lt $guard.Extent.EndOffset){
+  throw 'browser admission does not precede staging and service shutdown'
+ }
+}
+$initial=[pscustomobject]@{legacy_browser_admission=$Reason}
+$RecoverFailedCore=$false
+$interruptedFence=if($Held -ceq 'True'){@{existing=$true}}
+Invoke-Expression $guard.Extent.Text
+exit 0
+""", encoding='utf-8')
+    result = subprocess.run(
+        ['powershell.exe', '-NoProfile', '-File', str(harness),
+         str(SCRIPT.with_name('Install-EndpointAgentCanary.ps1')), mode, str(held), reason],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == code, result.stderr

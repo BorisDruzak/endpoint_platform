@@ -875,6 +875,12 @@ def _execute_authorized_phase(client,paths,*,feature_states=None,rollback_disabl
                 foundation=provenance.verified_foundation_release(paths)
                 if foundation is not None:
                     result['foundation_release']=foundation
+                    if (getattr(sys, 'frozen', False) and capability['selected'] is None
+                            and capability['previous'] is None):
+                        from .browser_status import legacy_browser_upgrade_block
+                        blocked = legacy_browser_upgrade_block(paths, foundation, expected.package.version)
+                        if blocked:
+                            result['legacy_browser_admission'] = blocked
                     from .legacy_foundation_upgrade import canonical_release
                     if canonical_release(foundation) is not None:result['foundation_kind']='canonical-legacy'
     elif phase=='verify-settled':

@@ -197,6 +197,20 @@ def test_observer_cleanup_dialog_reports_completed_product_removal(monkeypatch, 
     assert "Endpoint Agent удалён" in messages[0]
     assert "EndpointSetupUpdater" in messages[0]
 
+@pytest.mark.skipif(setup_entry.os.name != "nt", reason="Windows result dialog")
+@pytest.mark.parametrize("code", [70, 71])
+def test_legacy_browser_dialog_explains_next_step(monkeypatch, tmp_path, code):
+    import ctypes
+
+    messages = []
+    monkeypatch.setattr(ctypes.windll.user32, "MessageBoxW", lambda _, message, *_args: messages.append(message))
+    monkeypatch.setattr(setup_entry, "_result_path", lambda: tmp_path / "result.json")
+    setup_entry._show_result_dialog("PREFLIGHT_FAILED", code, setup_entry._LEGACY_BROWSER_EXITS[code])
+    assert "Chrome" in messages[0]
+    assert "во всех сеансах Windows" in messages[0]
+    assert ("от имени администратора" in messages[0]) == (code == 71)
+
+
 @pytest.mark.parametrize('native_exit,setup_exit,support_error', [
     (0, 0, None),
     (0, 0, 'support_dependency_recovery_required'),

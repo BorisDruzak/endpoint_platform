@@ -12,6 +12,9 @@ export type SetupSource = WindowsProfile & {
   source_msi_sha256?: string | null
 }
 export const setupStartBlockReasons: Record<string, string> = {
+  setup_legacy_browser_active: 'Setup заблокирован до запуска MSI. Закройте Chrome и Яндекс Браузер во всех сеансах и повторите запуск.',
+  setup_legacy_browser_state_unknown: 'Setup заблокирован до запуска MSI. Не удалось проверить состояние браузеров. Повторите предварительную проверку с правами администратора.',
+  setup_source_not_supported: 'Клиент отклонил исходное состояние. Для уточнения причины запустите предварительную проверку целевого Setup на устройстве.',
   windows_profile_qualification_changed: 'Setup заблокирован до запуска MSI. Исходное состояние устройства изменилось или его квалификация истекла.',
   windows_profile_source_missing: 'Setup отменён до запуска MSI. У задания отсутствуют сохранённые сведения об исходной системе.',
   setup_observer_destination_conflict: 'Setup заблокирован до запуска MSI. Проверьте содержимое и права доступа к каталогу Setup Observer.',

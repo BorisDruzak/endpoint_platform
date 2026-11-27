@@ -254,3 +254,37 @@ Write-Output 'PASS'
 ''')
     result = subprocess.run(['powershell.exe', '-NoProfile', '-File', str(harness), str(SCRIPT), str(sample), str(tmp_path / 'alias')], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell Observer')
+def test_legacy_browser_preflight_reports_only_a_bounded_block_before_native(tmp_path):
+    harness = tmp_path / 'browser.ps1'
+    harness.write_text(r'''
+param($Script)
+$ErrorActionPreference='Stop';$tokens=$null;$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($Script,[ref]$tokens,[ref]$errors)
+foreach($name in @('Assert-FullSetupSource','Get-PermanentFailureCode','Report-ClientFailure')){
+ $f=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
+ if(!$f){throw ('missing '+$name)};Invoke-Expression $f.Extent.Text
+}
+function Test-TerminalPhase($phase){return $false}
+function Send-Progress($job,$phase,$proof,$code){$script:sent="$phase/$code";if($proof){throw 'unexpected proof'}}
+$cases=@{
+ LEGACY_BROWSER_ACTIVE='setup_legacy_browser_active'
+ LEGACY_BROWSER_STATE_UNKNOWN='setup_legacy_browser_state_unknown'
+}
+foreach($eligibility in $cases.Keys){
+ $release=@{version='3.2.280'}
+ $facts=@{schema_version='endpoint_windows_fleet_preflight_v1';target_version=$release.version;eligibility=$eligibility}
+ $failure=$null
+ try{$null=Assert-FullSetupSource $facts $release}catch{$failure=Get-PermanentFailureCode $_.Exception.Message}
+ if($failure -cne $cases[$eligibility]){throw 'wrong permanent code'}
+ Report-ClientFailure @{phase='downloading';native_started=$false;report=$null} $failure
+ if($script:sent -cne "blocked/$failure"){throw 'pre-native status differs'}
+ Report-ClientFailure @{phase='installing';native_started=$true;report=$null} $failure
+ if($script:sent -cne 'recovery_required/native_observation_unavailable'){throw 'post-native status differs'}
+}
+''', encoding='ascii')
+    result = subprocess.run(['powershell.exe', '-NoProfile', '-File', str(harness), str(SCRIPT)],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr

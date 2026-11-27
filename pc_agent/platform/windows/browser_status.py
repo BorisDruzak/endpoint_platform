@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import re
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Callable, Iterable, Literal, Protocol
 
 import psutil
 
+from endpoint_contracts.runtime_payload import version_tuple
 from pc_agent.browser_status import (
     BrowserHostFacts, BrowserStatusRuntime, build_browser_status_report,
     BrowserFamily, PolicyOwner, PolicyState,
@@ -19,12 +21,14 @@ from .browser_policy import (
     APPROVED_UPDATE_URL, CHROME_POLICY_PATH, MARKER_PATH, YANDEX_POLICY_PATH,
     BrowserPolicyConflict,
 )
+from .companion_processes import read_process_images
 
 
 _YANDEX_ROOT_PATH = r"SOFTWARE\Policies\YandexBrowser"
 _MAX_CHROME_POLICY_BYTES = 256 * 1024
 _APP_PATHS = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
 _NATIVE_HOST = "ru.sosnadmin.endpoint.browser"
+_LEGACY_BRIDGE_MSI = "689e1d9dc0dcbd0e1943e98f27cfa88cc36fe99dbf9316e58e54d4292a1fc26f"
 _PROCESS_NAMES = {"chrome": "chrome.exe", "yandex": "browser.exe"}
 _VENDOR_SUFFIX = {
     "chrome": ("google", "chrome", "application", "chrome.exe"),
@@ -34,6 +38,33 @@ _NATIVE_KEYS = {
     "chrome": rf"SOFTWARE\Google\Chrome\NativeMessagingHosts\{_NATIVE_HOST}",
     "yandex": rf"SOFTWARE\Chromium\NativeMessagingHosts\{_NATIVE_HOST}",
 }
+
+
+def legacy_browser_upgrade_block(paths, foundation, target_version):
+    """Read any-session process identities for the exact affected source MSI."""
+    if (not foundation or foundation.get("package_sha256") != _LEGACY_BRIDGE_MSI
+            or foundation.get("version") != "3.2.205"):
+        return None
+    if version_tuple(target_version) <= (3, 2, 205):
+        return None
+    bridge_leaf = "endpointbrowserbridge.exe"
+    bridge_path = ntpath.normcase(str(paths.install_root / "EndpointBrowserBridge.exe"))
+    unknown = False
+    try:
+        for name, exe in read_process_images(frozenset((*_PROCESS_NAMES.values(), bridge_leaf))):
+            path = ntpath.normcase(ntpath.normpath(exe)) if isinstance(exe, str) and exe else None
+            if path and path == bridge_path:
+                return "LEGACY_BROWSER_ACTIVE"
+            if path and any(tuple(PureWindowsPath(path).parts[-4:]) == suffix
+                            for suffix in _VENDOR_SUFFIX.values()):
+                return "LEGACY_BROWSER_ACTIVE"
+            # A candidate basename without the vendor layout can be a portable
+            # copy. We lack enough evidence to classify that process as unrelated.
+            if name in _PROCESS_NAMES.values() or not path:
+                unknown = True
+    except (ImportError, OSError):
+        unknown = True
+    return "LEGACY_BROWSER_STATE_UNKNOWN" if unknown else None
 
 
 class ReadOnlyRegistry(Protocol):

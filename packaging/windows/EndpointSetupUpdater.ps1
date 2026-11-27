@@ -2,7 +2,7 @@
 param([Parameter(Mandatory)][ValidateSet('Install','Run')][string]$Mode)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
-$script:ClientVersion='1.0.14'
+$script:ClientVersion='1.0.15'
 $script:Publisher='4D4C23389F5FF77BC4EB32044761019EAE8FB776'
 $script:Origin='https://endpoint.sosnadmin.local'
 $script:ProgramFiles=[Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
@@ -263,6 +263,8 @@ function Assert-FullSetupSource($p,$release){
  if($p.schema_version -cne 'endpoint_windows_fleet_preflight_v1' -or $p.target_version -cne $release.version){throw 'setup_source_not_supported'}
  if($p.eligibility -ceq 'OBSERVER_DESTINATION_CONFLICT'){throw 'setup_observer_destination_conflict'}
  if($p.eligibility -ceq 'OBSERVER_ARCHIVE_INVALID'){throw 'setup_observer_archive_invalid'}
+ if($p.eligibility -ceq 'LEGACY_BROWSER_ACTIVE'){throw 'setup_legacy_browser_active'}
+ if($p.eligibility -ceq 'LEGACY_BROWSER_STATE_UNKNOWN'){throw 'setup_legacy_browser_state_unknown'}
  if($p.eligibility -cnotin @('READY_FOR_SETUP_UPGRADE','ALREADY_CURRENT')){throw 'setup_source_not_supported'}
  foreach($value in @($p.foundation.native_verified,$p.core.verified,$p.provenance.verified,$p.services.EndpointAgent.identity_valid,$p.services.EndpointAgentUpdater.identity_valid)){if($value -isnot [bool] -or !$value){throw 'setup_source_unverified'}}
  foreach($value in @($p.pending.active_or_degraded,$p.provenance.conflict)){if($value -isnot [bool] -or $value){throw 'setup_source_recovery_active'}}
@@ -1296,13 +1298,13 @@ function Sync-ServerJob($job){
  }
 }
 function Get-PermanentFailureCode([string]$message){
- if($message -cin @('setup_observer_destination_conflict','setup_observer_archive_invalid','setup_source_not_supported','setup_source_unverified','setup_source_recovery_active','setup_source_newer_than_target','setup_agent_not_running','setup_disk_not_ready','setup_current_binding_differs','cached_artifact_differs','artifact_size_differs','artifact_hash_differs','artifact_hash_mismatch','artifact_signature_invalid','target_native_binding_differs','target_native_not_current','rollback_source_differs','private_material_changed','native_observation_expired')){return $message}
+ if($message -cin @('setup_legacy_browser_active','setup_legacy_browser_state_unknown','setup_observer_destination_conflict','setup_observer_archive_invalid','setup_source_not_supported','setup_source_unverified','setup_source_recovery_active','setup_source_newer_than_target','setup_agent_not_running','setup_disk_not_ready','setup_current_binding_differs','cached_artifact_differs','artifact_size_differs','artifact_hash_differs','artifact_hash_mismatch','artifact_signature_invalid','target_native_binding_differs','target_native_not_current','rollback_source_differs','private_material_changed','native_observation_expired')){return $message}
  return $null
 }
 function Report-ClientFailure($job,[string]$failure){
  if(!$job -or $job.report -or (Test-TerminalPhase $job.phase)){return}
  if($job.native_started){
-  $code=if($failure){$failure}else{'native_observation_unavailable'}
+  $code=if($failure -and $failure -cnotin @('setup_legacy_browser_active','setup_legacy_browser_state_unknown')){$failure}else{'native_observation_unavailable'}
   Send-Progress $job 'recovery_required' $null $code
  }elseif($failure -and $job.phase -cin @('installing','verifying')){
   Send-Progress $job 'recovery_required' $null 'setup_outcome_unknown'

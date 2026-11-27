@@ -44,7 +44,7 @@ def qualified_presence(presence, now):
     if presence is None or not presence.ready:
         return False
     client_version = presence.client_version
-    if client_version in ('1.0.10', '1.0.13', '1.0.14') and not (presence.foundation_version and presence.core_version):
+    if client_version in ('1.0.10', '1.0.13', *PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS) and not (presence.foundation_version and presence.core_version):
         return False
     supported = client_version in (*QUALIFIED_SETUP_CLIENT_VERSIONS, LEGACY_SETUP_CLIENT_VERSION, '1.0.10')
     return bool(supported and -timedelta(seconds=30) <= now - utc(presence.last_seen_at) <= timedelta(minutes=10))
@@ -222,7 +222,7 @@ async def require_recovered_target(session, job, release, report, now):
             or release is None or proof.foundation_version != release.version
             or proof.core_version != release.version or proof.source_revision != release.source_revision
             or proof.msi_sha256 != release.msi_sha256
-            or presence is None or presence.client_version not in {'1.0.6', '1.0.7', '1.0.8', '1.0.11', '1.0.13', '1.0.14'}
+            or presence is None or presence.client_version not in {'1.0.6', '1.0.7', '1.0.8', '1.0.11', '1.0.13', *PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS}
             or not presence.ready
             or presence.foundation_version != release.version or presence.core_version != release.version
             or not -timedelta(seconds=30) <= now - utc(presence.last_seen_at) <= timedelta(seconds=90)
@@ -286,7 +286,7 @@ async def require_restored_source(session, job, release, report, now):
     presence = await session.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == job.device_id))
     interrupted = isinstance(descriptor, SetupInterruptedSourceV1)
     if interrupted:
-        if (job.source_client_version not in {'1.0.11', '1.0.13', '1.0.14'} or presence is None
+        if (job.source_client_version not in {'1.0.11', '1.0.13', *PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS} or presence is None
                 or presence.client_version != job.source_client_version):
             raise SetupConflict('matching qualified source observer required')
     elif job.source_client_version not in {'1.0.7', '1.0.8'} or presence is None or presence.client_version != '1.0.8':

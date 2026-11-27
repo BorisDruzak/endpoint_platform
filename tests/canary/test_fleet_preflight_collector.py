@@ -25,6 +25,8 @@ COLLECTOR = (
         ("valid", "accepted", 1),
         ("observer_destination", "accepted", 1),
         ("observer_archive", "accepted", 1),
+        ("legacy_browser_active", "accepted", 1),
+        ("legacy_browser_unknown", "accepted", 1),
         ("unknown_eligibility", "rejected", 1),
         ("signature", "rejected", 0),
         ("timestamp", "rejected", 0),
@@ -58,10 +60,12 @@ def test_explicit_setup_path_validates_signed_bounded_redacted_read_only_record(
         facts["schema_version"] = "unexpected"
     elif defect == "target":
         facts["target_version"] = "3.2.18"
-    elif defect in {"observer_destination", "observer_archive", "unknown_eligibility"}:
+    elif defect in {"observer_destination", "observer_archive", "legacy_browser_active", "legacy_browser_unknown", "unknown_eligibility"}:
         facts["eligibility"] = {
             "observer_destination": "OBSERVER_DESTINATION_CONFLICT",
             "observer_archive": "OBSERVER_ARCHIVE_INVALID",
+            "legacy_browser_active": "LEGACY_BROWSER_ACTIVE",
+            "legacy_browser_unknown": "LEGACY_BROWSER_STATE_UNKNOWN",
             "unknown_eligibility": "UNRECOGNIZED",
         }[defect]
     elif defect == "secret":

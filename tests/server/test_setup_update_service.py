@@ -196,3 +196,26 @@ async def test_active_progress_can_advance_native_stage_without_renewing_start(d
     await record_progress(db, job.device_id, job.id, stage, now=NOW + timedelta(seconds=30))
     again = await record_progress(db, job.device_id, job.id, stage, now=NOW + timedelta(seconds=31))
     assert again.safe_code == 'native_trial' and again.started_at.replace(tzinfo=UTC) == original_started
+
+
+@pytest.mark.parametrize('phase', ['verified', 'installing'])
+async def test_browser_preflight_reason_cannot_clear_native_authority(db, state, phase):
+    device, *_ = state
+    await record_presence(db, device.id, {
+        'client_version': '1.0.15', 'ready': True, 'foundation_version': '3.2.156',
+        'core_version': '3.2.156', 'foundation_msi_sha256': '1' * 64,
+    }, now=NOW)
+    job = await assignment(db, state)
+    attempt = uuid4()
+    for step in ['downloading', 'verified']:
+        await record_progress(db, job.device_id, job.id, progress(step, attempt), now=NOW)
+    report = SetupProgressV1(attempt_id=attempt, phase='blocked', safe_code='setup_legacy_browser_active')
+    if phase == 'installing':
+        await record_progress(db, job.device_id, job.id, progress('installing', attempt), now=NOW)
+        with pytest.raises(SetupConflict, match='transition refused'):
+            await record_progress(db, job.device_id, job.id, report, now=NOW)
+        assert job.status == 'installing' and job.started_at is not None
+    else:
+        await record_progress(db, job.device_id, job.id, report, now=NOW)
+        assert job.status == 'blocked' and job.safe_code == report.safe_code
+        assert job.started_at is None and job.last_report['proof'] is None

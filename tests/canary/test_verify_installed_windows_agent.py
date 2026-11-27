@@ -462,3 +462,17 @@ def test_post_operation_requires_exact_succeeded_diagnostic_completion() -> None
     projection["completion_proof"] = None
     with pytest.raises(WindowsPreflightError, match="completion"):
         validate_preflight(projection, _manifest(), require_completion=expectation)
+
+@pytest.mark.parametrize(
+    "eligibility,message",
+    [
+        ("LEGACY_BROWSER_ACTIVE", "Close Chrome and Yandex Browser in all sessions"),
+        ("LEGACY_BROWSER_STATE_UNKNOWN", "Browser state could not be verified"),
+    ],
+)
+def test_legacy_browser_stop_has_actionable_preflight_failure(eligibility, message):
+    projection = _zip_projection()
+    projection["fleet_preflight"] = _fleet_facts()
+    projection["fleet_preflight"]["eligibility"] = eligibility
+    with pytest.raises(WindowsPreflightError, match=message):
+        validate_preflight(projection, _split_manifest())

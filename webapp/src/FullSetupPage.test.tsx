@@ -38,6 +38,9 @@ it.each([
   ['cancelled', 'windows_profile_source_missing', /Setup отменён до запуска MSI/],
   ['blocked', 'setup_observer_destination_conflict', /содержимое и права доступа к каталогу Setup Observer/],
   ['blocked', 'setup_observer_archive_invalid', /В подписанном пакете повреждён или отсутствует Setup Observer/],
+  ['blocked', 'setup_legacy_browser_active', /Закройте Chrome и Яндекс Браузер во всех сеансах/],
+  ['blocked', 'setup_legacy_browser_state_unknown', /Не удалось проверить состояние браузеров/],
+  ['blocked', 'setup_source_not_supported', /Клиент отклонил исходное состояние/],
 ] as const)('explains a %s automated start before MSI', async (status, safeCode, reason) => {
   fixtures()
   const implementation = vi.mocked(request).getMockImplementation()!

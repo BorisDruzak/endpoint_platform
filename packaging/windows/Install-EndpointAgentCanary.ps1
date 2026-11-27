@@ -2546,10 +2546,38 @@ function New-CompoundNativeDriver {
     return [EndpointInstallerBridge.NativeTransaction]::new($Policy,$Owner,$OldMedia,$NewMedia,$SuccessorProduct)
 }
 
+function Assert-LegacyBrowserRemovalStillSafe {
+    param([string]$OldPackageHash)
+    if ($OldPackageHash -cne '689e1d9dc0dcbd0e1943e98f27cfa88cc36fe99dbf9316e58e54d4292a1fc26f') { return }
+    $reason=$null
+    try {
+        # This last snapshot is intentionally conservative about matching names,
+        # including portable browsers or processes whose path cannot be read.
+        $processes=@(Get-Process -ErrorAction Stop)
+        try {
+            foreach ($process in $processes) {
+                if ($process.ProcessName -in @('chrome','browser','EndpointBrowserBridge')) {
+                    $reason='LEGACY_BROWSER_ACTIVE_OR_UNCLASSIFIED'
+                    break
+                }
+            }
+        } finally {
+            foreach ($process in $processes) {
+                if ($process -is [Diagnostics.Process]) { $process.Dispose() }
+            }
+        }
+    } catch { $reason='LEGACY_BROWSER_STATE_UNKNOWN' }
+    if ($null -ne $reason) {
+        Write-Warning $reason
+        throw 'OWNED_LEGACY_BROWSER_HOLD'
+    }
+}
+
 function Invoke-CompoundFoundationUpgrade {
     param($OldBridge,[Parameter(Mandatory)]$NewBridge,$PreparedOldBridge,
         $OldMedia,$NewMedia,[Parameter(Mandatory)][string]$SuccessorProduct,[Parameter(Mandatory)][string]$StateRoot,
-        [ValidateSet('fresh','replace-foundation','repair-successor')][string]$Mode='fresh')
+        [ValidateSet('fresh','replace-foundation','repair-successor')][string]$Mode='fresh',
+        [switch]$FailedCoreRecovery)
     $repair=$Mode -ceq 'repair-successor'
     $bridges=@($NewBridge)
     if ($Mode -cne 'fresh' -and ($NewBridge.Capability.recovery -ne $true -or $NewBridge.Capability.compound.recovery.mode -cne $Mode)) { throw 'OWNER_AUTH_FAILED' }
@@ -2577,6 +2605,7 @@ function Invoke-CompoundFoundationUpgrade {
         $driver=New-CompoundNativeDriver $compound $NewBridge.Owner $OldMedia $NewMedia $SuccessorProduct
         foreach ($bridge in $bridges) { $bridge.NativeDriver=$driver }
         $conversations=@(foreach ($bridge in $bridges) { New-InstallerConversation $bridge $bridge.Owner 'native' $true })
+        if ($Mode -ceq 'fresh' -and !$FailedCoreRecovery) { Assert-LegacyBrowserRemovalStillSafe $oldHash }
         $driver.BeginNative()
         if (-not $repair) {
             $driver.StartOldScript()
@@ -3667,6 +3696,12 @@ try {
         $initial.msi_outcome_unconfirmed -eq $true) { exit 21 }
     if ($InventoryFreshOnly -and ($null -ne $initial.selected -or $null -ne $initial.previous -or
         $null -ne $initial.PSObject.Properties['foundation_release'])) { exit 20 }
+    if ($Operation -eq 'Install' -and !$RecoverFailedCore -and $null -eq $interruptedFence -and
+        $null -ne $initial.PSObject.Properties['legacy_browser_admission']) {
+        if ($initial.legacy_browser_admission -ceq 'LEGACY_BROWSER_ACTIVE') { exit 70 }
+        if ($initial.legacy_browser_admission -ceq 'LEGACY_BROWSER_STATE_UNKNOWN') { exit 71 }
+        throw 'PROVENANCE_CONFLICT'
+    }
     $eligibleStagedInstall=($intent -ceq 'install' -and $null -eq $recoveryLocator -and $null -eq $interruptedFence -and
         $null -ne $initial.PSObject.Properties['foundation_release'] -and
         $initial.selected -is [string] -and $initial.selected -cmatch '^[0-9a-f]{64}$' -and
@@ -3826,7 +3861,7 @@ try {
     Start-WindowsInstaller
     if ($null -ne $compoundDetails) {
         $nativeStarted=$true
-        Invoke-CompoundFoundationUpgrade -OldBridge $oldBridge -NewBridge $bridge -PreparedOldBridge $preparedOldBridge -OldMedia $oldPackagePin -NewMedia $packagePin -SuccessorProduct $manifest.product_code -Mode $compoundMode -StateRoot $installerStateRoot
+        Invoke-CompoundFoundationUpgrade -OldBridge $oldBridge -NewBridge $bridge -PreparedOldBridge $preparedOldBridge -OldMedia $oldPackagePin -NewMedia $packagePin -SuccessorProduct $manifest.product_code -Mode $compoundMode -StateRoot $installerStateRoot -FailedCoreRecovery:$RecoverFailedCore
     } else {
     $msiArguments = @('/i', ('"{0}"' -f $executionCachePath), '/qn', '/norestart', ('ENDPOINT_INSTALLER_SESSION=' + $bridge.SessionId))
     if ($bridge.Capability.uninstall_finalization) {
@@ -3929,6 +3964,7 @@ catch {
     if ($_.Exception.Message -eq 'UPDATE_STATE_INVALID') { exit 62 }
     if ($_.Exception.Message -eq 'PROVENANCE_CONFLICT') { exit 63 }
     if ($_.Exception.Message -eq 'FAILED_CORE_RECOVERY_INELIGIBLE') { exit 65 }
+    if ($_.Exception.Message -ceq 'OWNED_LEGACY_BROWSER_HOLD') { exit 60 }
     throw
 }
 finally {
