@@ -162,11 +162,11 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### A running Browser Bridge can hold the 3.2.277 upgrade during MSI uninstall
 
-- **Status** Open on A2-OOG-N. The 3.2.277 assignment is `recovery_required`
-  and still owns one Full Setup slot.
+- **Status** The original A2-OOG-N assignment closed after verified
+  source restoration. A new bounded test uses the same published 3.2.277.
 - **Observed** On November 27, the 3.2.205 to 3.2.277 assignment
   `b41650b7-2ad2-496b-ae9c-f853bd3b5200` returned exit 21 at 12:05 local
-  time. The protected stage remains `switching` for operation
+  time. The protected stage remained `switching` for operation
   `9a2cb5b2-e851-4193-a58b-3a4c3a62a605`. The source uninstall fence stayed
   `msi-executing`. Windows Installer logged source removal with status 0,
   followed immediately by event 1038 (deferred reboot, reason 1, files in
@@ -183,15 +183,15 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   Browser Bridge before publishing its attempt receipt. The Windows process
   check used two copies of the packaged 3.2.205 Browser Bridge and stopped
   only the copy under the selected Agent directory. The focused suites passed
-  432 tests. Qualification of the signed installer with an active browser
-  and recovery of the original A2-OOG-N operation remain open.
+  432 tests. Qualification of an installer containing this change with an
+  active browser remains open.
 - **Retained source verified** A signed, read-only probe on A2-OOG-N
   verified 3.2.205 Foundation and Core, the two Core selectors and the
   protected original data capture. It found 3.2.277 absent, Core stopped and
   the historical native outcome unconfirmed. Six live journal hashes agreed
   before and after the probe. The predecessor record for 3.2.205 matches
   its archived Complete marker byte for byte. Its Ready file also matches
-  the digest recorded by that marker. Console still holds the assignment.
+  the digest recorded by that marker.
 - **Recovery** The existing SYSTEM recovery task was checked against its
   protected XML digest and signed cached inputs. It ran at 12:08 with the
   MSI execution mutex free and returned 21 after `inspect-compound`.
@@ -241,8 +241,8 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Interrupted MSI can leave the source service registered without its service SID
 
-- **Status** A2-OOG-N Core 3.2.205 is running again. The original 3.2.277
-  assignment remains `recovery_required`.
+- **Status** The source recovered on A2-OOG-N. Console closed the original
+  3.2.277 assignment as failed at 14:27:10 local and released its slot.
 - **Observed** The signed source restorer verified the installer serialization
   barrier, retained the original journals and restored the committed 3.2.205
   startup record. Browser Policy started, but application record 402838
@@ -254,13 +254,37 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 - **Recovery** Restored the source package's SCM configuration for
   EndpointAgent, `ServiceSidType=1`, and started the service. The protected
   DACL remained unchanged. Console received a new 3.2.205 Core/Foundation
-  WebSocket session on the same device. The secured native-attempt record
-  retained its original unknown result.
+  WebSocket session on the same device. Browser Policy and Agent Updater
+  were also missing their service SID type. Browser Policy initially ran
+  without its expected pipe identity and policy returned
+  `BROWSER_POLICY_HELPER_UNAVAILABLE`. Restoring both registrations and
+  restarting Browser Policy returned policy to `APPLIED`. The updater
+  retained its captured Manual/Stopped state. Activity and UserSensor
+  reports advanced again. The original native-attempt result remained
+  unconfirmed.
 - **Verify a fix** Include service SID configuration in the source snapshot
   and readback, alongside service account, executable and start mode. In an
   isolated interrupted-MSI case, exercise service startup with its SID
   missing, repair the exact registration and verify Core and active-user
   telemetry using the existing protected file permissions.
+
+### Console needed a receipt for restoring the source after MSI entered
+
+- **Status** Production accepted this receipt from A2-OOG-N Observer
+  1.0.11. The source 3.2.205 completed 182.254 seconds of connected
+  observation with stable services, stable companions, an active sensor
+  and the four private identity roles preserved.
+- **Observed** The existing source-recovery route was for preparation
+  cancellation with a known exit 21. It could not represent the protected
+  MSI journal whose exit was absent after the original Setup wrapper
+  returned 21. A previous selector can also point to an MSI-retained tree
+  whose manifest is available through native provenance and absent at the
+  ordinary OTA manifest path.
+- **Production fix** A separate authenticated receipt keeps the native
+  outcome unconfirmed. Console validates the original attempt, exact source
+  catalog and target bytes, matching Observer, current WSS and active-user
+  telemetry before releasing ownership. The signed A2 auxiliary verified
+  both selector trees through native provenance. [Exact production CI](https://github.com/BorisDruzak/endpoint_platform/actions/runs/45971771103)
 
 ### 3.2.277 Console qualification does not retain the verified Windows edition
 
