@@ -1,7 +1,6 @@
 """Scoped observer settlement accepts only the reviewed adopted-owner evidence."""
 
 import hashlib
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -96,6 +95,11 @@ Invoke-Expression $function.Extent.Text
 $script:InstallerState=$Root;$script:AgentRoot=Join-Path $Root 'Agent'
 function Assert-AdministrativePath($path) { if(!(Test-Path -LiteralPath $path -PathType Leaf)){throw 'missing evidence'} }
 function Read-BoundedJson($path,$limit) {Get-Content -LiteralPath $path -Raw|ConvertFrom-Json}
+function Read-AdministrativeRecord([string]$path,[switch]$PublicState) {
+ if(!$PublicState){throw 'public native receipt used the wrong ACL contract'}
+ Assert-AdministrativePath $path
+ return Read-BoundedJson $path 65536
+}
 function Get-SetupCanonicalHash($value) {
  $inline=$value|ConvertTo-Json -Depth 20 -Compress
  $result=$inline|python (Join-Path $Root 'fixture_hash.py')

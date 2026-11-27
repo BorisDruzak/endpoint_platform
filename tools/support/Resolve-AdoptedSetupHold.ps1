@@ -21,11 +21,11 @@ function Test-AdoptedTargetEvidence($job, $preflight, $scope, [string]$markerPat
         $transaction = Join-Path $script:InstallerState ('transactions\' + $operation)
         $grantPath = Join-Path $transaction 'native-continuation-grant.json'
         $finishPath = Join-Path $transaction 'native-continuation-finished.json'
-        foreach ($path in @($markerPath, $stagePath, $grantPath, $finishPath)) {
+        foreach ($path in @($markerPath, $grantPath, $finishPath)) {
             Assert-AdministrativePath $path
         }
         $marker = Read-BoundedJson $markerPath 4096
-        $stage = Read-BoundedJson $stagePath 262144
+        $stage = Read-AdministrativeRecord $stagePath -PublicState
         $grant = Read-BoundedJson $grantPath 32768
         $finish = Read-BoundedJson $finishPath 4096
         if (!$marker -or !$stage -or !$grant -or !$finish -or
@@ -72,8 +72,7 @@ function Test-AdoptedTargetEvidence($job, $preflight, $scope, [string]$markerPat
         $nativeAttempt = $Matches[1]
         if ($grant.native_fence_relative -cne "children/$operation/$nativeAttempt/transaction.json") { return $false }
         $completionPath = Join-Path $script:InstallerState $grant.completion_relative
-        Assert-AdministrativePath $completionPath
-        $completion = Read-BoundedJson $completionPath 16384
+        $completion = Read-AdministrativeRecord $completionPath -PublicState
         if (!$completion -or (Get-SetupCanonicalHash $completion) -cne (Get-SetupCanonicalHash $grant.completion) -or
             $completion.transaction_id -cne $operation -or $completion.operation -cne 'install' -or
             $completion.phase -cne 'complete' -or $completion.startup_restored -cne $true -or
@@ -83,10 +82,10 @@ function Test-AdoptedTargetEvidence($job, $preflight, $scope, [string]$markerPat
 
         $current = Join-Path $script:AgentRoot 'current.json'
         $previous = Join-Path $script:AgentRoot 'previous.json'
-        Assert-AdministrativePath $current
+        $null = Read-AdministrativeRecord $current -PublicState
         if ((Get-FileHash -LiteralPath $current).Hash -ine $grant.selection.selected_sha256) { return $false }
         if (Test-Path -LiteralPath $previous) {
-            Assert-AdministrativePath $previous
+            $null = Read-AdministrativeRecord $previous -PublicState
             if ((Get-FileHash -LiteralPath $previous).Hash -ine $grant.selection.previous_sha256) { return $false }
         } elseif ($null -ne $grant.selection.previous_sha256) { return $false }
         return $true
@@ -134,7 +133,7 @@ function Test-RecoveredTargetBinding($job, $after) {
 
 try {
     if ($env:COMPUTERNAME -ine $script:Scope.host) { throw 'wrong_host' }
-    $expectedPath = Join-Path $script:StateRoot 'maintenance\Resolve-AdoptedSetupHold-v2.ps1'
+    $expectedPath = Join-Path $script:StateRoot 'maintenance\Resolve-AdoptedSetupHold-v3.ps1'
     if ($PSCommandPath -ine $expectedPath) { throw 'wrong_auxiliary_path' }
     $phase = 'observer'
     $observerPin = [IO.File]::Open($observer, 'Open', 'Read', 'Read')
