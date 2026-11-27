@@ -7,19 +7,20 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select, text
 
-from endpoint_contracts.setup_updates import ACTIVE_SETUP_PHASES, QUALIFIED_SETUP_CLIENT_VERSIONS, SetupProgressV1
+from endpoint_contracts.setup_updates import (
+    ACTIVE_SETUP_PHASES, PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS, QUALIFIED_SETUP_CLIENT_VERSIONS, SetupProgressV1,
+)
 from endpoint_contracts.update_safety import validate_public_update_prose
 from endpoint_server.audit.service import append_audit_event
-from endpoint_server.db.instance_order import latest_instance_order
-from endpoint_server.db.models import Device, DeviceInstance, DeviceSession, UpdateBuild, UpdateTarget
+from endpoint_server.db.models import Device, UpdateBuild, UpdateTarget
 from .models import (SetupRelease, SetupAssignment, SetupPreparation, SetupClientPresence,
                      SetupFleetPolicy, SetupFleetDecision, SetupFleetQualification)
 from .preparation import (
-    ACTIVE_PREPARATIONS, BRIDGE_VERSION, OBSERVER_BOOTSTRAP, OBSERVER_BOOTSTRAP_VERSION,
+    ACTIVE_PREPARATIONS, BRIDGE_VERSION, OBSERVER_BOOTSTRAP,
     bootstrap_observer_absent, direct_setup_ready, legacy_preparation_builds,
     modern_bootstrap_source, ready as setup_client_ready,
 )
-from .service import SetupConflict, now_utc, utc, require_new_wss
+from .service import SetupConflict, fresh_setup_wss, latest_setup_wss, now_utc, utc, require_new_wss
 
 FLEET_LOCK = 735306158
 QUALIFIED_BRIDGE = 'endpoint-windows-core-3.2.163-setup-client'
@@ -79,15 +80,51 @@ def product_release(release):
 
 def valid_qualification(qualification, release, now):
     return bool(qualification and qualification.sha256 == release.sha256
+        and qualification.source_core and qualification.source_msi_sha256 and has_windows_profile(qualification)
         and utc(qualification.qualified_at) <= now <= utc(qualification.expires_at))
+
+
+def has_windows_profile(record):
+    return bool(record and record.windows_edition and record.windows_build)
+
+
+def matches_windows_profile(first, second):
+    return (has_windows_profile(first) and has_windows_profile(second)
+            and first.windows_edition == second.windows_edition
+            and first.windows_build == second.windows_build)
+
+
+def current_windows_profile(presence, now):
+    return (has_windows_profile(presence)
+            and presence.client_version in PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS
+            and -timedelta(seconds=30) <= now - utc(presence.last_seen_at) <= timedelta(seconds=150))
+
+
+def windows_qualification_code(qualifications, foundation, core, presence, now):
+    source_proofs = [q for q in qualifications
+        if q.source_foundation == foundation and q.source_core == core]
+    if not source_proofs:
+        return 'source_not_qualified'
+    if not current_windows_profile(presence, now):
+        return 'windows_profile_unknown'
+    source_proofs = [q for q in source_proofs if q.source_msi_sha256 == presence.foundation_msi_sha256]
+    if not source_proofs:
+        return 'source_not_qualified'
+    if not any(matches_windows_profile(q, presence) for q in source_proofs):
+        return 'windows_profile_not_qualified'
+    return None
+
+
+async def qualification_records(session, release_id):
+    return (await session.scalars(select(SetupFleetQualification).where(
+        SetupFleetQualification.release_id == release_id))).all()
 
 
 async def qualifications(session, release_id, *, now):
     release = await session.get(SetupRelease, release_id)
     if release is None or not product_release(release):
         return []
-    return [row for row in (await session.scalars(select(SetupFleetQualification).where(
-        SetupFleetQualification.release_id == release_id))).all() if valid_qualification(row, release, now)]
+    return [row for row in await qualification_records(session, release_id) if valid_qualification(row, release, now)]
 
 
 async def qualify_release(session, release_id, evidence_assignment_id, *, actor, request_id, now=None):
@@ -105,7 +142,8 @@ async def qualify_release(session, release_id, evidence_assignment_id, *, actor,
             or not timedelta(0) <= now - utc(job.finished_at) <= timedelta(days=1)):
         raise SetupConflict('Fresh applied native evidence required')
     source_foundation, source_core = version(job.source_foundation_version), version(job.source_core_version)
-    if (job.source_client_version not in QUALIFIED_SETUP_CLIENT_VERSIONS or source_foundation is None or source_core is None
+    if (job.source_client_version not in PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS or source_foundation is None or source_core is None
+            or not job.source_msi_sha256
             or not (3, 2, 156) <= source_foundation <= version(release.version)
             or source_core > version(release.version)):
         raise SetupConflict('Persisted qualified source profile required')
@@ -123,10 +161,14 @@ async def qualify_release(session, release_id, evidence_assignment_id, *, actor,
             or not proof.soak.services_stable or not proof.soak.companions_stable or not proof.soak.connected):
         raise SetupConflict('Native and active user sensor qualification required')
     presence = await session.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == job.device_id))
-    if (presence is None or presence.client_version not in QUALIFIED_SETUP_CLIENT_VERSIONS or not presence.ready
+    if (presence is None or presence.client_version not in PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS or not presence.ready
             or presence.foundation_version != release.version or presence.core_version != release.version
+            or presence.foundation_msi_sha256 != release.msi_sha256
+            or job.started_at is None or utc(presence.last_seen_at) <= utc(job.started_at)
             or not -timedelta(seconds=30) <= now-utc(presence.last_seen_at) <= timedelta(seconds=90)):
         raise SetupConflict('Fresh qualified client required')
+    if not matches_windows_profile(job, presence):
+        raise SetupConflict('Matching Windows edition and full build required before and after native Setup')
     await require_new_wss(session, job, release, now)
     from endpoint_server.db.models import PolicySensorHealthCurrent
     health = await session.scalar(select(PolicySensorHealthCurrent).where(
@@ -141,42 +183,35 @@ async def qualify_release(session, release_id, evidence_assignment_id, *, actor,
     if prep is not None:
         from endpoint_server.db.models import UpdateRollout
         if prep.return_build_id is None:
-            chain = (await session.execute(select(UpdateBuild, UpdateTarget.status)
-                .join(UpdateRollout, UpdateRollout.build_id == UpdateBuild.id)
-                .join(UpdateTarget, UpdateTarget.rollout_id == UpdateRollout.id)
-                .where(UpdateRollout.id == prep.bridge_rollout_id, UpdateTarget.device_id == job.device_id))).all()
-            bootstrap = chain[0][0] if len(chain) == 1 else None
-            if (prep.status != 'completed' or prep.return_rollout_id is not None
-                    or bootstrap is None or chain[0][1] != 'applied'
-                    or bootstrap.build_identifier != OBSERVER_BOOTSTRAP
-                    or bootstrap.version != OBSERVER_BOOTSTRAP_VERSION or bootstrap.platform != 'windows_amd64'
-                    or bootstrap.archive_type != 'zip' or bootstrap.minimum_launcher_version != '3.2.158'
-                    or job.source_client_version != '1.0.6' or source_core != version(OBSERVER_BOOTSTRAP_VERSION)
-                    or not (3, 2, 158) <= source_foundation < source_core < version(release.version)):
-                raise SetupConflict('Exact applied upward observer preparation required')
-        else:
-            expected_source = {'3.2.156': SOURCE156_RETURN, '3.2.157': SOURCE157_RETURN,
-                               '3.2.158': SOURCE157_RETURN}.get(job.source_foundation_version)
-            if prep.status != 'completed' or prep.return_rollout_id is None or expected_source is None:
-                raise SetupConflict('Completed supported source preparation evidence required')
-            chain = (await session.execute(select(UpdateRollout.id, UpdateBuild.id, UpdateBuild.build_identifier, UpdateTarget.status)
-                .join(UpdateRollout, UpdateRollout.build_id == UpdateBuild.id)
-                .join(UpdateTarget, UpdateTarget.rollout_id == UpdateRollout.id)
-                .where(UpdateTarget.device_id == job.device_id,
-                    UpdateRollout.id.in_([prep.bridge_rollout_id, prep.return_rollout_id])))).all()
-            by_rollout = {rollout_id: (build_id, name, status) for rollout_id, build_id, name, status in chain}
-            bridge = by_rollout.get(prep.bridge_rollout_id)
-            source = by_rollout.get(prep.return_rollout_id)
-            if (len(chain) != 2 or bridge is None or source is None
-                    or bridge[1:] != (QUALIFIED_BRIDGE, 'applied')
-                    or source != (prep.return_build_id, expected_source, 'applied')):
-                raise SetupConflict('Exact applied bridge and compatible source return required')
+            raise SetupConflict('Historical observer bootstrap does not attest the Windows profile')
+        expected_source = {'3.2.156': SOURCE156_RETURN, '3.2.157': SOURCE157_RETURN,
+                           '3.2.158': SOURCE157_RETURN}.get(job.source_foundation_version)
+        if prep.status != 'completed' or prep.return_rollout_id is None or expected_source is None:
+            raise SetupConflict('Completed supported source preparation evidence required')
+        chain = (await session.execute(select(UpdateRollout.id, UpdateBuild.id, UpdateBuild.build_identifier, UpdateTarget.status)
+            .join(UpdateRollout, UpdateRollout.build_id == UpdateBuild.id)
+            .join(UpdateTarget, UpdateTarget.rollout_id == UpdateRollout.id)
+            .where(UpdateTarget.device_id == job.device_id,
+                UpdateRollout.id.in_([prep.bridge_rollout_id, prep.return_rollout_id])))).all()
+        by_rollout = {rollout_id: (build_id, name, status) for rollout_id, build_id, name, status in chain}
+        bridge = by_rollout.get(prep.bridge_rollout_id)
+        source = by_rollout.get(prep.return_rollout_id)
+        if (len(chain) != 2 or bridge is None or source is None
+                or bridge[1:] != (QUALIFIED_BRIDGE, 'applied')
+                or source != (prep.return_build_id, expected_source, 'applied')):
+            raise SetupConflict('Exact applied bridge and compatible source return required')
     row = await session.scalar(select(SetupFleetQualification).where(
         SetupFleetQualification.release_id == release_id, SetupFleetQualification.sha256 == release.sha256,
-        SetupFleetQualification.source_foundation == job.source_foundation_version).with_for_update())
+        SetupFleetQualification.source_foundation == job.source_foundation_version,
+        SetupFleetQualification.source_core == job.source_core_version,
+        SetupFleetQualification.source_msi_sha256 == job.source_msi_sha256,
+        SetupFleetQualification.windows_edition == job.windows_edition,
+        SetupFleetQualification.windows_build == job.windows_build).with_for_update())
     if row is None:
         row = SetupFleetQualification(id=uuid4(), release_id=release_id, sha256=release.sha256,
-            source_foundation=job.source_foundation_version)
+            source_foundation=job.source_foundation_version, source_core=job.source_core_version,
+            source_msi_sha256=job.source_msi_sha256,
+            windows_edition=job.windows_edition, windows_build=job.windows_build)
         session.add(row)
     row.evidence_assignment_id = job.id
     row.qualified_at, row.expires_at = now, now + timedelta(days=30)
@@ -186,7 +221,9 @@ async def qualify_release(session, release_id, evidence_assignment_id, *, actor,
         action='setup_updates.fleet_release_qualified', object_kind='setup_fleet_qualification',
         object_identifier=str(row.id), request_id=request_id, occurred_at=now,
         details={'release_id': str(release_id), 'sha256': release.sha256,
-            'source_foundation': row.source_foundation, 'evidence_assignment_id': str(job.id)})
+            'source_foundation': row.source_foundation, 'evidence_assignment_id': str(job.id),
+            'source_core': row.source_core, 'source_msi_sha256': row.source_msi_sha256,
+            'windows_edition': row.windows_edition, 'windows_build': row.windows_build})
     return row
 
 
@@ -202,7 +239,7 @@ async def update_policy(session, body, *, actor, request_id, now=None):
         if not product_release(release):
             raise SetupConflict('Qualified full Setup product required')
         if body.enabled and not await qualifications(session, body.release_id, now=now):
-            raise SetupConflict('Exact Setup artifact has no current native qualification')
+            raise SetupConflict('Exact Setup artifact has no current Windows profile qualification')
     if body.scope == 'selected':
         actual = set((await session.scalars(select(Device.id).where(
             Device.id.in_(body.device_ids), Device.retired_at.is_(None)))).all())
@@ -239,12 +276,7 @@ async def load_device_facts(session, device_id, release_id, *, now, setup_builds
     device = await session.get(Device, device_id)
     release = await session.get(SetupRelease, release_id)
     target_sha256 = release.sha256 if release else ''
-    instance = await session.scalar(select(DeviceInstance).where(DeviceInstance.device_id == device_id)
-        .order_by(*latest_instance_order()).limit(1).execution_options(populate_existing=True))
-    connection = await session.scalar(select(DeviceSession).where(DeviceSession.device_id == device_id,
-        DeviceSession.closed_at.is_(None), DeviceSession.session_identifier.like('gateway-%'))
-        .order_by(DeviceSession.created_at.desc(), DeviceSession.id.desc()).limit(1)
-        .execution_options(populate_existing=True))
+    instance, connection = await latest_setup_wss(session, device_id)
     prep = await session.scalar(select(SetupPreparation.id).where(SetupPreparation.device_id == device_id,
         SetupPreparation.status.in_(ACTIVE_PREPARATIONS)))
     assignment = await session.scalar(select(SetupAssignment.status).where(SetupAssignment.device_id == device_id,
@@ -259,7 +291,7 @@ async def load_device_facts(session, device_id, release_id, *, now, setup_builds
         SetupRelease.sha256 == target_sha256, SetupPreparation.status.in_(('blocked', 'cancelled'))))
     previous_rejection = await session.scalar(select(SetupFleetDecision.id).where(
         SetupFleetDecision.device_id == device_id, SetupFleetDecision.target_sha256 == target_sha256,
-        SetupFleetDecision.safe_code == 'canonical_request_rejected'))
+        SetupFleetDecision.safe_code.in_(('canonical_request_rejected', 'owned_job_missing'))))
     client = await session.scalar(select(SetupClientPresence).where(
         SetupClientPresence.device_id == device_id).execution_options(populate_existing=True))
     bootstrap = None
@@ -301,10 +333,7 @@ def evaluate_device(policy, release, facts, *, now):
         return Decision('blocked', 'platform_unknown')
     if instance.platform != 'windows_amd64':
         return Decision('outside_scope', 'platform_unsupported')
-    if (instance.last_seen_at is None or connection is None or connection.device_instance_id != instance.id
-            or connection.last_seen_at is None or utc(connection.expires_at) <= now
-            or not -timedelta(seconds=30) <= now - utc(instance.last_seen_at) <= timedelta(seconds=90)
-            or not -timedelta(seconds=30) <= now - utc(connection.last_seen_at) <= timedelta(seconds=90)):
+    if not fresh_setup_wss(instance, connection, now):
         return Decision('waiting', 'waiting_reconnect')
     if facts['assignment'] == 'recovery_required':
         return Decision('blocked', 'native_recovery_required')
@@ -320,9 +349,11 @@ def evaluate_device(policy, release, facts, *, now):
         return Decision('blocked', 'source_unsupported')
     if facts['previous']:
         return Decision('blocked', 'previous_attempt_requires_review')
-    if not any(q.source_foundation == instance.launcher_version for q in facts['qualifications']):
-        return Decision('blocked', 'source_not_qualified')
     client = facts['client']
+    if code := windows_qualification_code(
+        facts['qualifications'], instance.launcher_version, instance.agent_version, client, now
+    ):
+        return Decision('blocked', code)
     client_ready = setup_client_ready(client, now)
     # WSS and Setup hello are independent observations of the native source.
     if code := _setup_observation_wait(client, instance, client_ready, now):
@@ -343,7 +374,7 @@ def evaluate_device(policy, release, facts, *, now):
 
 def describe_setup_route(release, facts, decision, builds, *, now):
     """Report the observed route without granting qualification or dispatch."""
-    if decision.code not in ('eligible', 'source_not_qualified'):
+    if decision.code not in ('eligible', 'source_not_qualified', 'windows_profile_unknown', 'windows_profile_not_qualified'):
         return None
     client, instance, connection = facts['client'], facts['instance'], facts['connection']
     if _setup_observation_wait(client, instance, setup_client_ready(client, now), now):

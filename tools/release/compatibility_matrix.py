@@ -153,7 +153,8 @@ def _case(row, target, decision, evidence):
     elif platform == "windows" and not decision:
         reason = "windows_preview_missing"
     elif decision and (decision["status"], decision["safe_code"]) not in (
-            ("eligible", "eligible"), ("blocked", "source_not_qualified")):
+            ("eligible", "eligible"), ("blocked", "source_not_qualified"),
+            ("blocked", "windows_profile_not_qualified")):
         reason = decision["safe_code"]
     elif platform == "windows" and profile["foundation_version"] != row["native"]["version"]:
         reason = "native_foundation_mismatch"
@@ -233,7 +234,7 @@ def _reuse_windows_evidence(cases, planning, target, preview, reviewed, environm
               if row["release_id"] == preview["release_id"] and row["sha256"] == target["sha256"]
               and datetime.fromisoformat(row["qualified_at"]) <= now <= datetime.fromisoformat(row["expires_at"])}
     reviewed_ids = set()
-    by_foundation = {}
+    by_profile = {}
     for row in _array(reviewed, "qualifications"):
         qualification_id = row["qualification_id"]
         if qualification_id in reviewed_ids or any(str(UUID(row[key])) != row[key]
@@ -247,21 +248,27 @@ def _reuse_windows_evidence(cases, planning, target, preview, reviewed, environm
         if (current is None or current["evidence_assignment_id"] != row["evidence_assignment_id"]
                 or row["target_sha256"] != target["sha256"] or row["environment_sha256"] != environment):
             continue
-        foundation = current["source_foundation"]
-        if foundation in by_foundation:
-            raise ValueError("Provider returned multiple current qualifications for the same Setup source")
-        by_foundation[foundation] = current, row
+        edition, build = current.get("windows_edition"), current.get("windows_build")
+        digest = current.get("source_msi_sha256")
+        core = current.get("source_core")
+        if not edition or not build or not core or not isinstance(digest, str) or not SHA256.fullmatch(digest):
+            continue
+        key = (current["source_foundation"], core, digest, edition, build)
+        if key in by_profile:
+            raise ValueError("Provider returned multiple current qualifications for the same Setup source and Windows profile")
+        by_profile[key] = current, row
 
     for case in cases:
         if (case.get("native_route") != {"kind": "direct", "steps": []}
                 or case["console"] != {"status": "eligible", "safe_code": "eligible"}):
             continue
         profile = case["profile"]
-        match = by_foundation.get(profile["foundation_version"])
+        match = by_profile.get((profile["foundation_version"], profile["core_version"],
+                                case["source"].get("msi_sha256"), profile["os_edition"], profile["os_build"]))
         if match is None:
             continue
         current, review = match
-        if (current["source_core"], current["source_setup_client"]) != (profile["core_version"], profile["setup_client_version"]):
+        if current["source_setup_client"] != profile["setup_client_version"]:
             continue
         if (review["source"], review["profile"], review["native_route"]) != (case["source"], profile, case["native_route"]):
             continue

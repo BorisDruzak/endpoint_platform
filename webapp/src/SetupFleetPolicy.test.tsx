@@ -7,11 +7,12 @@ afterEach(() => { cleanup(); vi.clearAllMocks() })
 const releases = [{ id: 'release', version: '3.2.158', artifact_name: 'Setup158-r3.exe' }]
 const devices = [{ id: 'one', display_name: 'Windows one' }, { id: 'two', display_name: 'Windows two' }]
 const policy = { revision: 4, enabled: false, release_id: 'release', scope: 'all_active', device_ids: [], max_parallel: 1, reason: 'Canary passed', safe_code: null }
+const qualification = { source_foundation: '3.2.156', source_core: '3.2.157', source_msi_sha256: 'a'.repeat(64), qualified_at: '2000-01-01T00:00:00+00:00', expires_at: '2099-12-01T00:00:00+00:00', windows_edition: 'EnterpriseEval', windows_build: '19045.6456', evidence_assignment_id: 'accepted' }
 function fixtures(qualified = true) {
   vi.mocked(request).mockImplementation(async (path, options) => {
     if (path.endsWith('/preview')) return { read_only: true, counts: { eligible: 1, already_current: 1 }, active_chains: 0, available_slots: 1, evaluated_count: 2, truncated: false, data: [] }
     if (options?.method === 'PUT') return { data: { ...policy, ...JSON.parse(String(options.body)), revision: 5 } }
-    return { data: policy, qualifications: { release: qualified ? [{ source_foundation: '3.2.156', expires_at: '2026-12-01' }] : [] }, active_chains: 0, decisions: [] }
+    return { data: policy, qualifications: { release: qualified ? [qualification] : [] }, active_chains: 0, decisions: [] }
   })
 }
 it('previews without saving, then enables exact release with expected revision and bounded parallelism', async () => {
@@ -123,4 +124,31 @@ it('does not submit a policy form from a read-only view', async () => {
   await screen.findByText(/Версия политики: 4/)
   fireEvent.submit(screen.getByLabelText('Охват обновления').closest('form')!)
   expect(vi.mocked(request).mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(false)
+})
+
+it('renders exact per-source hashes and keeps legacy or expired proof ineligible', async () => {
+  const legacy = { source_foundation: '3.2.156', source_core: null, windows_edition: 'Professional', expires_at: qualification.expires_at, evidence_assignment_id: 'legacy' }
+  const expired = { ...qualification, expires_at: '2020-01-01T00:00:00Z', evidence_assignment_id: 'expired' }
+  const future = { ...qualification, qualified_at: '2098-01-01T05:00:00+05:00', evidence_assignment_id: 'future' }
+  const noStart = { ...qualification, qualified_at: null, evidence_assignment_id: 'unknown' }
+  const second = { ...qualification, source_core: '3.2.158', source_msi_sha256: 'b'.repeat(64), evidence_assignment_id: 'second' }
+  const options = { canWrite: true, releases, devices }
+  vi.mocked(request).mockResolvedValue({ data: policy, qualifications: { release: [legacy, expired, future, noStart] }, active_chains: 0, decisions: [] })
+  const { rerender } = render(<SetupFleetPolicy {...options} revision={0} />)
+  expect(await screen.findByText(/Историческое подтверждение с неполным исходным состоянием/)).toBeTruthy()
+  expect(screen.getByText(/Windows Professional · сборка не зафиксирована/)).toBeTruthy()
+  const expiredRow = screen.getByText(/Срок квалификации истёк/)
+  expect([...expiredRow.querySelectorAll('time')].map(time => time.dateTime)).toEqual([expired.qualified_at, expired.expires_at])
+  const futureRow = screen.getByText(/Срок квалификации ещё не начался/)
+  expect([...futureRow.querySelectorAll('time')].map(time => time.dateTime)).toEqual([future.qualified_at, future.expires_at])
+  expect(screen.getByText(/Дата начала квалификации неизвестна/)).toBeTruthy()
+  expect(screen.getByRole('option', { name: /без квалификации для автообновления/ })).toBeTruthy()
+  expect((screen.getByLabelText('Включить автоматическое обновление') as HTMLInputElement).disabled).toBe(true)
+
+  vi.mocked(request).mockResolvedValue({ data: policy, qualifications: { release: [qualification, second] }, active_chains: 0, decisions: [] })
+  rerender(<SetupFleetPolicy {...options} revision={1} />)
+  const firstHash = await waitFor(() => screen.getByText(qualification.source_msi_sha256))
+  expect(firstHash.closest('li')?.textContent).toContain('Исходная Foundation 3.2.156 · Core 3.2.157')
+  expect(screen.getByText(second.source_msi_sha256).closest('li')?.textContent).toContain('Core 3.2.158')
+  expect((screen.getByLabelText('Включить автоматическое обновление') as HTMLInputElement).disabled).toBe(false)
 })

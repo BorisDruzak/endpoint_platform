@@ -148,7 +148,8 @@ async def qualify_candidate(url, meta, file, *, fault=None):
             session.add(job)
             await session.flush()
             qualification = SetupFleetQualification(id=uuid4(), release_id=target.id, sha256=target.sha256,
-                source_foundation=job.source_foundation_version, evidence_assignment_id=job.id,
+                source_foundation=job.source_foundation_version, source_core='3.2.156', source_msi_sha256='1' * 64,
+                windows_edition='Professional', windows_build='19045.6456', evidence_assignment_id=job.id,
                 qualified_by='fixture', qualified_at=qualified_at, expires_at=qualified_at+timedelta(days=30),
                 evidence_code='native0_sensor_source_verified')
             session.add(qualification)

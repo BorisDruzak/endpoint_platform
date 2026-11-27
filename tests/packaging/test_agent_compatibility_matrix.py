@@ -230,7 +230,9 @@ def test_reuse_requires_current_provider_proof_and_the_exact_reviewed_profile(tm
     now = datetime.now(timezone.utc)
     qualification = {
         "qualification_id": qualification_id, "release_id": release_id, "evidence_assignment_id": assignment_id,
-        "source_foundation": "3.2.205", "source_core": "3.2.205", "source_setup_client": "1.0.11", "sha256": SHA,
+        "source_foundation": "3.2.205", "source_core": "3.2.205", "source_setup_client": "1.0.14", "sha256": SHA,
+        "source_msi_sha256": row["native"]["msi_sha256"],
+        "windows_edition": "EnterpriseSEval", "windows_build": "26100.1742",
         "qualified_at": (now - timedelta(days=1)).isoformat(), "expires_at": (now + timedelta(days=29)).isoformat(),
     }
     planning["windows_qualifications"] = [qualification]
@@ -241,7 +243,7 @@ def test_reuse_requires_current_provider_proof_and_the_exact_reviewed_profile(tm
                     "native_route": route} for value in (row, other)]}}
     profile = {"os_name": "Windows 11", "os_build": "26100.1742", "os_edition": "EnterpriseSEval",
                "architecture": "x86_64", "core_version": "3.2.205", "foundation_version": "3.2.205",
-               "setup_client_version": "1.0.11", "support_version": "1.1.8", "state_schema": "v1",
+               "setup_client_version": "1.0.14", "support_version": "1.1.8", "state_schema": "v1",
                "acl_profile": "service_sid", "local_transaction": "settled"}
     profiles = {"observed_at": TIME, "devices": [
         {"device_id": "eval", "native_event_id": "accepted-eval", "profile": profile},
@@ -252,10 +254,10 @@ def test_reuse_requires_current_provider_proof_and_the_exact_reviewed_profile(tm
            "target_sha256": SHA, "source": row["native"], "profile": profile, "native_route": route,
            "environment_sha256": environment, "receipt_sha256": "e" * 64}
 
-    def matrix(*, evidence=lab, live=qualification):
-        planning["windows_qualifications"] = [live]
+    def matrix(*, evidence=lab, live=qualification, other_live=(), other_reviews=()):
+        planning["windows_qualifications"] = [live, *other_live]
         files = {"windows-preview": preview, "profile-evidence": profiles,
-                 "windows-lab-evidence": {"observed_at": TIME, "qualifications": [evidence]}}
+                 "windows-lab-evidence": {"observed_at": TIME, "qualifications": [evidence, *other_reviews]}}
         options = ["--qualification-environment", environment]
         for name, content in files.items():
             path = tmp_path / f"{name}.json"
@@ -276,12 +278,29 @@ def test_reuse_requires_current_provider_proof_and_the_exact_reviewed_profile(tm
     assert sum(case["category"] == "REQUIRED" for case in cases) == 3
     assert all("satisfied_by" not in case for case in matrix(evidence={**lab, "target_sha256": "f" * 64}))
     assert all("satisfied_by" not in case for case in matrix(evidence={**lab, "environment_sha256": "f" * 64}))
+    for alternate in ({"source_msi_sha256": None}, {"source_msi_sha256": "f" * 64}, {"source_core": "3.2.204"}):
+        assert all("satisfied_by" not in case for case in matrix(live={**qualification, **alternate}))
+        if None in alternate.values():
+            continue
+        different = {**qualification, **alternate, "qualification_id": "0b0129ad-005e-4f1f-9141-99d450e732fc",
+                     "evidence_assignment_id": "8a63ac67-34a8-4130-b2fa-576324ee63ea"}
+        review = {**lab, "qualification_id": different["qualification_id"],
+                  "evidence_assignment_id": different["evidence_assignment_id"],
+                  "source": {**lab["source"], "msi_sha256": different["source_msi_sha256"]},
+                  "profile": {**profile, "core_version": different["source_core"]}}
+        assert [case["satisfied_by"]["qualification_id"] for case in
+                matrix(other_live=[different], other_reviews=[review]) if "satisfied_by" in case] == [qualification_id]
     changed_source = {**lab, "source": {**row["native"], "msi_sha256": "f" * 64}}
     assert all("satisfied_by" not in case for case in matrix(evidence=changed_source))
     assert all("satisfied_by" not in case for case in matrix(evidence={**lab, "native_route": None}))
     assert all("satisfied_by" not in case for case in matrix(live={**qualification, "expires_at": TIME}))
     assert all("satisfied_by" not in case for case in matrix(live={**qualification, "evidence_assignment_id": release_id}))
     assert all("satisfied_by" not in case for case in matrix(live={**qualification, "source_setup_client": "1.0.6"}))
+    assert all("satisfied_by" not in case for case in matrix(live={**qualification, "windows_edition": None}))
+    assert all("satisfied_by" not in case for case in matrix(live={**qualification, "windows_build": "26100.1743"}))
+    preview["response"]["data"][0].update(status="blocked", safe_code="windows_profile_not_qualified")
+    assert any(case["category"] == "REQUIRED" and case.get("device_ids") == ["eval"] for case in matrix())
+    assert all("satisfied_by" not in case for case in matrix())
     preview["response"]["data"][0].update(status="waiting", safe_code="waiting_source_confirmation")
     holds = matrix()
     assert any(case["category"] == "HOLD" and case["device_id"] == "eval" for case in holds)

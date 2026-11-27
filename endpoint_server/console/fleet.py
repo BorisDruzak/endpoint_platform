@@ -185,8 +185,14 @@ async def list_fleet(
         .where(Device.retired_at.is_(None))
     )
     if search:
-        term = f"%{search.strip()[:128]}%"
-        base = base.where(or_(Device.display_name.ilike(term), Device.device_identifier.ilike(term)))
+        literal = search.strip()[:128].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        term = f"%{literal}%"
+        hostname = inventory.normalized_projection["sections"]["system"]["hostname"].as_string()
+        base = base.where(or_(
+            Device.display_name.ilike(term, escape="\\"),
+            Device.device_identifier.ilike(term, escape="\\"),
+            hostname.ilike(term, escape="\\"),
+        ))
     presence = and_(
         sessions.c.closed_at.is_(None),
         sessions.c.last_seen_at >= now - PRESENCE_TTL,

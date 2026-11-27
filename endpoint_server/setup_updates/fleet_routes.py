@@ -12,8 +12,8 @@ from endpoint_server.audit.request_ids import audit_request_id
 from endpoint_server.auth.admin_sessions import AdminPrincipal, require_admin, require_admin_update_scope
 from endpoint_server.db.models import Device
 from .models import SetupFleetPolicy, SetupFleetDecision, SetupRelease
-from .policy import (FleetPolicyUpdate, update_policy, qualifications, qualify_release, active_chain_devices,
-                     load_device_facts, evaluate_device, describe_setup_route)
+from .policy import (FleetPolicyUpdate, update_policy, qualification_records, qualify_release, active_chain_devices,
+                     load_device_facts, evaluate_device, describe_setup_route, current_windows_profile)
 from .preparation import preparation_builds
 from .routes import mutate_admin
 from .service import now_utc
@@ -34,7 +34,8 @@ async def qualify(body: FleetQualificationRequest, request: Request,
         row = await qualify_release(session, body.release_id, body.evidence_assignment_id,
             actor=principal.user.id, request_id=audit_request_id(request))
         return {'data': {key: getattr(row, key) for key in ('id', 'release_id', 'source_foundation',
-            'evidence_assignment_id', 'qualified_at', 'expires_at')}}
+            'source_core', 'source_msi_sha256',
+            'evidence_assignment_id', 'qualified_at', 'expires_at', 'windows_edition', 'windows_build')}}
     return await mutate_admin(request, principal, operation)
 
 
@@ -48,15 +49,17 @@ def policy_data(row):
 
 @router.get('')
 async def fleet_status(request: Request, _: Annotated[AdminPrincipal, Depends(require_admin)]):
-    now = now_utc()
     async with request.app.state.session_provider() as session:
         row = await session.scalar(select(SetupFleetPolicy))
         releases = (await session.scalars(select(SetupRelease).order_by(SetupRelease.created_at.desc()).limit(100))).all()
         qualified = {}
         for release in releases:
-            items = await qualifications(session, release.id, now=now)
+            items = await qualification_records(session, release.id)
             qualified[str(release.id)] = [dict(source_foundation=q.source_foundation,
-                expires_at=q.expires_at, evidence_assignment_id=q.evidence_assignment_id) for q in items]
+                source_core=q.source_core, source_msi_sha256=q.source_msi_sha256,
+                windows_edition=q.windows_edition, windows_build=q.windows_build,
+                qualified_at=q.qualified_at, expires_at=q.expires_at,
+                evidence_assignment_id=q.evidence_assignment_id) for q in items]
         decisions = []
         if row:
             decisions = (await session.execute(select(SetupFleetDecision, Device.display_name)
@@ -105,8 +108,12 @@ async def preview(body: FleetPreviewRequest, request: Request,
             facts = await load_device_facts(session, device.id, body.release_id, now=now, setup_builds=builds)
             result = evaluate_device(policy, release, facts, now=now)
             counts[result.status] += 1
+            presence = facts['client']
+            profile = presence if current_windows_profile(presence, now) else None
             data.append(dict(device_id=device.id, display_name=device.display_name,
                 status=result.status, safe_code=result.code,
+                windows_edition=profile.windows_edition if profile else None,
+                windows_build=profile.windows_build if profile else None,
                 native_route=describe_setup_route(release, facts, result, builds, now=now)))
         active = len(await active_chain_devices(session))
         return dict(read_only=True, counts=counts, evaluated_count=len(data), truncated=len(devices)>500,

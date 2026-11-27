@@ -219,13 +219,20 @@ SELECT jsonb_build_object(
         'windows_qualifications', coalesce((
             SELECT jsonb_agg(jsonb_build_object('qualification_id', q.id, 'release_id', q.release_id,
                 'sha256', q.sha256, 'source_foundation', q.source_foundation,
-                'source_core', j.source_core_version, 'source_setup_client', j.source_client_version,
+                -- Pre-profile providers remain readable during migration.
+                'windows_edition', to_jsonb(q)->>'windows_edition', 'windows_build', to_jsonb(q)->>'windows_build',
+                'source_core', to_jsonb(q)->>'source_core', 'source_msi_sha256', to_jsonb(q)->>'source_msi_sha256',
+                'source_setup_client', j.source_client_version,
                 'evidence_assignment_id', q.evidence_assignment_id, 'qualified_at', q.qualified_at,
                 'expires_at', q.expires_at) ORDER BY q.id)
             FROM setup_fleet_qualifications q
             JOIN setup_update_releases r ON r.id = q.release_id AND r.sha256 = q.sha256
             JOIN setup_update_assignments j ON j.id = q.evidence_assignment_id AND j.release_id = r.id
             WHERE j.status = 'applied' AND j.source_foundation_version = q.source_foundation
+              AND j.source_core_version = (to_jsonb(q)->>'source_core')
+              AND (to_jsonb(j)->>'source_msi_sha256') = (to_jsonb(q)->>'source_msi_sha256')
+              AND (to_jsonb(j)->>'windows_edition') = (to_jsonb(q)->>'windows_edition')
+              AND (to_jsonb(j)->>'windows_build') = (to_jsonb(q)->>'windows_build')
               AND q.qualified_at <= transaction_timestamp() AND q.expires_at >= transaction_timestamp()
               AND NOT EXISTS (SELECT 1 FROM setup_update_preparations p WHERE p.assignment_id = j.id)
         ), '[]'::jsonb),

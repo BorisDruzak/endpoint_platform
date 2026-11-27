@@ -11,7 +11,7 @@ import pytest
 import pytest_asyncio
 import asyncpg
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import event, func, literal, select, union_all, update
+from sqlalchemy import MetaData, event, func, literal, select, union_all, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.engine import make_url
 
@@ -40,7 +40,7 @@ async def test_fleet_is_paginated_and_does_not_expose_raw_context() -> None:
         await connection.run_sync(lambda sync: [table.create(sync) for table in tables])
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     now = datetime.now(UTC)
-    first, second = Device(device_identifier="PC-01", display_name="Первый"), Device(device_identifier="PC-02", display_name="Второй")
+    first, second = Device(device_identifier="PC-01", display_name="Windows AUTO"), Device(device_identifier="PC-02", display_name="Windows AUTO")
     collection_id = uuid4()
     snapshot = ContextSnapshot(
         collection_id=collection_id, device_id=first.id, profile="inventory_v1",
@@ -49,7 +49,7 @@ async def test_fleet_is_paginated_and_does_not_expose_raw_context() -> None:
             "schema_version": "device_context_v1", "profile": "inventory_v1",
             "collected_at": now.isoformat(), "warnings": [],
             "sections": {
-                "system": {"hostname": "PC-01", "platform": "windows", "os_name": "Windows 11", "os_version": "11"},
+                "system": {"hostname": "A1-OBGR-S4", "platform": "windows", "os_name": "Windows 11", "os_version": "11"},
                 "hardware": {"cpu_model": "Sample CPU"},
                 "memory": {"total_bytes": 17179869184, "module_count": 0, "modules": []},
                 "storage": {"physical_devices": []}, "interfaces": [],
@@ -85,6 +85,7 @@ async def test_fleet_is_paginated_and_does_not_expose_raw_context() -> None:
             windows = await list_fleet(session, limit=10, offset=0, platform="windows")
             list_queries = queries
             dashboard = await dashboard_fleet(session)
+            dashboard_queries = queries
     finally:
         event.remove(engine.sync_engine, "before_cursor_execute", count_query)
     settings = Settings(
@@ -109,6 +110,58 @@ async def test_fleet_is_paginated_and_does_not_expose_raw_context() -> None:
         fleet_response = await client.get("/api/admin/console/devices?limit=1")
         foundation_unknown_response = await client.get("/api/admin/console/devices?foundation_unknown=true&online=true")
         core_filtered = await client.get("/api/admin/console/devices?core_outdated=3.2.82&limit=1&offset=1")
+        hostname_response = await client.get(
+            "/api/admin/console/devices", params={"search": "a1-obgr-s4", "platform": "windows"},
+        )
+        async def save_inventory(device, *, hostname, collected_at):
+            sections = snapshot.normalized_projection["sections"]
+            system = {**sections["system"], "hostname": hostname}
+            projection = {**snapshot.normalized_projection, "collected_at": collected_at.isoformat(),
+                          "sections": {**sections, "system": system}}
+            async with sessions() as session:
+                current = await session.scalar(select(ContextCurrent).where(
+                    ContextCurrent.device_id == device.id, ContextCurrent.profile == "inventory_v1",
+                ))
+                revision = ContextSnapshot(
+                    id=uuid4(), collection_id=uuid4(), device_id=device.id, profile="inventory_v1",
+                    collected_at=collected_at, normalized_projection=projection,
+                )
+                session.add(revision)
+                await session.flush()
+                if current is None:
+                    session.add(ContextCurrent(device_id=device.id, profile="inventory_v1",
+                                               snapshot_id=revision.id, updated_at=collected_at))
+                else:
+                    current.snapshot_id = revision.id
+                    current.updated_at = collected_at
+                await session.commit()
+
+        async def search_windows(search, *, offset=0):
+            before = queries
+            event.listen(engine.sync_engine, "before_cursor_execute", count_query)
+            try:
+                response = await client.get("/api/admin/console/devices", params={
+                    "search": search, "platform": "windows", "limit": 1, "offset": offset,
+                })
+            finally:
+                event.remove(engine.sync_engine, "before_cursor_execute", count_query)
+            assert response.status_code == 200
+            assert queries - before == 2
+            payload = response.json()
+            return payload["total"], [(row["hostname"], row["id"]) for row in payload["data"]]
+
+        await save_inventory(first, hostname="RACK_PRO-01", collected_at=now + timedelta(seconds=1))
+        await save_inventory(second, hostname="RACK-PRO-01", collected_at=now + timedelta(seconds=1))
+        assert await search_windows("a1-obgr-s4") == (0, [])
+        assert await search_windows("rack_pro-01") == (1, [("RACK_PRO-01", str(first.id))])
+        assert await search_windows("rack_pro-01", offset=1) == (1, [])
+        assert await search_windows("rack") == (2, [("RACK_PRO-01", str(first.id))])
+        assert await search_windows("rack", offset=1) == (2, [("RACK-PRO-01", str(second.id))])
+
+        await save_inventory(first, hostname=None, collected_at=now + timedelta(seconds=2))
+        assert await search_windows("rack_pro-01") == (0, [])
+        assert await search_windows("rack") == (1, [("RACK-PRO-01", str(second.id))])
+        assert await search_windows("pc-01") == (1, [(None, str(first.id))])
         assert (await client.get("/api/admin/console/devices?core_outdated=invalid")).status_code == 422
         assert (await client.get("/api/admin/console/devices?foundation_outdated=3.02.82")).status_code == 422
     app.dependency_overrides.clear()
@@ -130,11 +183,16 @@ async def test_fleet_is_paginated_and_does_not_expose_raw_context() -> None:
     assert dashboard_response.status_code == fleet_response.status_code == 200
     assert dashboard_response.json()["total"] == fleet_response.json()["total"] == 2
     assert "must-not-leak" not in fleet_response.text
+    assert hostname_response.status_code == 200
+    assert hostname_response.json()["total"] == 1
+    assert [(item["hostname"], item["id"]) for item in hostname_response.json()["data"]] == [
+        ("A1-OBGR-S4", str(first.id)),
+    ]
     assert foundation_unknown_response.json()["data"][0]["online"] is True
     assert foundation_unknown_response.json()["data"][0]["launcher_version"] is None
     assert core_filtered.json()["total"] == 1 and core_filtered.json()["data"] == []
     assert list_queries <= 6
-    assert queries <= 24
+    assert dashboard_queries <= 24
 
 
 @pytest.mark.asyncio
@@ -394,10 +452,19 @@ async def version_engine(request):
 async def test_foundation_filters_are_independent_semantic_and_session_only(version_engine) -> None:
     engine = version_engine
     async with engine.begin() as connection:
-        await connection.run_sync(lambda sync: Base.metadata.create_all(sync) if engine.dialect.name == "postgresql" else [table.create(sync) for table in (
-            Device.metadata.tables["installation_states"], Device.__table__, DeviceInstance.__table__, DeviceSession.__table__,
-            ContextSnapshot.__table__, ContextCurrent.__table__, UpdateTarget.__table__,
-        )])
+        if engine.dialect.name == "postgresql":
+            # PostgreSQL emits cyclic foreign keys via ALTER TABLE, which can
+            # change the shared constraints' subsequent CREATE TABLE behavior.
+            metadata = MetaData(naming_convention=Base.metadata.naming_convention)
+            for table in Base.metadata.tables.values():
+                table.to_metadata(metadata)
+            await connection.run_sync(metadata.create_all)
+        else:
+            for table in (
+                Device.metadata.tables["installation_states"], Device.__table__, DeviceInstance.__table__,
+                DeviceSession.__table__, ContextSnapshot.__table__, ContextCurrent.__table__, UpdateTarget.__table__,
+            ):
+                await connection.run_sync(table.create)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     now = datetime.now(UTC)
     devices = [Device(id=uuid4(), device_identifier=f"VERSION-{index}") for index in range(7)]
