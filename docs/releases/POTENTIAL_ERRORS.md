@@ -125,3 +125,28 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   unavailable Support component. Verify that the target either restores the
   expected service and publishes a fresh independent report or records the
   exact remaining prerequisite. Preserve explicit Support access policies.
+
+### Resumed native ownership can leave an accepted 3.2.205 upgrade on hold
+
+- **Status** Open. A2-OOG-N runs the exact target. Console still reserves one
+  Full Setup slot.
+- **Observed** Over ordinary SSH, the original 3.2.192 to 3.2.205 assignment
+  retained exit 21 and its original attempt ID. Native transaction
+  `e575a4c7-2d54-4588-aec0-9dfd6ebf4087` started during that attempt on
+  November 16. The accepted stage preserved the original owner. The same
+  transaction's completed grant identifies the recovery owner on November 17.
+  The canonical completion confirms the published MSI, restored startup,
+  and the installed product. EndpointAgent is running with fresh WSS and
+  active-user telemetry. The original fence and continuation hold are absent.
+- **Observed** The signed Observer 1.0.11 requires the completed grant owner
+  to equal the original staged owner. It continues to report
+  `native_exit_requires_recovery` for this assignment. The protected
+  installation-event journal has only the 3.2.192 fact, so there is no
+  existing 3.2.205 event to redeliver.
+- **Verify a fix** On the exact 3.2.192 to 3.2.205 path, interrupt Setup and
+  finish the same native operation with a legitimately adopted owner. Verify
+  the protected adoption and completion chain and reject a different
+  operation, attempt, package or unauthorized owner. Require fresh runtime
+  and activity, 180 seconds of observation, and a terminal failed attempt
+  that retains exit 21 and frees its slot. Verify that the accepted native
+  event is recorded and delivered once without replaying MSI.
