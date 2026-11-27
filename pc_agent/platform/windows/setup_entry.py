@@ -120,6 +120,7 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument("--recover-staged-update", type=_canonical_operation)
     mode.add_argument("--recover-native-continuation", type=_canonical_operation)
     mode.add_argument("--recover-staged-restoration", type=_canonical_operation)
+    mode.add_argument("--inspect-interrupted-source", type=_canonical_operation)
     mode.add_argument("--inventory-fingerprint", action="store_true")
     mode.add_argument("--inventory-assignment-file", type=Path)
     return parser
@@ -420,6 +421,23 @@ def _run_staged_restoration_recovery(operation_id):
             stderr=subprocess.DEVNULL,creationflags=_windowless_creation_flags())
         return EXIT_SUCCESS if result.returncode==0 else EXIT_REPAIR_REQUIRED
     except Exception:return EXIT_REPAIR_REQUIRED
+
+
+def _run_interrupted_source_inspection(operation_id):
+    from pc_agent.platform.windows.staged_recovery import inspect_interrupted_source
+    from pc_agent.platform.windows.update_transaction import _windows_transaction
+
+    try:
+        with _windows_transaction(timeout_ms=0):
+            evidence = inspect_interrupted_source(WindowsUpdatePaths.production(), operation_id)
+        _emit_preflight(evidence)
+        return EXIT_SUCCESS
+    except Exception:
+        try:
+            _emit_preflight({'error': 'SOURCE_RECOVERY_EVIDENCE_UNAVAILABLE'})
+        except (OSError, ValueError):
+            pass
+        return EXIT_REPAIR_REQUIRED
 
 
 def _msi_disk_costs(msi_path: Path, *, recovery_context=None) -> list[tuple[Path, int]]:
@@ -1507,6 +1525,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         from pc_agent.platform.windows.offline_reinstall import resume
         return resume(arguments[1], _activate_enrolled_support)
     args = _parser().parse_args(arguments)
+    if args.inspect_interrupted_source:
+        return _run_interrupted_source_inspection(args.inspect_interrupted_source)
     if args.recover_staged_restoration:
         return _run_staged_restoration_recovery(args.recover_staged_restoration)
     if args.recover_native_continuation:

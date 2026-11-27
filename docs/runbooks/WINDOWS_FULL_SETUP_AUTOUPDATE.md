@@ -197,6 +197,14 @@ that the transaction committed. A normal reboot can resume a recorded
 reboot-required outcome (3010 or 1641). Rebooting cannot supply a missing
 outcome. Keep the hold if the affected attempt cannot be resolved.
 
+Setup builds that provide `--inspect-interrupted-source <operation-uuid>`
+can verify the retained source under the Endpoint transaction mutex. The
+inspection checks the original protected compound and both MSI fences,
+the cached Setup signature, the installed source, the original selectors and
+data security. A successful report carries `native_outcome: unconfirmed`.
+It leaves the original attempt and hold intact and grants no authority to
+restore services, replay MSI or report completion to Console.
+
 The operator option `--recover-failed-core` requires an enrolled, installed
 predecessor with a valid selector, the expected failed service and no active
 installer transaction. On the Windows 10 .205 → .276 power-loss fixture the
