@@ -314,10 +314,10 @@ def begin_native_attempt(paths, operation_id, owner):
     prior = _native_attempt(paths, record)
     if prior and prior['schema_version'] == 2 and prior['owner'] != owner:
         _assert_owner_dead(prior['owner'])
-    # MSI checks file use before its deferred actions run. Stop the staged
-    # companions here so their foundation archives can be removed without a reboot.
+    # MSI checks file use before its deferred actions run. A native messaging
+    # port can keep the installed Browser Bridge alive after Core has stopped.
     durable_state.installer_mutation_checkpoint(required=True)
-    stop_tray_companions(paths)
+    stop_tray_companions(paths, include_browser_bridge=True)
     durable_state.installer_mutation_checkpoint(required=True)
     # Publish unresolved BEFORE any new native attempt. Failed publication
     # leaves the old authoritative record intact and launches no native work.

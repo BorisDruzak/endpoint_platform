@@ -160,7 +160,7 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   that retains exit 21 and frees its slot. Verify that the accepted native
   event is recorded and delivered once without replaying MSI.
 
-### 3.2.277 recovery remains held after the source MSI uninstall starts
+### A running Browser Bridge can hold the 3.2.277 upgrade during MSI uninstall
 
 - **Status** Open on A2-OOG-N. The 3.2.277 assignment is `recovery_required`
   and still owns one Full Setup slot.
@@ -169,18 +169,34 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   time. The protected stage remains `switching` for operation
   `9a2cb5b2-e851-4193-a58b-3a4c3a62a605`. The source uninstall fence stayed
   `msi-executing`. Windows Installer logged source removal with status 0,
-  then later reported the source ProductCode installed and the target
-  ProductCode absent. The protected compound transaction has no completion
-  receipt. The interruption that caused the first exit remains unconfirmed.
+  followed immediately by event 1038 (deferred reboot, reason 1, files in
+  use). Event 1042 closed the same MSI transaction before target installation.
+  The source ProductCode was still installed. The target was absent and the
+  protected compound history had only the barrier receipt.
+- **Cause** Restart Manager identified the installed `EndpointBrowserBridge.exe`
+  in session 3 with PID 12252. It had been running since 08:52 local time,
+  before the failed upgrade, and still held its MSI-owned executable. The
+  staged pre-MSI shutdown covered Tray and UserSensor but omitted Browser
+  Bridge. The old MSI API return itself was never written to the protected
+  native attempt.
+- **Development fix** The staged native attempt now stops the installed
+  Browser Bridge before publishing its attempt receipt. The Windows process
+  check used two copies of the packaged 3.2.205 Browser Bridge and stopped
+  only the copy under the selected Agent directory. The focused suites passed
+  432 tests. Qualification of the signed installer with an active browser
+  and recovery of the original A2-OOG-N operation remain open.
 - **Recovery** The existing SYSTEM recovery task was checked against its
   protected XML digest and signed cached inputs. It ran at 12:08 with the
   MSI execution mutex free and returned 21 after `inspect-compound`.
-  The protected stage and fence remained in place. No MSI was replayed.
-  The Core and Updater services were stopped at the last host inspection.
-- **Verify a fix** In Lab, reproduce on the exact 3.2.205 MSI and Windows 10
-  build 19045.6456. Interrupt the original owner around source uninstall
-  and exercise recovery with the source ProductCode restored by Windows
-  Installer. Require an authenticated way to establish which MSI outcome
-  occurred, then verify a supported source restoration or target completion
-  with preserved identity, fresh WSS and user telemetry, and slot release.
-  Expose the held reason in Console while the outcome is still unknown.
+  The protected stage and fence remained in place. Core and Updater were
+  stopped at the last host inspection. An authorized recovery must verify
+  and restore the exact source or finish the exact target while retaining
+  the original journal and attempt.
+- **Verify a fix** On the exact 3.2.205 MSI and Windows 10 build 19045.6456,
+  keep an ordinary browser connected through Native Messaging while starting
+  the update. Check that staged Setup stops the installed Browser Bridge and
+  that browser reconnects cannot leave its file busy when MSI removes it.
+  Confirm that browsers and unrelated same-name processes remain running.
+  On interruption, require a supported source restoration or target
+  completion with preserved identity, fresh WSS and user telemetry, and slot
+  release. Retain the hold whenever protected evidence remains incomplete.

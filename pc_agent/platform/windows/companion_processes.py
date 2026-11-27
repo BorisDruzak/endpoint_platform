@@ -9,6 +9,7 @@ from .update_paths import WindowsUpdatePaths
 
 _TRAY_EXECUTABLE_NAME = "EndpointAgentTray.exe"
 _USER_SENSOR_EXECUTABLE_NAME = "EndpointUserSensor.exe"
+_BROWSER_BRIDGE_EXECUTABLE_NAME = "EndpointBrowserBridge.exe"
 
 
 def _process_path(handle) -> str:
@@ -24,8 +25,10 @@ def _process_path(handle) -> str:
     return path.value
 
 
-def stop_tray_companions(paths: WindowsUpdatePaths | None = None) -> None:
-    """Stop only fixed installed user companions before MSI replaces their files."""
+def stop_tray_companions(
+    paths: WindowsUpdatePaths | None = None, *, include_browser_bridge: bool = False
+) -> None:
+    """Stop fixed installed companions, including the native host on request."""
     if os.name != "nt":
         return
     try:
@@ -37,16 +40,19 @@ def stop_tray_companions(paths: WindowsUpdatePaths | None = None) -> None:
         raise RuntimeError("pywin32 is required to stop Endpoint Agent tray") from error
 
     install_root = (paths or WindowsUpdatePaths.production()).install_root
+    image_names = [_TRAY_EXECUTABLE_NAME, _USER_SENSOR_EXECUTABLE_NAME]
+    if include_browser_bridge:
+        image_names.append(_BROWSER_BRIDGE_EXECUTABLE_NAME)
     expected = {
         os.path.normcase(os.path.normpath(str(install_root / name)))
-        for name in (_TRAY_EXECUTABLE_NAME, _USER_SENSOR_EXECUTABLE_NAME)
+        for name in image_names
     }
     access = (
         win32con.PROCESS_QUERY_LIMITED_INFORMATION
         | win32con.PROCESS_TERMINATE
         | win32con.SYNCHRONIZE
     )
-    tray_handles = []
+    companion_handles = []
     for process_id in win32process.EnumProcesses():
         try:
             handle = win32api.OpenProcess(access, False, process_id)
@@ -58,15 +64,15 @@ def stop_tray_companions(paths: WindowsUpdatePaths | None = None) -> None:
             handle.Close()
             continue
         if image in expected:
-            tray_handles.append(handle)
+            companion_handles.append(handle)
         else:
             handle.Close()
     try:
-        for handle in tray_handles:
+        for handle in companion_handles:
             win32process.TerminateProcess(handle, 0)
-        for handle in tray_handles:
+        for handle in companion_handles:
             if win32event.WaitForSingleObject(handle, 15_000) != win32event.WAIT_OBJECT_0:
                 raise RuntimeError("Endpoint Agent user companion did not stop before update")
     finally:
-        for handle in tray_handles:
+        for handle in companion_handles:
             handle.Close()

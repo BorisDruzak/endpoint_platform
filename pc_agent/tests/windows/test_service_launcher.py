@@ -674,8 +674,9 @@ def test_tray_shutdown_uses_the_fixed_program_files_target(
     ]
 
 
-def test_companion_shutdown_stops_only_installed_tray_and_user_sensor(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize('include_browser_bridge', [False, True])
+def test_companion_shutdown_stops_only_allowed_installed_executables(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, include_browser_bridge: bool
 ) -> None:
     win32api = pytest.importorskip("win32api", reason="native Windows process handle contract")
     import win32event
@@ -689,6 +690,9 @@ def test_companion_shutdown_stops_only_installed_tray_and_user_sensor(
         101: root / "EndpointAgentTray.exe",
         102: root / "EndpointUserSensor.exe",
         103: tmp_path / "Elsewhere" / "EndpointUserSensor.exe",
+        104: root / "EndpointBrowserBridge.exe",
+        105: tmp_path / "Elsewhere" / "EndpointBrowserBridge.exe",
+        106: root / "chrome.exe",
     }
     terminated: list[int] = []
 
@@ -707,9 +711,13 @@ def test_companion_shutdown_stops_only_installed_tray_and_user_sensor(
     monkeypatch.setattr(win32process, "TerminateProcess", lambda h, _c: terminated.append(h.process_id))
     monkeypatch.setattr(win32event, "WaitForSingleObject", lambda *_: win32event.WAIT_OBJECT_0)
 
-    service_launcher.stop_tray_companions(WindowsUpdatePaths(root,tmp_path/'updates/pending_update.json'))
+    paths = WindowsUpdatePaths(root, tmp_path / 'updates/pending_update.json')
+    if include_browser_bridge:
+        service_launcher.stop_tray_companions(paths, include_browser_bridge=True)
+    else:
+        service_launcher.stop_tray_companions(paths)
 
-    assert terminated == [101, 102]
+    assert terminated == ([101, 102, 104] if include_browser_bridge else [101, 102])
 
 
 def test_companion_image_query_reads_a_limited_process_handle():
