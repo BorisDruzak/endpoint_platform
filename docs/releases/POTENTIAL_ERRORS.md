@@ -128,8 +128,8 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Resumed native ownership can leave an accepted 3.2.205 upgrade on hold
 
-- **Status** Open. A2-OOG-N runs the exact target. Console still reserves one
-  Full Setup slot.
+- **Status** A2-OOG-N recovered through a signed, assignment-scoped auxiliary.
+  General handling of adopted ownership remains open.
 - **Observed** Over ordinary SSH, the original 3.2.192 to 3.2.205 assignment
   retained exit 21 and its original attempt ID. Native transaction
   `e575a4c7-2d54-4588-aec0-9dfd6ebf4087` started during that attempt on
@@ -143,6 +143,15 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   `native_exit_requires_recovery` for this assignment. The protected
   installation-event journal has only the 3.2.192 fact, so there is no
   existing 3.2.205 event to redeliver.
+- **Recovery** The signed auxiliary checked the existing Observer's
+  registered SID, approved service-reader ACLs, exact accepted stage and
+  grant, signed Setup, selectors and all four private identity roles. It
+  reused the signed Observer's active-user observation and authenticated
+  report. Console accepted the original attempt as
+  `native_failed_target_recovered` with exit 21 at 12:00:34 local time.
+  Six fresh samples covered 182.387 seconds. The active chain count reached
+  zero and the temporary scheduled task was removed. Console then assigned
+  3.2.277 to A2-OOG-N at 12:01:34.
 - **Verify a fix** On the exact 3.2.192 to 3.2.205 path, interrupt Setup and
   finish the same native operation with a legitimately adopted owner. Verify
   the protected adoption and completion chain and reject a different
@@ -150,3 +159,28 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   and activity, 180 seconds of observation, and a terminal failed attempt
   that retains exit 21 and frees its slot. Verify that the accepted native
   event is recorded and delivered once without replaying MSI.
+
+### 3.2.277 recovery remains held after the source MSI uninstall starts
+
+- **Status** Open on A2-OOG-N. The 3.2.277 assignment is `recovery_required`
+  and still owns one Full Setup slot.
+- **Observed** On November 27, the 3.2.205 to 3.2.277 assignment
+  `b41650b7-2ad2-496b-ae9c-f853bd3b5200` returned exit 21 at 12:05 local
+  time. The protected stage remains `switching` for operation
+  `9a2cb5b2-e851-4193-a58b-3a4c3a62a605`. The source uninstall fence stayed
+  `msi-executing`. Windows Installer logged source removal with status 0,
+  then later reported the source ProductCode installed and the target
+  ProductCode absent. The protected compound transaction has no completion
+  receipt. The interruption that caused the first exit remains unconfirmed.
+- **Recovery** The existing SYSTEM recovery task was checked against its
+  protected XML digest and signed cached inputs. It ran at 12:08 with the
+  MSI execution mutex free and returned 21 after `inspect-compound`.
+  The protected stage and fence remained in place. No MSI was replayed.
+  The Core and Updater services were stopped at the last host inspection.
+- **Verify a fix** In Lab, reproduce on the exact 3.2.205 MSI and Windows 10
+  build 19045.6456. Interrupt the original owner around source uninstall
+  and exercise recovery with the source ProductCode restored by Windows
+  Installer. Require an authenticated way to establish which MSI outcome
+  occurred, then verify a supported source restoration or target completion
+  with preserved identity, fresh WSS and user telemetry, and slot release.
+  Expose the held reason in Console while the outcome is still unknown.
