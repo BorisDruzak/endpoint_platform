@@ -1,0 +1,182 @@
+"""Source restoration preserves an unknown native outcome and original bytes."""
+from contextlib import contextmanager
+from hashlib import sha256
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from pc_agent.platform.windows import signed_interrupted_source as restore
+from pc_agent.tests.windows.test_staged_update_state import begin, move, native_protected_root, staged
+
+
+@pytest.fixture
+def source(staged, monkeypatch):
+    state, paths, binding, owner = staged
+    begin(staged)
+    move(staged, 'preparing', 'prepared')
+    original = move(staged, 'prepared', 'switching')
+    root = restore.fence.state_root(paths)
+    archive = root / 'signed-interrupted-source' / binding.operation_id
+    compound_id, predecessor_id, attempt_id = (str(uuid4()) for _ in range(3))
+    startup = {name: {'start_type': 2, 'delayed_auto': False}
+               for name in ('EndpointAgent', 'EndpointAgentUpdater', 'EndpointBrowserPolicy')}
+    plan = {'phase': 'prepared', 'upgrade_id': compound_id, 'owner': owner,
+            'new': {'transaction_id': binding.operation_id, 'session_id': str(uuid4()), 'package': binding.new_release},
+            'old': {'package': binding.old_release},
+            'service_startup': {name: item for name, item in startup.items() if name != 'EndpointBrowserPolicy'},
+            'browser_startup': startup['EndpointBrowserPolicy']}
+    old_barrier = {'schema_version': 1, 'upgrade_id': predecessor_id, 'new_transaction_id': str(uuid4()),
+                   'old_package_sha256': 'd' * 64, 'new_package_sha256': binding.old_release['package_sha256']}
+    ready = {**old_barrier, 'phase': 'ready', 'successor_product_code': binding.old_release['product_code'],
+             'source_revision': binding.old_release['source_revision']}
+    previous = {key: value for key, value in ready.items() if key != 'phase'}
+    previous['ready_sha256'] = sha256(state._canonical(ready)).hexdigest()
+    plan_path = root / 'upgrades' / compound_id / 'plan.json'
+    child_path = root / 'children' / binding.operation_id / 'transaction.json'
+    history = root / 'upgrade-history'
+    prior = history / predecessor_id
+    for leaf, value, secret in (
+        (plan_path, plan, True), (plan_path.with_name('predecessor.json'), previous, True),
+        (prior / 'barrier.json', old_barrier, False), (prior / 'ready.json', ready, False),
+        (prior / 'complete.json', previous, False),
+        (history / compound_id / 'barrier.json', restore.compound._barrier(plan), False),
+        (root / 'upgrade.json', restore.compound._barrier(plan), False),
+        (root / 'transaction.json', {'phase': 'msi-executing'}, False),
+        (child_path, {'phase': 'msi-starting'}, False),
+    ):
+        leaf.parent.mkdir(parents=True, exist_ok=True)
+        restore.fence.protect_state(leaf.parent, secret=secret)
+        leaf.write_bytes(state._canonical(value))
+        restore.fence.protect_state(leaf, secret=secret)
+    restore.fence.protect_state(history)
+
+    scope = {
+        'operation': binding.operation_id, 'attempt': attempt_id, 'compound': compound_id,
+        **{name: sha256(leaf.read_bytes()).hexdigest() for name, leaf in {
+            'plan_sha256': plan_path, 'predecessor_sha256': plan_path.with_name('predecessor.json'),
+            'predecessor_barrier_sha256': prior / 'barrier.json', 'active_barrier_sha256': root / 'upgrade.json',
+            'old_fence_sha256': root / 'transaction.json', 'child_fence_sha256': child_path,
+            'stage_sha256': root / 'staged-update.json', 'stage_copy_sha256': root / 'staged-update-recovery.json',
+        }.items()},
+    }
+    events = []
+    attempt = {'native_exit': None}
+    scm = {name: {**item, 'start_type': 4} for name, item in startup.items()}
+
+    def restore_startup(config):
+        scm.update(config)
+        events.append('startup')
+
+    @contextmanager
+    def services(*args, **kwargs):
+        yield SimpleNamespace(snapshot=scm.copy, restore_original=restore_startup)
+
+    def gate(_):
+        assert not child_path.exists() and not (root / 'transaction.json').exists()
+        assert not restore.compound.has_active_upgrade(paths)
+
+    monkeypatch.setattr(restore, '_read_capability', lambda *_: None)
+    monkeypatch.setattr(restore.compound, 'validate_bound_plan', lambda *_: None)
+    monkeypatch.setattr(restore.recovery, 'inspect_interrupted_source', lambda *_: {
+        'native_attempt_id': attempt_id, 'compound_id': compound_id, 'original_plan_sha256': scope['plan_sha256'],
+    })
+    monkeypatch.setattr(restore.recovery, '_validate_recovery_inputs', lambda *_: {})
+    monkeypatch.setattr(restore, '_witness_msi_settlement', lambda: events.append('settlement'))
+    monkeypatch.setattr(restore, '_verify_source', lambda *_: events.append('source'))
+    monkeypatch.setattr(restore, '_restore_candidate', lambda *_, apply: events.append('candidate') if apply else None)
+    monkeypatch.setattr(restore, 'InstallerServices', services)
+    monkeypatch.setattr(restore.fence, 'assert_launch_allowed', gate)
+    return SimpleNamespace(paths=paths, scope=scope, root=root, archive=archive, prior=prior, child_path=child_path,
+                           original=original, original_bytes=(root / 'staged-update.json').read_bytes(),
+                           identity=SimpleNamespace(assert_alive=lambda: None), events=events, attempt=attempt)
+
+
+def invoke(case, *, apply):
+    with restore.durable.installer_mutation_checkpoints(case.identity.assert_alive):
+        return restore._restore(case.paths, case.scope, case.identity, apply=apply)[0]
+
+
+def test_check_requires_native_serialization_and_keeps_gate(source):
+    case = source
+    outcome = invoke(case, apply=False)
+    assert outcome['source_state'] == 'verified-retained'
+    assert outcome['native_outcome'] == 'unconfirmed'
+    assert not case.archive.exists()
+    assert restore.stage.read_staged_update(case.paths) == case.original
+    assert case.child_path.exists()
+    assert case.events == ['settlement', 'source']
+
+
+@pytest.mark.parametrize('interrupt', ['before-barrier', 'before-stage-publish'])
+def test_recovery_replays_only_source_cleanup_after_interruption(source, monkeypatch, interrupt):
+    case = source
+    write_bytes = restore.durable.write_bytes_atomic
+    write_stage = restore.stage._write
+
+    def bytes_or_interrupt(path, *args, **kwargs):
+        if interrupt == 'before-barrier' and path == case.root / 'upgrade.json':
+            raise OSError('interrupted')
+        return write_bytes(path, *args, **kwargs)
+
+    def stage_or_interrupt(paths, record):
+        if interrupt == 'before-stage-publish' and record.phase == 'rolled-back':
+            raise OSError('interrupted')
+        return write_stage(paths, record)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(restore.durable, 'write_bytes_atomic', bytes_or_interrupt)
+        interrupted.setattr(restore.stage, '_write', stage_or_interrupt)
+        with pytest.raises(OSError, match='interrupted'):
+            invoke(case, apply=True)
+    assert restore.stage.read_staged_update(case.paths).phase == 'rolling-back'
+    result = invoke(case, apply=True)
+    assert result['source_state'] == 'launchable'
+    assert result['native_outcome'] == 'unconfirmed'
+    assert restore.stage.read_staged_update(case.paths).safe_code == restore._SOURCE_RESTORED
+    assert (case.archive / 'staged-update.json').read_bytes() == case.original_bytes
+    assert (case.archive / 'child-transaction.json').read_bytes() == b'{"phase":"msi-starting"}'
+    assert (case.root / 'upgrade.json').read_bytes() == (case.prior / 'barrier.json').read_bytes()
+    assert not case.child_path.exists()
+    assert case.attempt['native_exit'] is None
+    assert invoke(case, apply=True) == result
+
+
+def test_predecessor_requires_actual_complete_receipt(source):
+    (source.prior / 'complete.json').unlink()
+    with pytest.raises(ValueError, match='RESTORE_PREDECESSOR_INVALID'):
+        invoke(source, apply=True)
+    assert not source.archive.exists()
+    assert restore.stage.read_staged_update(source.paths) == source.original
+
+
+def test_first_compound_restoration_preserves_the_only_history(source):
+    case = source
+    wave = case.scope['compound']
+    del case.scope['predecessor_sha256']
+    del case.scope['predecessor_barrier_sha256']
+    prior_record = case.root / 'upgrades' / wave / 'predecessor.json'
+    prior_record.unlink()
+    with pytest.raises(ValueError, match='RESTORE_HISTORY_CHANGED'):
+        invoke(case, apply=True)
+    for name in ('barrier.json', 'ready.json', 'complete.json'):
+        (case.prior / name).unlink()
+    case.prior.rmdir()
+    wave_history = case.root / 'upgrade-history' / wave / 'barrier.json'
+    original_barrier = wave_history.read_bytes()
+    result = invoke(case, apply=True)
+    assert not (case.root / 'upgrade-history').exists()
+    assert not (case.root / 'upgrade.json').exists()
+    assert (case.archive / 'upgrade-history' / wave / 'barrier.json').read_bytes() == original_barrier
+    assert invoke(case, apply=True) == result
+
+
+def test_busy_msi_preserves_the_hold(source, monkeypatch):
+    def busy():
+        raise ValueError('RECOVERY_MSI_BUSY')
+
+    monkeypatch.setattr(restore, '_witness_msi_settlement', busy)
+    with pytest.raises(ValueError, match='RECOVERY_MSI_BUSY'):
+        invoke(source, apply=True)
+    assert not source.archive.exists()
+    assert source.child_path.exists()
