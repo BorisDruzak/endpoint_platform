@@ -26,11 +26,12 @@ this file.
 
 ### Recovery report from observer 1.0.13 can leave the slot occupied
 
-- **Status** Server correction reviewed in CI. Live acceptance is pending.
+- **Status** Corrected and verified in production at 11:19 local time.
 - **Observed** C1-ARHIT-N returned to 3.2.277 with durable installation ACK 2,
   fresh WSS and activity, and 181.408 seconds of stable observation. The
   provider's recovery allowlist excluded the installed observer `1.0.13` and
-  kept the original assignment in `recovery_required`.
+  kept the original assignment in `recovery_required`. The corrected provider
+  accepted the next authentic retry and freed the slot at 11:19:08.
 - **Verify a fix** Replay the authentic matching report. The assignment must
   terminate as `native_failed_target_recovered` with original exit 21 and
   release its slot. Exercise stale or mismatched observer, package, session
@@ -38,9 +39,13 @@ this file.
 
 ### A single failed Setup can pause the entire fleet policy
 
-- **Status** Scheduler correction reviewed in CI. Live acceptance is pending.
+- **Status** Scheduler corrected and verified in production.
 - **Observed** The C1-ARHIT-N failure changed the fleet policy from enabled at
   revision 22 to paused at revision 23. C1-ARHIT-S7 remained unassigned.
+  After C1-ARHIT-N settled, revision 24 assigned C1-ARHIT-S7 at 11:20:22.
+  C1-ARHIT-S7 finished at 11:29:42 with native exit 0, installation ACK 5,
+  preserved private identity, active-user telemetry and 183.066 seconds of
+  stable operation. The A2-OOG-N recovery still occupied the other slot.
 - **Verify a fix** A device hold retains its own slot and reason. With a
   second slot available, the scheduler can assign an eligible peer. At the
   concurrency limit it waits. An explicit operator pause still applies to
@@ -48,10 +53,11 @@ this file.
   through a policy revision.
 
 The two server corrections are in [PR #49](https://github.com/BorisDruzak/endpoint_platform/pull/49).
+The production gate passed on the deployed commit. [Deployment CI](https://github.com/BorisDruzak/endpoint_platform/actions/runs/45949970349)
 
 ### Older production base can fail before running Windows release tests
 
-- **Status** CI correction backported to the production hotfix branch.
+- **Status** Corrected in the production hotfix CI.
 - **Observed** The Windows gate tried to create the repository's existing
   `artifacts` directory and exited before test execution. Main already has
   idempotent directory creation and disabled fixtures for the two native
@@ -62,8 +68,7 @@ The two server corrections are in [PR #49](https://github.com/BorisDruzak/endpoi
 
 ### Older Linux release tests depend on a host CA and the wall clock
 
-- **Status** Fixture corrections exist on main. They are needed when the
-  release gate runs against the older production base.
+- **Status** Corrected in the production hotfix CI.
 - **Observed** APT expiry tests fell back to the host's Endpoint CA path
   despite using a local test server. The power-history route test used fixed
   historical events with a live query clock and returned zero rows once the
@@ -75,7 +80,7 @@ The two server corrections are in [PR #49](https://github.com/BorisDruzak/endpoi
 
 ### Older Windows tests inherit services and Job restrictions from the runner
 
-- **Status** Fixture corrections from main are in the production hotfix branch.
+- **Status** Corrected in the production hotfix CI.
 - **Observed** Six Setup tests reached the hosted service or user-session
   boundary and failed with unavailable companion or service state. The
   independent Support test also failed to start the isolated servicing
@@ -94,7 +99,8 @@ The two server corrections are in [PR #49](https://github.com/BorisDruzak/endpoi
   error 109 in the launcher's owner transport read. The old-package uninstall
   journal remains `msi-executing`, with both staged records at `switching`.
   The journal records the published 3.2.277 MSI hash. The last Console report
-  is 3.2.205 with installation ACK 1.
+  is 3.2.205 with installation ACK 1. Subsequent Windows service checks show
+  that EndpointAgent and Windows Installer are stopped.
 - **Verify a fix** Reproduce on the same Windows edition and build with an
   exact 3.2.205 source. Interrupt the owner pipe during the old-package
   uninstall in an isolated Lab. Correlate the owner exit with Windows
@@ -111,7 +117,10 @@ The two server corrections are in [PR #49](https://github.com/BorisDruzak/endpoi
   active-user telemetry. Windows service lookup for `EndpointSupportAccess`
   returned 1060. Console has no current Support report. The existing
   Support installation receipt predates the upgrade and already reported
-  `unavailable` on the source.
+  `unavailable` with `support_dependency_recovery_required` on the source.
+  NACH-ARH-SPEC-3 has a separate source receipt with
+  `support_dependency_reboot_required`. Its current prerequisite state
+  and any relationship to the MSI incident are unverified.
 - **Verify a fix** Qualify an upgrade from a 3.2.205 source with an
   unavailable Support component. Verify that the target either restores the
   expected service and publishes a fresh independent report or records the

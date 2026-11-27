@@ -1093,16 +1093,18 @@
         "requirements-server.txt": "b0509446c698d9bd8d4e9a3a3f684623e2bbaf82c81b3df765e8f4fba52391ae",
         "webapp/package-lock.json": "c0d0c03aff39f17b758b821473f89149f8fc29345a357782ca21c5a2dff263cc"
       },
-      "linux_ci_freeze_sha256": "d12398cdbfc0150a9fe649642eb9df8c0676da599d2c95abf2aa82a339f1aa49",
-      "candidate_evidence_sha256": "519939f773d000c0cf9abfa3e2d5aaa378ece50463d8738d0bcb4e07828e3d09"
+      "linux_ci_freeze_sha256": "d315957e9e7df5083839d4e988302c0aa19ba5f2db94c52f25c57633c970a377",
+      "ci_source_evidence_sha256": "150b954c31d396956db8d2f1e6c8ec4dee514b26f6fbe1d27f7193a549bfcbc4"
     },
-    "source_commit": "44d96b5cce415e3886328c077499bee5f3b969ec",
-    "server_path": "/opt/endpoint-platform/releases/endpoint-platform-44d96b5cce41",
+    "source_commit": "35596d36860752c2027bdb828af6f92536840911",
+    "previous_source_commit": "44d96b5cce415e3886328c077499bee5f3b969ec",
+    "server_path": "/opt/endpoint-platform/releases/endpoint-platform-35596d368607",
     "schema": "0056_context_collection_history",
     "api_and_worker_active": true,
-    "publication_verified_utc": "2026-11-17T21:19:18Z",
-    "archive_sha256": "f073e546855c4a50a208b7047706f1de929ee6805ac3461f29c5f5eb84a947bb",
-    "report": "docs/verification/2026-11-14-stability-release-baseline.md"
+    "publication_verified_utc": "2026-11-27T06:18:25Z",
+    "archive_sha256": "8a10ed4032af9868c26849b956a63aae1ee4a63ce98993fbebcceb2de8a0f650",
+    "ci_run": "https://github.com/BorisDruzak/endpoint_platform/actions/runs/45949970349",
+    "report": "docs/releases/POTENTIAL_ERRORS.md"
   },
   "historical_windows192_provider_checkpoint": {
     "source_commit": "a901eed124a998c2671d17fe34e0d0ce598ef773",
