@@ -134,7 +134,7 @@ function Test-RecoveredTargetBinding($job, $after) {
 
 try {
     if ($env:COMPUTERNAME -ine $script:Scope.host) { throw 'wrong_host' }
-    $expectedPath = Join-Path $script:StateRoot 'maintenance\Resolve-AdoptedSetupHold.ps1'
+    $expectedPath = Join-Path $script:StateRoot 'maintenance\Resolve-AdoptedSetupHold-v2.ps1'
     if ($PSCommandPath -ine $expectedPath) { throw 'wrong_auxiliary_path' }
     $phase = 'observer'
     $observerPin = [IO.File]::Open($observer, 'Open', 'Read', 'Read')
@@ -157,9 +157,14 @@ try {
     $metadata = Read-BoundedJson $metadataPath 4096
     $task = Get-ScheduledTask -TaskName $script:TaskName -TaskPath '\'
     $expectedAction = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy AllSigned -File "' + $observer + '" -Mode Run'
+    $principal = $task.Principal.UserId
+    if ($principal -notmatch '^S-1-') {
+        $principal = [Security.Principal.NTAccount]::new($principal).Translate([Security.Principal.SecurityIdentifier]).Value
+    }
+    $expectedPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     if ($metadata.client_version -cne $script:ClientVersion -or $metadata.script_sha256 -cne $script:Scope.observer_sha256 -or
         @($task.Actions).Count -ne 1 -or $task.Actions.Arguments -cne $expectedAction -or
-        $task.Principal.UserId -notin @('SYSTEM','S-1-5-18')) { throw 'observer_registration_mismatch' }
+        $task.Actions.Execute -ine $expectedPowerShell -or $principal -cne 'S-1-5-18') { throw 'observer_registration_mismatch' }
 
     if (!$CheckOnly) {
         $phase = 'mutex'
