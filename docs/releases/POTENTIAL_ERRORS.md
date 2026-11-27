@@ -1,0 +1,74 @@
+# Potential errors for a future release
+
+Record an entry when release work or incident recovery exposes a suspected
+defect. Include the observed behavior, affected release or upgrade path, and
+the verification needed for a fix. Label hypotheses and keep evidence and
+status current. Keep credentials, private keys and raw user telemetry out of
+this file.
+
+## 2026-11-27 Windows Setup 3.2.277 production wave
+
+### Stale observer directory can retain native recovery ownership
+
+- **Status** Device recovered locally. Product handling remains open.
+- **Observed** In the 3.2.205 to 3.2.277 upgrade on C1-ARHIT-N, the staged
+  companion restore reached an existing observer `1.0.13` directory with an
+  explicit foreign write ACE and a signed script whose SHA-256 differed from
+  the reviewed 3.2.277 payload. The installer fence returned
+  `UPDATE_STATE_INVALID` and the outer attempt exited 21. Recovery succeeded
+  after removing the exact ACE, preserving the conflicting directory in
+  quarantine, and running the signed continuation of the original transaction.
+- **Verify a fix** Reproduce with an existing target-version directory, a
+  mismatched payload, and a foreign explicit ACE. Check that Setup detects the
+  conflict before the native write or provides a documented, auditable recovery
+  path. Assert that owned and foreign files are preserved, no unreviewed code
+  executes, and no MSI is replayed while its outcome is uncertain.
+
+### Recovery report from observer 1.0.13 can leave the slot occupied
+
+- **Status** Server correction reviewed in CI. Live acceptance is pending.
+- **Observed** C1-ARHIT-N returned to 3.2.277 with durable installation ACK 2,
+  fresh WSS and activity, and 181.408 seconds of stable observation. The
+  provider's recovery allowlist excluded the installed observer `1.0.13` and
+  kept the original assignment in `recovery_required`.
+- **Verify a fix** Replay the authentic matching report. The assignment must
+  terminate as `native_failed_target_recovered` with original exit 21 and
+  release its slot. Exercise stale or mismatched observer, package, session
+  and activity proofs against the same gate.
+
+### A single failed Setup can pause the entire fleet policy
+
+- **Status** Scheduler correction reviewed in CI. Live acceptance is pending.
+- **Observed** The C1-ARHIT-N failure changed the fleet policy from enabled at
+  revision 22 to paused at revision 23. C1-ARHIT-S7 remained unassigned.
+- **Verify a fix** A device hold retains its own slot and reason. With a
+  second slot available, the scheduler can assign an eligible peer. At the
+  concurrency limit it waits. An explicit operator pause still applies to
+  the whole fleet. A failed device cannot be retried with the same artifact
+  through a policy revision.
+
+The two server corrections are in [PR #49](https://github.com/BorisDruzak/endpoint_platform/pull/49).
+
+### Older production base can fail before running Windows release tests
+
+- **Status** CI correction backported to the production hotfix branch.
+- **Observed** The Windows gate tried to create the repository's existing
+  `artifacts` directory and exited before test execution. Main already has
+  idempotent directory creation and disabled fixtures for the two native
+  service identities used by the Windows tests.
+- **Verify a fix** Dispatch the Windows gate from an older supported base
+  with the reviewed CI backport. Source evidence and Windows test results
+  must be retained. [Failed run](https://github.com/BorisDruzak/endpoint_platform/actions/runs/45948539298)
+
+### Older Linux release tests depend on a host CA and the wall clock
+
+- **Status** Fixture corrections exist on main. They are needed when the
+  release gate runs against the older production base.
+- **Observed** APT expiry tests fell back to the host's Endpoint CA path
+  despite using a local test server. The power-history route test used fixed
+  historical events with a live query clock and returned zero rows once the
+  events aged out of the default window.
+- **Verify a fix** Run the APT tests with a local TLS fixture and verified
+  test CA, including wrong-signer rejection. Run the power-history route
+  test with the fixture clock pinned and check the authenticated response,
+  pagination, and cache header. [Failed run](https://github.com/BorisDruzak/endpoint_platform/actions/runs/45948539298)

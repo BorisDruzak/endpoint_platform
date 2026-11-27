@@ -46,6 +46,12 @@
   a verified complete reset. Keep operational pilots, offline or pending
   assignments, interrupted transactions and uncertain exposure in scope until
   their state is verified. Retain failed-attempt evidence and recovery ownership.
+- During release work and incident recovery, record every observed or suspected
+  product defect in [potential errors for a future release](docs/releases/POTENTIAL_ERRORS.md),
+  including defects mitigated on a device. Record the affected release and
+  conditions, the evidence available, the status, and how to verify a fix.
+  Label unverified causes as hypotheses. Update the entry when a fix and its
+  acceptance are confirmed.
 
 # Canonical Windows update workflow
 
