@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from endpoint_contracts.setup_updates import (
-    SetupReleaseManifestV1, SetupProgressV1, validate_setup_transition,
+    SetupClientHelloV1, SetupReleaseManifestV1, SetupProgressV1, validate_setup_transition,
 )
 
 
@@ -20,6 +20,16 @@ def test_signed_full_setup_manifest_has_its_own_wire_contract(release):
     value = SetupReleaseManifestV1.model_validate(release)
     assert value.version == '3.2.158'
     assert value.artifact_name.endswith('.exe')
+
+
+def test_foundation_msi_observation_is_optional_and_bound_to_a_version():
+    legacy = {'client_version': '1.0.13', 'foundation_version': '3.2.205', 'ready': True}
+    assert SetupClientHelloV1.model_validate(legacy).foundation_msi_sha256 is None
+    modern = dict(legacy, client_version='1.0.14', foundation_msi_sha256='1' * 64)
+    assert SetupClientHelloV1.model_validate(modern).foundation_msi_sha256 == '1' * 64
+    for changes in ({'client_version': '1.0.13'}, {'foundation_version': None}, {'foundation_msi_sha256': 'bad'}):
+        with pytest.raises(ValidationError):
+            SetupClientHelloV1.model_validate(modern | changes)
 
 
 @pytest.mark.parametrize('field,value', [

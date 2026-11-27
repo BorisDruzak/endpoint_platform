@@ -559,6 +559,105 @@ async def test_connected_loop_recovers_unacknowledged_result_at_handshake(tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["pending", "pending_result"])
+async def test_connected_outbox_survives_transient_sqlite_busy_without_reexecuting(tmp_path, monkeypatch, read):
+    from contextlib import closing
+    from endpoint_contracts.gateway_ws import COMMAND_JOURNAL_FEATURE, ResultAckV1
+    from pc_agent.runtime.lifecycle import _run_connected
+    from pc_agent.transport.protocol import compatibility_agent_hello
+
+    path = tmp_path / "storage.db"
+    await local_state.migrate_local_state(path)
+    command = _command(datetime.now(UTC))
+    journal = local_state.CommandJournal(path)
+    assert await journal.begin(command, now=command.created_at) == "execute"
+    await journal.mark_execution_started(command)
+    result = AgentResultV1(
+        schema_version="agent_result_v1", command_id=command.command_id,
+        device_id=command.device_id, status="succeeded", completed_at=datetime.now(UTC),
+    )
+    await journal.complete(command, result)
+    pending = journal.pending
+    polling = asyncio.Event()
+    proceed = asyncio.Event()
+    conflict = asyncio.Event()
+
+    async def observed_read(*args):
+        polling.set()
+        await proceed.wait()
+        try:
+            return await original_read(*args)
+        except sqlite3.OperationalError as error:
+            assert error.sqlite_errorcode == sqlite3.SQLITE_BUSY
+            conflict.set()
+            raise
+
+    original_read = getattr(journal, read)
+    monkeypatch.setattr(journal, read, observed_read)
+    inbox = asyncio.Queue()
+    sent = []
+
+    async def send_result(value):
+        sent.append(value)
+        await inbox.put(SimpleNamespace(root=SimpleNamespace(
+            kind="result_ack", payload=ResultAckV1(
+                schema_version="result_ack_v1", command_id=value.command_id, result_sequence=7,
+            ),
+        )))
+        return 7
+
+    async def execute(_):
+        pytest.fail("a journaled command must not execute again")
+
+    features = [COMMAND_JOURNAL_FEATURE]
+    hello = compatibility_agent_hello().model_copy(update={
+        "device_id": command.device_id, "protocol_features": features,
+    })
+    gateway = SimpleNamespace(protocol_features=features, heartbeat_interval_seconds=60)
+    transport = SimpleNamespace(send_result=send_result, receive=inbox.get)
+    task = asyncio.create_task(_run_connected(
+        transport, SimpleNamespace(execute=execute), hello, gateway, asyncio.sleep, journal=journal,
+    ))
+    try:
+        await asyncio.wait_for(polling.wait(), 3)
+        with closing(sqlite3.connect(path)) as locker:
+            locker.execute("BEGIN EXCLUSIVE")
+            proceed.set()
+            await asyncio.wait_for(conflict.wait(), 3)
+            assert sent == []
+            locker.rollback()
+
+        async with asyncio.timeout(4):
+            while not sent or await pending(command.device_id):
+                if task.done():
+                    task.result()
+                await asyncio.sleep(0.01)
+        assert sent == [result]
+        assert await journal.begin(command, now=datetime.now(UTC)) == "completed"
+    finally:
+        if not task.done():
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+
+@pytest.mark.asyncio
+async def test_connected_outbox_keeps_nonbusy_sqlite_error_terminal(tmp_path):
+    from contextlib import closing
+    from pc_agent.runtime.lifecycle import ConnectedCommands
+
+    path = tmp_path / "storage.db"
+    await local_state.migrate_local_state(path)
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("DROP TABLE endpoint_pending_results")
+    command_state = ConnectedCommands(local_state.CommandJournal(path), SimpleNamespace(), uuid4())
+
+    with pytest.raises(sqlite3.OperationalError) as rejected:
+        await asyncio.wait_for(command_state.deliver_forever(), 3)
+    assert rejected.value.sqlite_errorcode == sqlite3.SQLITE_ERROR
+
+
+@pytest.mark.asyncio
 async def test_restart_distinguishes_disconnect_before_gateway_start(tmp_path):
     from pc_agent.runtime.lifecycle import ConnectedCommands
     from pc_agent.transport.base import GatewayRetryableError

@@ -359,7 +359,7 @@ def staged_installation_delivery(paths, capability):
 
 
 def record_native_finish(paths, capability, expected, *, support_cleanup=None):
-    """Only called inside authenticated known-native0 finish, before fence unlink."""
+    """Record a verified native success during finish or its authenticated replay."""
     action = native_action(capability)
     if action is None:
         return None

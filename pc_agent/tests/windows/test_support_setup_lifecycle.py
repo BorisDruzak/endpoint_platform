@@ -196,3 +196,125 @@ def test_observer_cleanup_dialog_reports_completed_product_removal(monkeypatch, 
     setup_entry._show_result_dialog("OBSERVER_CLEANUP_INCOMPLETE", 69, "NATIVE_UNINSTALLED_OBSERVER_CLEANUP_INCOMPLETE")
     assert "Endpoint Agent удалён" in messages[0]
     assert "EndpointSetupUpdater" in messages[0]
+
+@pytest.mark.parametrize('native_exit,setup_exit,support_error', [
+    (0, 0, None),
+    (0, 0, 'support_dependency_recovery_required'),
+    (0, 0, 'support_dependency_reboot_required'),
+    (0, 0, 'unexpected_post_native_failure'),
+    (67, 67, None),
+    (3010, 3010, None),
+    (1641, 1641, None),
+    (21, setup_entry.EXIT_REPAIR_REQUIRED, None),
+])
+def test_recovered_native_continuation_reconciles_support_only_after_acceptance(
+    monkeypatch, tmp_path, native_exit, setup_exit, support_error,
+):
+    import json
+
+    from pc_agent.platform.windows import (
+        installation_notification, installer_fence, native_setup_continuation,
+        offline_reinstall, update_paths,
+    )
+
+    operation = '11111111-1111-4111-8111-111111111111'
+    digest = 'a' * 64
+    paths = update_paths.WindowsUpdatePaths(tmp_path / 'Agent', tmp_path / 'data/updates/pending.json')
+    data_root = paths.pending_path.parents[1]
+    cache = tmp_path / 'installer-cache' / ('msi-' + digest)
+    cache.mkdir(parents=True)
+    resources = tmp_path / 'resources'
+    resources.mkdir()
+    manifest = resources / 'EndpointAgent.release.json'
+    wrapper = resources / 'Install-EndpointAgentCanary.ps1'
+    for file in (manifest, wrapper):
+        file.write_bytes(b'reviewed embedded input')
+        (cache / file.name).write_bytes(file.read_bytes())
+
+    monkeypatch.setattr(setup_entry.sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(setup_entry.sys, 'executable', str(cache / 'EndpointAgentSetup.exe'))
+    monkeypatch.setattr(setup_entry.WindowsUpdatePaths, 'production', lambda: paths)
+    monkeypatch.setattr(setup_entry, '_resource_root', lambda: resources)
+    monkeypatch.setattr(setup_entry, '_verify_embedded_msi', lambda _: (manifest, wrapper))
+    monkeypatch.setattr(setup_entry, '_prepare_diagnostics_root', lambda: tmp_path)
+    monkeypatch.setattr(native_setup_continuation, 'pending_continuation', lambda _: {
+        'transaction_id': operation, 'package': {'package_sha256': digest},
+    })
+    monkeypatch.setattr(installer_fence, 'assert_state_security', lambda _path, *, secret: None)
+    monkeypatch.setattr(update_paths, '_native_folder', lambda _: tmp_path / 'system32')
+    events = []
+
+    def run_native(command, **kwargs):
+        assert command[command.index('-Operation') + 1] == 'RecoverNativeContinuation'
+        assert command[command.index('-StagedOperationId') + 1] == operation
+        assert kwargs['shell'] is False
+        events.append('native-settled')
+        return SimpleNamespace(returncode=native_exit)
+
+    def deliver(root):
+        assert root == data_root
+        events.append('installation-delivery')
+        return 'delivered'
+
+    def activate(root):
+        assert root == data_root
+        events.append('support')
+        return {'installed': support_error is None, 'error': support_error}
+
+    monkeypatch.setattr(setup_entry.subprocess, 'run', run_native)
+    monkeypatch.setattr(installation_notification, 'sync_enrolled_installation', deliver)
+    monkeypatch.setattr(provision, 'install_enrolled_support', activate)
+    monkeypatch.setattr(offline_reinstall, 'schedule_retry', lambda root: events.append('retry'))
+
+    receipt = tmp_path / 'support-install-result.json'
+    if support_error == 'unexpected_post_native_failure':
+        receipt.write_text(json.dumps({
+            'schema_version': 'endpoint_support_install_result_v1', 'installed': True,
+            'status': 'installed', 'error_code': None, 'updated_at': '2026-01-01T00:00:00+00:00',
+        }), encoding='utf-8')
+
+        def fail_before_receipt(root):
+            assert root == data_root
+            events.append('support')
+            raise RuntimeError('private internal error must not appear in a receipt')
+
+        monkeypatch.setattr(setup_entry, '_activate_enrolled_support', fail_before_receipt)
+    assert setup_entry.main(['--recover-native-continuation', operation]) == setup_exit
+    if native_exit:
+        assert events == ['native-settled']
+        assert not receipt.exists()
+    else:
+        assert events == ['native-settled', 'installation-delivery', 'support'] + (['retry'] if support_error else [])
+        result = json.loads(receipt.read_text(encoding='utf-8'))
+        assert result['installed'] is (support_error is None)
+        if support_error == 'unexpected_post_native_failure':
+            assert result['error_code'] == 'support_install_failed'
+            assert result['updated_at'] != '2026-01-01T00:00:00+00:00'
+            assert 'private internal error' not in receipt.read_text(encoding='utf-8')
+        else:
+            assert result['error_code'] == support_error
+
+
+def test_support_receipt_sharing_failure_logs_current_prerequisite_without_restamping_stale_result(
+    monkeypatch, tmp_path,
+):
+    from pathlib import Path
+
+    receipt = tmp_path / 'support-install-result.json'
+    original = b'{"installed":true,"updated_at":"2026-01-01T00:00:00+00:00"}'
+    receipt.write_bytes(original)
+    monkeypatch.setattr(setup_entry, '_prepare_diagnostics_root', lambda: tmp_path)
+    original_replace = Path.replace
+
+    def replace(path, target):
+        if target == receipt:
+            raise OSError('old receipt temporarily unavailable for replacement')
+        return original_replace(path, target)
+
+    monkeypatch.setattr(Path, 'replace', replace)
+    setup_entry._write_support_install_result(False, 'support_dependency_reboot_required')
+
+    assert receipt.read_bytes() == original
+    log = (tmp_path / 'install.log').read_text(encoding='utf-8')
+    assert 'step=SUPPORT status=RECEIPT_UNAVAILABLE' in log
+    assert 'detail=SUPPORT_DEPENDENCY_REBOOT_REQUIRED' in log

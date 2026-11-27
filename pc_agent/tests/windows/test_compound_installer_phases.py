@@ -88,6 +88,7 @@ def staged(inputs,tmp_path,monkeypatch):
         def snapshot(self):return {'EndpointAgent':{'start_type':4,'delayed_auto':False},
             'EndpointAgentUpdater':{'start_type':4,'delayed_auto':False},
             'EndpointBrowserPolicy':{'start_type':2,'delayed_auto':False}}
+        def service_sids(self):return dict.fromkeys(self.snapshot(), 1)
         def quarantine(self,_original,*,recovery=False):events.append('quarantine-browser')
         def restore_final(self):events.append('restore-services')
     monkeypatch.setattr(bridge,'InstallerServices',Services)
@@ -105,6 +106,9 @@ def test_compound_prepare_keeps_old_fence_and_captures_original_before_native(st
     assert (fence.state_root(paths)/'transaction.json').read_bytes()==before
     record=plan.read_plan(paths,client.capability)
     assert record['phase']=='prepared' and record['service_startup']==original['service_startup']
+    sid_file = fence.state_root(paths)/'upgrades'/record['upgrade_id']/'source-service-sids.json'
+    assert plan._read(sid_file, secret=True) == {'barrier': plan._barrier(record),
+        'services': dict.fromkeys(('EndpointAgent', 'EndpointAgentUpdater', 'EndpointBrowserPolicy'), 1)}
     with fence.child_fence(client.capability['transaction_id']):
         child=fence.read_fence(paths)
     assert child['package']['sha256']==client.capability['package']['package_sha256']
@@ -125,6 +129,24 @@ def test_prepare_rejects_native_or_child_binding_conflict_without_new_evidence(s
     with pytest.raises(ValueError):bridge.execute_authorized_phase(client,paths)
     assert not (fence.state_root(paths)/'upgrade.json').exists() and done==[]
     assert 'data-prepare' not in events
+
+
+def test_prepare_rejects_missing_source_service_sid_before_publishing_plan(staged, monkeypatch):
+    paths, client, _, _, _, events, done = staged
+    service_sids = bridge.InstallerServices.service_sids
+
+    def read_sids(services):
+        return {**service_sids(services), 'EndpointAgent': 0}
+
+    monkeypatch.setattr(bridge.InstallerServices, 'service_sids', read_sids)
+    before = (fence.state_root(paths) / 'transaction.json').read_bytes()
+
+    with pytest.raises(ValueError, match='RESTORE_SERVICE_SID_CHANGED'):
+        bridge.execute_authorized_phase(client, paths)
+
+    assert (fence.state_root(paths) / 'transaction.json').read_bytes() == before
+    assert not (fence.state_root(paths) / 'upgrade.json').exists()
+    assert 'data-prepare' not in events and done == []
 
 
 def test_child_native_entry_requires_recorded_old_return_and_original_data(staged):

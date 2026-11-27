@@ -993,6 +993,25 @@ namespace EndpointInstallerBridge {
         private bool transactionOpen,disposed,uiChanged;
         private Task<uint> task;
         private string taskKind;
+        // These references are diagnostic only. Never wait for them or use
+        // them to decide whether a native transaction can be finalized.
+        private Task<uint> diagnosticOld,diagnosticEnd,diagnosticAbort;
+        private uint? diagnosticEndOwnerWait,diagnosticAbortOwnerWait;
+        public int DiagnosticOwnerPid { get { return owner.Identity.Pid; } }
+        public uint? DiagnosticOldResult { get { return ObservedResult(diagnosticOld); } }
+        public uint? DiagnosticEndResult { get { return ObservedResult(diagnosticEnd); } }
+        public uint? DiagnosticAbortResult { get { return ObservedResult(diagnosticAbort); } }
+        public uint? DiagnosticEndOwnerWait { get { return diagnosticEndOwnerWait; } }
+        public uint? DiagnosticAbortOwnerWait { get { return diagnosticAbortOwnerWait; } }
+        private static uint? ObservedResult(Task<uint> call) {
+            return call!=null && call.Status==TaskStatus.RanToCompletion ? (uint?)call.Result : null;
+        }
+        private void ObserveEndOwnerWait(uint signal) {
+            // Reuse the existing wait. Another wait could reset this event.
+            uint value=signal==0 || signal==258 ? signal : UInt32.MaxValue;
+            if(taskKind=="end" && diagnosticEndOwnerWait!=0) diagnosticEndOwnerWait=value;
+            if(taskKind=="abort" && diagnosticAbortOwnerWait!=0) diagnosticAbortOwnerWait=value;
+        }
         public bool HasNativeTransaction { get { return transactionOpen; } }
         public Task<uint> PendingTask { get { return task; } }
         private Policy NewPolicy { get { return policy!=null ? policy.NewPackage : repair!=null ? repair.Package : reverse.Restoration ?? reverse.Control; } }
@@ -1106,6 +1125,7 @@ namespace EndpointInstallerBridge {
             CheckPhysicalOwner(authority);
             if(transactionOpen && ownerEvent!=IntPtr.Zero) {
                 uint signal=WaitForSingleObject(ownerEvent,0);
+                ObserveEndOwnerWait(signal);
                 if(signal!=258 && !(signal==0 && SuccessfulNativeClosure &&
                     (!authority || AuthenticatedClosure))) Fail();
             }
@@ -1116,6 +1136,7 @@ namespace EndpointInstallerBridge {
             CheckPhysicalOwner(true);
             if(!transactionOpen || ownerEvent==IntPtr.Zero) return false;
             uint signal=WaitForSingleObject(ownerEvent,0);
+            ObserveEndOwnerWait(signal);
             if(signal==258) return false;
             if(signal!=0 || task==null || taskKind!="end" || !AuthenticatedClosure) Fail();
             return !task.IsCompleted;
@@ -1147,6 +1168,7 @@ namespace EndpointInstallerBridge {
             string properties=reverse!=null ? "REMOVE=ALL ENDPOINT_STAGED_REMOVE=1 REBOOT=ReallySuppress ENDPOINT_INSTALLER_SESSION="+reverse.Removal.SessionId :
                 "REMOVE=ALL UPGRADINGPRODUCTCODE="+successor+" REBOOT=ReallySuppress ENDPOINT_INSTALLER_SESSION="+policy.OldPackage.SessionId;
             task=Task.Run(()=>MsiInstallProductW(oldPath,properties));
+            diagnosticOld=task;
         }
         public void StartNewScript() {
             Ready();if(policy!=null)policy.BeginNewScript();else if(repair!=null)repair.BeginScript();else reverse.BeginRestorationScript();taskKind="new";
@@ -1166,6 +1188,7 @@ namespace EndpointInstallerBridge {
         public void StartEnd(bool commit) {
             Ready();if(policy!=null)policy.BeginEnd(commit);else if(repair!=null)repair.BeginEnd(commit);else reverse.BeginEnd(commit);taskKind="end";
             task=Task.Run(()=>MsiEndTransaction(commit ? 1u : 0u));
+            diagnosticEnd=task;
         }
         public int CompleteEnd() {
             if((policy!=null ? policy.State : repair!=null ? repair.State : reverse.State)=="ending-rollback") {
@@ -1193,6 +1216,7 @@ namespace EndpointInstallerBridge {
             // ability to request native rollback. This cannot request commit.
             CheckOwner(false);if(!transactionOpen || task!=null) Fail();
             Revoke();taskKind="abort";task=Task.Run(()=>MsiEndTransaction(0));
+            diagnosticAbort=task;
         }
         public int CompleteAbort() {
             int code=Result("abort",false);if(code==0) transactionOpen=false;
@@ -2524,7 +2548,7 @@ function New-CompoundNativeDriver {
 
 function Invoke-CompoundFoundationUpgrade {
     param($OldBridge,[Parameter(Mandatory)]$NewBridge,$PreparedOldBridge,
-        $OldMedia,$NewMedia,[Parameter(Mandatory)][string]$SuccessorProduct,
+        $OldMedia,$NewMedia,[Parameter(Mandatory)][string]$SuccessorProduct,[Parameter(Mandatory)][string]$StateRoot,
         [ValidateSet('fresh','replace-foundation','repair-successor')][string]$Mode='fresh')
     $repair=$Mode -ceq 'repair-successor'
     $bridges=@($NewBridge)
@@ -2595,6 +2619,25 @@ function Invoke-CompoundFoundationUpgrade {
                     if ($timer.Elapsed.TotalMinutes -gt 30) { throw 'RECOVERY_REQUIRED' }
                     Start-Sleep -Milliseconds 20
                 }
+                # Preserve an observed API failure before abort, which may
+                # outlive the owner. This is not a native settlement receipt.
+                if (-not $repair) {
+                    try {
+                        $oldResult=$driver.DiagnosticOldResult
+                        if ($null -ne $oldResult -and $oldResult -ne 0) {
+                            $metrics=@{phase='compound-old-api-failure';owner_pid=$driver.DiagnosticOwnerPid;old_msi_result=$oldResult}
+                            $guidPattern='^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$'
+                            if ($NewBridge.Capability.compound.upgrade_id -cmatch $guidPattern) {
+                                $metrics.upgrade_id=$NewBridge.Capability.compound.upgrade_id
+                            }
+                            if ($OldBridge.SessionId -cmatch $guidPattern) { $metrics.old_msi_session_id=$OldBridge.SessionId }
+                            if ($NewBridge.SessionId -cmatch $guidPattern) { $metrics.new_msi_session_id=$NewBridge.SessionId }
+                            $metricsPath=Join-Path $StateRoot ('owner-old-msi-result-'+[Guid]::NewGuid().ToString('D')+'.json')
+                            [EndpointInstallerBridge.PackageHelper]::WriteCapability($metricsPath,
+                                [Text.Encoding]::UTF8.GetBytes(($metrics|ConvertTo-Json -Compress)))
+                        }
+                    } catch {}
+                }
                 if ($null -ne $driver.PendingTask) { $driver.DiscardInterruptedCall() | Out-Null }
                 if ($driver.HasNativeTransaction) {
                     $driver.StartAbort()
@@ -2610,6 +2653,12 @@ function Invoke-CompoundFoundationUpgrade {
     } finally {
         foreach ($bridge in $bridges) { [void]$bridge.Remove('NativeDriver') }
         if ($null -ne $driver) {
+            try {
+                $script:InstallerPhaseMetrics.Add(@{phase='compound-native-api';owner_pid=$driver.DiagnosticOwnerPid;
+                    old_msi_result=$driver.DiagnosticOldResult;end_msi_result=$driver.DiagnosticEndResult;
+                    end_owner_event_wait=$driver.DiagnosticEndOwnerWait;abort_msi_result=$driver.DiagnosticAbortResult;
+                    abort_owner_event_wait=$driver.DiagnosticAbortOwnerWait})
+            } catch {}
             if ($driver.HasNativeTransaction -or $null -ne $driver.PendingTask) {
                 Write-Warning 'RECOVERY_REQUIRED: native ownership remains unsettled'
             } else { $driver.Dispose() }
@@ -3777,7 +3826,7 @@ try {
     Start-WindowsInstaller
     if ($null -ne $compoundDetails) {
         $nativeStarted=$true
-        Invoke-CompoundFoundationUpgrade -OldBridge $oldBridge -NewBridge $bridge -PreparedOldBridge $preparedOldBridge -OldMedia $oldPackagePin -NewMedia $packagePin -SuccessorProduct $manifest.product_code -Mode $compoundMode
+        Invoke-CompoundFoundationUpgrade -OldBridge $oldBridge -NewBridge $bridge -PreparedOldBridge $preparedOldBridge -OldMedia $oldPackagePin -NewMedia $packagePin -SuccessorProduct $manifest.product_code -Mode $compoundMode -StateRoot $installerStateRoot
     } else {
     $msiArguments = @('/i', ('"{0}"' -f $executionCachePath), '/qn', '/norestart', ('ENDPOINT_INSTALLER_SESSION=' + $bridge.SessionId))
     if ($bridge.Capability.uninstall_finalization) {

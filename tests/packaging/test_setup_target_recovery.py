@@ -25,6 +25,8 @@ def canonical(value):
     'bad_finish', 'wrong_grant', 'selector_changed', 'hold', 'busy', 'target_zip',
     'target_digest', 'private', 'no_user', 'companion_digest', 'no_sensor',
     'short_soak', 'unstable', 'changed_after_soak', 'missing_completion', 'wrong_completion', 'hello_identity',
+    'adopted', 'adopted_archive', 'adopted_missing_owner', 'adopted_wrong_owner', 'adopted_wrong_attempt',
+    'adopted_wrong_capability', 'adopted_wrong_capture', 'adopted_retained_fence',
 ])
 def test_recovered_target_requires_original_authority_fresh_proof_and_preserved_history(tmp_path, fault):
     target = dict(version='3.2.169', source_revision='a' * 40, package_sha256='b' * 64)
@@ -54,6 +56,53 @@ def test_recovered_target_requires_original_authority_fresh_proof_and_preserved_
                  selection=dict(selected_sha256=hashlib.sha256(selected).hexdigest(),
                                 previous_sha256=hashlib.sha256(previous).hexdigest(), tree_sha256='7' * 64))
     if fault == 'wrong_grant': grant['package'] = {**target, 'source_revision': '0' * 40}
+    if fault.startswith('adopted'):
+        adopted = {**owner, 'pid': 1235, 'created': owner['created'] + 900 * 10**7}
+        attempt = '66666666-6666-4666-8666-666666666666'
+        session = '77777777-7777-4777-8777-777777777777'
+        transaction_start = dict(assignment_id='33333333-3333-4333-8333-333333333333',
+            attempt_id=OPERATION if fault == 'adopted_wrong_attempt' else '44444444-4444-4444-8444-444444444444',
+            sha256='5' * 64, utc='2026-11-05T17:50:43Z')
+        receipt = dict(schema_version=1, operation_id=OPERATION, binding_sha256=stage['binding_sha256'],
+                       original_owner=owner, owner=adopted)
+        capture = dict(schema_version=1, phase='configured',
+                       binding=dict(transaction_id=OPERATION, package_sha256='b' * 64, session_id=session),
+                       snapshot=dict(root=None, leaves={}))
+        native = dict(schema_version=1, session_id=session, transaction_id=OPERATION,
+                      owner=adopted, helper_sha256='1' * 64, operation='install',
+                      package=target, uninstall_finalization=False)
+        grant.update(owner=adopted, helper_sha256=native['helper_sha256'], native_session_id=session,
+                     native_capability_sha256=hashlib.sha256(canonical(native)).hexdigest(),
+                     capture=dict(session_id=session, capture_sha256=hashlib.sha256(canonical(
+                         {key: capture[key] for key in ('binding', 'snapshot')})).hexdigest()),
+                     compound_plan_sha256='2' * 64,
+                     completion_relative=f'transactions/{OPERATION}/attempts/{attempt}/completed.json',
+                     native_fence_relative=f'children/{OPERATION}/{attempt}/transaction.json')
+        if fault == 'adopted_wrong_capability':
+            native['owner'] = owner
+        if fault == 'adopted_wrong_capture':
+            capture['snapshot']['leaves'] = {'changed': None}
+        for leaf, value in [
+            (tmp_path / 'native-started.json', transaction_start),
+            (tmp_path / 'capabilities' / f'{session}.json', native),
+            (transaction / 'data-root-before.json', capture),
+            (tmp_path / grant['completion_relative'], completion),
+        ]:
+            leaf.parent.mkdir(parents=True, exist_ok=True)
+            leaf.write_bytes(canonical(value))
+        adoption = tmp_path / 'staged-recovery' / OPERATION
+        adoption.mkdir(parents=True)
+        if fault == 'adopted_archive':
+            archive = adoption / 'owners' / (hashlib.sha256(canonical(receipt)).hexdigest() + '.json')
+            archive.parent.mkdir()
+            archive.write_bytes(canonical(receipt))
+        if fault != 'adopted_missing_owner':
+            latest = {**receipt, 'owner': owner} if fault in {'adopted_wrong_owner', 'adopted_archive'} else receipt
+            (adoption / 'owner.json').write_bytes(canonical(latest))
+        if fault == 'adopted_retained_fence':
+            fence = tmp_path / grant['native_fence_relative']
+            fence.parent.mkdir(parents=True)
+            fence.write_bytes(canonical(completion))
     finished = dict(schema_version=1, grant_sha256=hashlib.sha256(canonical(grant)).hexdigest())
     if fault == 'bad_finish': finished['grant_sha256'] = '0' * 64
     for leaf, value in [(tmp_path / 'staged-update.json', stage),
@@ -77,15 +126,19 @@ $script:Phase=$null;$script:Restores=0;$script:Observations=0;$script:Preflights
 $before=[pscustomobject]@{foundation=[pscustomobject]@{version='3.2.158';source_revision=('c'*40);package_sha256=('d'*64)};core=@{version='3.2.164';source_revision=('8'*40);package_sha256=('6'*64);origin='zip'}}
 $script:PrivateBaseline=@{'device-credential'='credential';'enrollment-identity.json'='identity';'endpoint-origin'='origin';'endpoint-ca.crt'='ca'}
 $job=[pscustomobject]@{device_id=$script:DeviceId;assignment_id='33333333-3333-4333-8333-333333333333';attempt_id='44444444-4444-4444-8444-444444444444';native_started=$true;native_created='2026-11-05T17:50:44Z';native_ended='2026-11-05T17:56:28Z';native_exit=21;native_stage='accepted';before=$before;private_before=$script:PrivateBaseline;phase='recovery_required';previous_native_id=$null;report=$null;soak=$null;
- release=@{version='3.2.169';source_revision=('a'*40);msi_sha256=('b'*64);tray_sha256=('e'*64);sensor_sha256=('f'*64)};
+ release=@{version='3.2.169';source_revision=('a'*40);msi_sha256=('b'*64);sha256=('5'*64);tray_sha256=('e'*64);sensor_sha256=('f'*64)};
  companions=@(@{session=2;sid='S-1-5-21-100';name='EndpointAgentTray.exe';sha256=('1'*64)})}
 if($Fault -ceq 'old_operation'){$job.previous_native_id='22222222-2222-4222-8222-222222222222'}
 if($Fault -ceq 'unknown_exit'){$job.native_exit=$null}
 if($Fault -ceq 'different_exit'){$job.native_exit=16}
 if($Fault -ceq 'cached_soak'){$job.soak=@{duration_seconds=999;samples=99;sensor_count=99;services_stable=$true;companions_stable=$true;connected=$true}}
+if($Fault.StartsWith('adopted')){$job.native_stage='switching'}
 $script:History=$job|Select-Object * -ExcludeProperty phase,report,soak|ConvertTo-Json -Depth 30 -Compress
 function Assert-NoReparse($p){}
 function Assert-AdministrativePath($p){}
+function Read-AdministrativeRecord([string]$path,[switch]$PublicState){Read-BoundedJson $path}
+function Get-JobRoot($assignment){return $Root}
+function Assert-StagedOwnerDead($owner){}
 function Save-Job($j){$h=$j|Select-Object * -ExcludeProperty phase,report,soak|ConvertTo-Json -Depth 30 -Compress;if($h -cne $script:History){throw 'source/native/private/companion history changed'}}
 function Test-CoreOrNativeBusy{return ($Fault -ceq 'busy')}
 function Assert-FullSetupSource($after,$release){return $true}
@@ -112,7 +165,7 @@ function Get-ClientHello{return @{ready=$true;client_version='1.0.7';core_versio
 function Invoke-EndpointJson($method,$path,$body){if($method -cne 'POST' -or $path -cne '/agent/v1/setup-updates/hello' -or $script:Observations -ne 1 -or !$body.ready){throw 'fresh post-soak hello missing'};$script:Refreshes++;return @{device_id=$(if($Fault -ceq 'hello_identity'){'66666666-6666-4666-8666-666666666666'}else{$script:DeviceId})}}
 function Send-Progress($j,$phase,$proof,$safeCode){$script:Phase=$phase;$j.phase=$phase;Save-Job $j;@{attempt_id=$j.attempt_id;phase=$phase;proof=$proof;safe_code=$safeCode}|ConvertTo-Json -Depth 25 -Compress|Set-Content $script:Wire}
 try{Complete-NativeJob $job 'never executed'}catch{if($Fault -cne 'hello_identity' -or $_.Exception.Message -cne 'setup_hello_device_differs'){throw};Send-Progress $job 'recovery_required' $null 'native_exit_requires_recovery'}
-if($Fault -cin @('none','cached_soak')){
+if($Fault -cin @('none','cached_soak','adopted','adopted_archive')){
  if($script:Phase -cne 'failed' -or $script:Restores -ne 1 -or $script:Observations -ne 1 -or $script:Preflights -lt 2 -or $script:Refreshes -ne 1){throw ('recovered target was not honestly settled: '+$script:Phase+','+$script:Restores+','+$script:Observations+','+$script:Preflights+','+$script:Refreshes)}
 }elseif($script:Phase -cne 'recovery_required'){throw 'unverified target released original hold'}
 Save-Job $job
@@ -124,7 +177,7 @@ Save-Job $job
                             capture_output=True, text=True, timeout=20, env=environment)
     assert result.returncode == 0, result.stdout + result.stderr
     report = SetupProgressV1.model_validate(json.loads((tmp_path / 'wire.json').read_text(encoding='utf-8-sig')))
-    if fault in {'none', 'cached_soak'}:
+    if fault in {'none', 'cached_soak', 'adopted', 'adopted_archive'}:
         assert report.phase == 'failed' and report.safe_code == 'native_failed_target_recovered'
         assert report.proof.exit_code == 21 and report.proof.native_phase == 'accepted'
     else:

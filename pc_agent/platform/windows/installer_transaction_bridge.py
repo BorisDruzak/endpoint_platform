@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import struct
+import sys
 import uuid
 import time
 
@@ -110,6 +111,39 @@ class InstallerServices:
             if self.api.QueryServiceStatus(handle)[1]!=1: raise ValueError('UPDATE_IN_PROGRESS')
             result[name]={'start_type':config[1],'delayed_auto':delayed}
         return result
+
+    def service_sids(self):
+        # The compound prepare and restore callers also check the stopped SCM
+        # registrations through snapshot() while holding these same handles.
+        if any(handle is None for handle in self.handles.values()):
+            raise ValueError('RESTORE_SERVICE_SID_CHANGED')
+        values = {name: self.api.QueryServiceConfig2(handle, self.api.SERVICE_CONFIG_SERVICE_SID_INFO)
+                  for name, handle in self.handles.items()}
+        if any(type(value) is not int or value not in {0, 1, 3} for value in values.values()):
+            raise ValueError('RESTORE_SERVICE_SID_CHANGED')
+        return values
+
+    def restore_service_sids(self, expected, *, apply):
+        current = self.service_sids()
+        if expected is None:
+            # Legacy plans have no pre-MSI SID evidence. Verify the package
+            # contract, but never infer authority to repair a missing SID.
+            if any(value != 1 for value in current.values()):
+                raise ValueError('RESTORE_SERVICE_SID_CHANGED')
+            return
+        if (not isinstance(expected, dict) or expected.keys() != current.keys()
+                or any(type(value) is not int or value not in {1, 3}
+                       or current[name] not in {0, value} for name, value in expected.items())):
+            raise ValueError('RESTORE_SERVICE_SID_CHANGED')
+        if apply:
+            for name, value in expected.items():
+                if current[name] != value:
+                    self.checkpoint()
+                    self.api.ChangeServiceConfig2(self.handles[name], self.api.SERVICE_CONFIG_SERVICE_SID_INFO, value)
+                self.checkpoint()
+                self.flush(name)
+            if self.service_sids() != expected:
+                raise ValueError('RESTORE_SERVICE_SID_CHANGED')
 
     def _apply(self,desired):
         # Validate both registrations before the first configuration mutation.
@@ -827,6 +861,13 @@ def _execute_authorized_phase(client,paths,*,feature_states=None,rollback_disabl
         else:
             from .compound_upgrade_plan import has_active_upgrade
             if has_active_upgrade(paths) or read_fence(paths) is not None: raise ValueError('UPDATE_IN_PROGRESS')
+            # The initial target inspection has no bound selectors. The
+            # predecessor helper also inspects with install intent, but its
+            # pre-bound selection is not the Observer being provisioned.
+            if (capability['operation'] == 'install' and getattr(sys, 'frozen', False)
+                    and capability['selected'] is None and capability['previous'] is None):
+                from .native_setup_observer import preflight_packaged_observer
+                preflight_packaged_observer(paths)
             inspected=(provenance.inspect_runtime_retirement(paths,expected) if capability['operation']=='retire-initial-runtime' else
                 provenance.inspect_installed_core(paths,resulting_foundation=expected.package.version))
             result=_digests(inspected)

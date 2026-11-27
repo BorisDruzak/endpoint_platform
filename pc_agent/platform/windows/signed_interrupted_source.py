@@ -216,6 +216,17 @@ def _restore(paths, scope, owner, *, apply):
         _require(_same_record(path, source_records[name]) or (resumed and not provenance._present(path)),
                  'RESTORE_FENCE_CHANGED')
     inputs = recovery._validate_recovery_inputs(paths, original)
+    sid_path = plan_root / 'source-service-sids.json'
+    expected_sids = None
+    if provenance._present(sid_path):
+        sid_record = compound._read(sid_path, secret=True)
+        _require(isinstance(sid_record, dict) and set(sid_record) == {'barrier', 'services'}
+                 and sid_record['barrier'] == compound._barrier(plan)
+                 and isinstance(sid_record['services'], dict)
+                 and set(sid_record['services']) == {'EndpointAgent', 'EndpointAgentUpdater', 'EndpointBrowserPolicy'}
+                 and all(type(value) is int and value in {1, 3} for value in sid_record['services'].values()),
+                 'RESTORE_SERVICE_SID_CHANGED')
+        expected_sids = sid_record['services']
     if provenance._present(completed_path):
         _require(compound._read(completed_path) == receipt, 'RESTORE_COMPLETION_CHANGED')
         _require(current in (rolling, restored) and _barrier_restored(upgrade_path, barrier)
@@ -223,6 +234,10 @@ def _restore(paths, scope, owner, *, apply):
                  'RESTORE_STAGE_CHANGED')
         fence.assert_launch_allowed(paths)
         _verify_source(paths, original, scope)
+        with InstallerServices(paths, include_browser=True) as services:
+            actual_sids = services.service_sids()
+            _require(actual_sids == (dict.fromkeys(actual_sids, 1) if expected_sids is None else expected_sids),
+                     'RESTORE_SERVICE_SID_CHANGED')
         if current == rolling:
             if not apply:
                 return {**receipt, 'source_state': 'verified-retained'}, inputs
@@ -239,6 +254,7 @@ def _restore(paths, scope, owner, *, apply):
         _require(all(actual[name] == (None if value is None else {**value, 'start_type': 4})
                      or (resumed and actual[name] == value) for name, value in startup.items()),
                  'RESTORE_STARTUP_CHANGED')
+        services.restore_service_sids(expected_sids, apply=False)
         if not apply:
             return {**receipt, 'source_state': 'verified-retained'}, inputs
         provenance._archive_directory(provenance._archive_directory(root, archive.parent.name), operation)
@@ -249,6 +265,7 @@ def _restore(paths, scope, owner, *, apply):
             stage._write(paths, rolling)
         _restore_candidate(paths, original, apply=True)
         _verify_source(paths, original, scope)
+        services.restore_service_sids(expected_sids, apply=True)
         services.restore_original(startup)
         if barrier is None:
             if history.parent == root / 'upgrade-history':

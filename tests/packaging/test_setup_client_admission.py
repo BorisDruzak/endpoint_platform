@@ -90,12 +90,74 @@ function Save-Job($job){}
 $job=[pscustomobject]@{assignment_id='a';phase='verified';native_started=$false;report='pending'}
 Sync-ServerJob $job
 if($job.phase -cne 'cancelled' -or $null -ne $job.report){throw 'cancel not reconciled'}
+function Invoke-EndpointJson {return $script:status}
+$job=[pscustomobject]@{assignment_id='a';attempt_id='first';phase='recovery_required';native_started=$false;report=$null}
+$script:status=@{phase='failed';assignment_id='a';attempt_id='other'}
+Sync-ServerJob $job
+if($job.phase -cne 'recovery_required'){throw 'wrong recovery attempt accepted'}
+$script:status.assignment_id='other';$script:status.attempt_id='first'
+Sync-ServerJob $job
+if($job.phase -cne 'recovery_required'){throw 'wrong recovery assignment accepted'}
+$script:status.assignment_id='a';$job.report='pending'
+Sync-ServerJob $job
+if($job.phase -cne 'recovery_required' -or $job.report -cne 'pending'){throw 'pending evidence discarded'}
+$job.report=$null
+Sync-ServerJob $job
+if($job.phase -cne 'failed'){throw 'authenticated recovery disposition missed'}
 if((Get-PermanentFailureCode 'setup_source_newer_than_target') -cne 'setup_source_newer_than_target'){throw 'permanent failure not classified'}
 if($null -ne (Get-PermanentFailureCode 'arbitrary unsafe diagnostic')){throw 'unbounded error escaped'}
 Write-Output 'PASS'
 ''')
     result = subprocess.run(['powershell.exe', '-NoProfile', '-File', str(harness), str(SCRIPT)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell progress journal')
+def test_failure_journals_only_transitions_accepted_by_provider(tmp_path):
+    from endpoint_contracts.setup_updates import SetupProgressV1, validate_setup_transition
+
+    harness = tmp_path / 'progress-failure.ps1'
+    harness.write_text(r'''
+param($Script)
+$ErrorActionPreference='Stop'
+$tokens=$null;$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($Script,[ref]$tokens,[ref]$errors)
+foreach($name in 'Report-ClientFailure','Send-Progress','Test-TerminalPhase'){
+ $function=$ast.Find({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name},$true)
+ Invoke-Expression $function.Extent.Text
+}
+function Save-Job($job){}
+function Invoke-EndpointJson($method,$path,$body){
+ $body | ConvertTo-Json -Compress | Write-Host
+ return [pscustomobject]@{assignment_id=$job.assignment_id;attempt_id=$job.attempt_id;phase=$body.phase}
+}
+function Test-Case($phase,$started,$failure,$pending=$null){
+ $job=[pscustomobject]@{assignment_id='a';attempt_id=[guid]::NewGuid().ToString()
+   phase=$phase;native_started=$started;report=$pending}
+ Report-ClientFailure $job $failure
+ if($pending -and $job.report -cne $pending){throw 'lost pending report'}
+}
+$conflict='setup_observer_destination_conflict'
+Test-Case 'verified' $false $conflict
+Test-Case 'installing' $false $conflict
+Test-Case 'verifying' $false $conflict
+Test-Case 'installing' $true $null
+Test-Case 'installing' $false $null
+Test-Case 'installing' $false $conflict 'pending'
+Test-Case 'recovery_required' $false $conflict
+Test-Case 'applied' $true $conflict
+''')
+    result = subprocess.run(['powershell.exe', '-NoProfile', '-File', str(harness), str(SCRIPT)],
+                            capture_output=True, text=True, check=True)
+    reports = [SetupProgressV1.model_validate_json(line) for line in result.stdout.splitlines()]
+    assert [(report.phase, report.safe_code) for report in reports] == [
+        ('blocked', 'setup_observer_destination_conflict'),
+        ('recovery_required', 'setup_outcome_unknown'),
+        ('recovery_required', 'setup_outcome_unknown'),
+        ('recovery_required', 'native_observation_unavailable'),
+    ]
+    for previous, report in zip(('verified', 'installing', 'verifying', 'installing'), reports):
+        validate_setup_transition(previous, report.phase)
 
 
 def test_signed_client_source_exists_and_only_fixed_install_run_modes():
@@ -121,8 +183,8 @@ param($Script,$Fixture)
 $ErrorActionPreference='Stop';$tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($Script,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'script parse failed'}
-$functions=$ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -cin @('Assert-FullSetupSource')},$true)
-if($functions.Count -ne 1){throw 'admission missing'}
+$functions=$ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -cin @('Assert-FullSetupSource','Get-PermanentFailureCode')},$true)
+if($functions.Count -ne 2){throw 'admission missing'}
 foreach($f in $functions){Invoke-Expression $f.Extent.Text}
 $baseline=Get-Content -Raw -LiteralPath $Fixture|ConvertFrom-Json
 $release=[pscustomobject]@{version='3.2.158';source_revision=('b'*40);msi_sha256=('c'*64)}
@@ -132,6 +194,13 @@ $changes=@({param($p)$p.core.version='3.2.159'}, {param($p)$p.pending.active_or_
  {param($p)$p.services.EndpointAgent.identity_valid=$false}, {param($p)$p.disk.sufficient=$false},
  {param($p)$p.pending.active_or_degraded=$null}, {param($p)$p.eligibility='PROVENANCE_CONFLICT'})
 foreach($change in $changes){$p=Get-Content -Raw -LiteralPath $Fixture|ConvertFrom-Json;& $change $p;$refused=$false;try{$null=Assert-FullSetupSource $p $release}catch{$refused=$true};if(!$refused){throw 'unsafe source admitted'}}
+$p=Get-Content -Raw -LiteralPath $Fixture|ConvertFrom-Json
+foreach($case in @(@('OBSERVER_DESTINATION_CONFLICT','setup_observer_destination_conflict'),@('OBSERVER_ARCHIVE_INVALID','setup_observer_archive_invalid'))){
+ $p.eligibility=$case[0];$reason=$null
+ try{$null=Assert-FullSetupSource $p $release}catch{$reason=Get-PermanentFailureCode $_.Exception.Message}
+ if($reason -cne $case[1]){throw 'missing Observer block reason'}
+}
+if(Get-PermanentFailureCode 'preflight_unavailable'){throw 'temporary preflight became terminal'}
 Write-Output 'PASS8'
 ''')
     result = subprocess.run(['powershell.exe', '-NoProfile', '-File', str(harness), str(SCRIPT), str(path)], capture_output=True, text=True)

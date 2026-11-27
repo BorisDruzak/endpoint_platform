@@ -43,7 +43,7 @@ function Assert-FleetPreflightSchema {
     if ($Value.schema_version -ne 'endpoint_windows_fleet_preflight_v1' -or
         $Value.target_version -cne $TargetVersion -or $TargetVersion -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
         $Value.snapshot_scope -ne 'local_non_atomic_read_only' -or
-        $Value.eligibility -notin @('READY_FOR_SETUP_UPGRADE','ALREADY_CURRENT','UPDATE_IN_PROGRESS','PROVENANCE_CONFLICT','FOUNDATION_UNKNOWN','DISK_INSUFFICIENT','DISK_UNKNOWN','SERVICE_INVALID','CREDENTIAL_REPAIR_REQUIRED','TLS_REPAIR_REQUIRED')) { throw 'Canonical fleet header is invalid.' }
+        $Value.eligibility -notin @('READY_FOR_SETUP_UPGRADE','ALREADY_CURRENT','UPDATE_IN_PROGRESS','PROVENANCE_CONFLICT','FOUNDATION_UNKNOWN','DISK_INSUFFICIENT','DISK_UNKNOWN','SERVICE_INVALID','CREDENTIAL_REPAIR_REQUIRED','TLS_REPAIR_REQUIRED','OBSERVER_DESTINATION_CONFLICT','OBSERVER_ARCHIVE_INVALID')) { throw 'Canonical fleet header is invalid.' }
     $groups = @{
         core = @('version','source_revision','minimum_launcher_version','origin','verified','package_sha256','package_size','compatibility_scope')
         foundation = @('version','source_revision','package_sha256','product_code','native_verified','feature_state')

@@ -7,7 +7,7 @@ import pytest
 
 
 @pytest.mark.skipif(os.name!='nt',reason='actual PowerShell orchestration')
-@pytest.mark.parametrize('case',['commit','old-failure','new-failure','old-reboot','new-reboot','pump-loss','end-failure','publication-loss',
+@pytest.mark.parametrize('case',['commit','old-failure','old-1601','old-1601-prepared','old-1601-metrics-unavailable','new-failure','old-reboot','new-reboot','pump-loss','end-failure','publication-loss',
     'repair-commit','repair-failure','repair-publication-loss','replacement-recovery','prepared-commit','finalize-failure'])
 def test_compound_wrapper_never_finalizes_failed_or_unsettled_native_work(tmp_path,case):
     source=Path(__file__).resolve().parents[2]/'packaging/windows/Install-EndpointAgentCanary.ps1'
@@ -21,8 +21,36 @@ foreach($name in @('Initialize-InstallerBridgeTypes','Invoke-CompoundFoundationU
  Invoke-Expression $node.Extent.Text
 }
 Initialize-InstallerBridgeTypes
+if($Case -eq 'old-1601'){
+ $type=[EndpointInstallerBridge.NativeTransaction]
+ $driverFields=[Reflection.BindingFlags]'Instance,NonPublic'
+ $sample=[Runtime.Serialization.FormatterServices]::GetUninitializedObject($type)
+ $oldCall=$type.GetField('diagnosticOld',$driverFields)
+ $result=[Threading.Tasks.TaskCompletionSource[uint32]]::new()
+ $oldCall.SetValue($sample,$result.Task)
+ if($null -ne $sample.DiagnosticOldResult){throw 'uncompleted API has a result'}
+ $result.SetResult([uint32]1601)
+ if($sample.DiagnosticOldResult -ne 1601){throw 'completed native result missing'}
+ $kind=$type.GetField('taskKind',$driverFields)
+ $observe=$type.GetMethod('ObserveEndOwnerWait',$driverFields)
+ $kind.SetValue($sample,'end')
+ $observe.Invoke($sample,@([uint32]258))
+ if($sample.DiagnosticEndOwnerWait -ne 258){throw 'End nonsignal observation missing'}
+ $observe.Invoke($sample,@([uint32]0))
+ $observe.Invoke($sample,@([uint32]258))
+ if($sample.DiagnosticEndOwnerWait -ne 0){throw 'End signal was lost on a later wait'}
+ $kind.SetValue($sample,'abort')
+ $observe.Invoke($sample,@([uint32]128))
+ if($sample.DiagnosticAbortOwnerWait -ne [uint32]::MaxValue -or $sample.DiagnosticEndOwnerWait -ne 0){
+  throw 'abort event state was not bounded and independent'
+ }
+}
 $owner=[EndpointInstallerBridge.Identity]::new(100,1000,('a'*64),'S-1-5-18',$true)
 $global:events=[Collections.Generic.List[string]]::new()
+$script:InstallerPhaseMetrics=[Collections.Generic.List[object]]::new()
+$script:metricsRoot=Split-Path -Parent $PSCommandPath
+if($Case -eq 'old-1601-metrics-unavailable'){$script:metricsRoot=Join-Path $script:metricsRoot 'missing-metrics-root'}
+$script:metricsBeforeAbort=@()
 function Bridge($id,$session,$package,$hash,$op){
  $policy=[EndpointInstallerBridge.Policy]::new($id,$session,$package,$op,$owner,$hash,[byte[]](1..32));$policy.MarkQuiescent()
  if($Case -eq 'replacement-recovery' -or ($Case.StartsWith('repair-') -and $op -eq 'install')){$policy.Recovery=$true}
@@ -36,7 +64,7 @@ function Bridge($id,$session,$package,$hash,$op){
 $old=Bridge '11111111-1111-4111-8111-111111111111' '22222222-2222-4222-8222-222222222222' ('b'*64) ('c'*64) 'uninstall'
 $new=Bridge '33333333-3333-4333-8333-333333333333' '44444444-4444-4444-8444-444444444444' ('d'*64) ('e'*64) 'install'
 $seed=$null
-if($Case -eq 'prepared-commit'){
+if($Case -in @('prepared-commit','old-1601-prepared')){
  $seed=$old
  $seed.Policy.MarkHelperExited(([EndpointInstallerBridge.Identity]::new(200,2000,('c'*64),'S-1-5-18',$true)),0)
  $seed.Policy.SealPreparedRemoval()
@@ -47,16 +75,25 @@ if($Case -eq 'prepared-commit'){
 $mode='fresh'
 if($Case.StartsWith('repair-')){$mode='repair-successor'}elseif($Case -eq 'replacement-recovery'){$mode='replace-foundation'}
 if($mode -ne 'fresh'){$new.Capability.recovery=$true;$new.Capability.compound.recovery=@{mode=$mode};$new.Capability.compound.old=@{package=@{package_sha256=('b'*64)}}}
-$global:driver=[pscustomobject]@{PendingTask=$null;HasNativeTransaction=$false}
+$global:driver=[pscustomobject]@{PendingTask=$null;HasNativeTransaction=$false;DiagnosticOwnerPid=100;
+ DiagnosticOldResult=$(if($Case -like 'old-1601*'){1601}elseif($Case -eq 'old-failure'){1603}elseif($Case -eq 'old-reboot'){3010});
+ DiagnosticEndResult=$(if($Case -eq 'commit'){0});
+ DiagnosticAbortResult=$(if($Case -eq 'old-1601'){0});
+ DiagnosticEndOwnerWait=$(if($Case -eq 'commit'){0});
+ DiagnosticAbortOwnerWait=$(if($Case -eq 'old-1601'){258})}
 $driver|Add-Member ScriptMethod BeginNative {$global:events.Add('begin');$this.HasNativeTransaction=$true}
 $driver|Add-Member ScriptMethod StartOldScript {$global:events.Add('old');$this.PendingTask=[Threading.Tasks.Task]::FromResult([uint32]0)}
-$driver|Add-Member ScriptMethod CompleteOldScript {$this.PendingTask=$null;return $(if($Case -eq 'old-failure'){1603}elseif($Case -eq 'old-reboot'){3010}else{0})}
+$driver|Add-Member ScriptMethod CompleteOldScript {$this.PendingTask=$null;return $(if($Case -eq 'old-failure'){1603}elseif($Case -like 'old-1601*'){1601}elseif($Case -eq 'old-reboot'){3010}else{0})}
 $driver|Add-Member ScriptMethod StartNewScript {$global:events.Add('new');$this.PendingTask=[Threading.Tasks.Task]::FromResult([uint32]0)}
 $driver|Add-Member ScriptMethod CompleteNewScript {$this.PendingTask=$null;return $(if($Case -in @('new-failure','repair-failure')){1603}elseif($Case -eq 'new-reboot'){1641}else{0})}
 $driver|Add-Member ScriptMethod StartEnd {param($commit)if(!$commit){throw 'normal path requested rollback'};$global:events.Add('end');$this.PendingTask=[Threading.Tasks.Task]::FromResult([uint32]0)}
 $driver|Add-Member ScriptMethod CompleteEnd {$this.PendingTask=$null;if($Case -eq 'end-failure'){return 1603};$this.HasNativeTransaction=$false;return 0}
 $driver|Add-Member ScriptMethod DiscardInterruptedCall {$global:events.Add('discard');$this.PendingTask=$null}
-$driver|Add-Member ScriptMethod StartAbort {$global:events.Add('abort');$this.PendingTask=[Threading.Tasks.Task]::FromResult([uint32]0)}
+$driver|Add-Member ScriptMethod StartAbort {
+ $script:metricsBeforeAbort=@(Get-ChildItem -LiteralPath $script:metricsRoot -Filter 'owner-old-msi-result-*.json' -ErrorAction SilentlyContinue |
+   ForEach-Object {Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json})
+ $global:events.Add('abort');$this.PendingTask=[Threading.Tasks.Task]::FromResult([uint32]0)
+}
 $driver|Add-Member ScriptMethod CompleteAbort {$this.PendingTask=$null;$this.HasNativeTransaction=$false;return 0}
 $driver|Add-Member ScriptMethod Dispose {if($this.HasNativeTransaction -or $null -ne $this.PendingTask){throw 'active native transaction disposed'};$global:events.Add('disposed')}
 $driver|Add-Member ScriptMethod PublishCompletion {param($id,$source,$hash)$global:events.Add('published');if($Case -in @('publication-loss','repair-publication-loss')){throw 'RECOVERY_REQUIRED'}}
@@ -67,7 +104,7 @@ function Invoke-InstallerHelper {param($Bridge,$Phase)$global:events.Add($Phase)
  return @{result='compound-ready';marker=@{upgrade_id=$Bridge.Capability.compound.upgrade_id;new_transaction_id=$Bridge.TransactionId;
  old_package_sha256=('b'*64);new_package_sha256=('d'*64);successor_product_code='{22222222-2222-4222-8222-222222222222}';source_revision=('a'*40);ready_sha256=('f'*64)}}}}
 $failed=$false
-try{Invoke-CompoundFoundationUpgrade -OldBridge $(if($mode -eq 'repair-successor'){$null}else{$old}) -NewBridge $new -PreparedOldBridge $seed -OldMedia $null -NewMedia $null -SuccessorProduct '{22222222-2222-4222-8222-222222222222}' -Mode $mode|Out-Null}catch{$failed=$true}
+try{Invoke-CompoundFoundationUpgrade -OldBridge $(if($mode -eq 'repair-successor'){$null}else{$old}) -NewBridge $new -PreparedOldBridge $seed -OldMedia $null -NewMedia $null -SuccessorProduct '{22222222-2222-4222-8222-222222222222}' -Mode $mode -StateRoot $script:metricsRoot|Out-Null}catch{$failed=$true;$failure=$_.Exception.Message}
 if($Case -in @('commit','prepared-commit')){
  if($failed -or [string]::Join(',',@($events)) -cne 'begin,old,pump,compound-old-returned,new,pump,compound-new-returned,end,pump,compound-finalize,published,disposed'){throw 'combined finalization order differs'}
 }elseif($Case -eq 'replacement-recovery'){
@@ -81,10 +118,31 @@ if($Case -in @('commit','prepared-commit')){
 }else{
  if(!$failed -or $events.Contains('compound-retire') -or $events.Contains('reconcile') -or $events.Contains('finish') -or $events.Contains('compound-complete') -or $events.Contains('compound-finalize')){throw 'failed native work reached finalization'}
  if(!$events.Contains('abort') -or !$events.Contains('disposed')){throw 'native rollback cleanup omitted'}
- if($Case -in @('old-failure','old-reboot','pump-loss') -and $events.Contains('new')){throw 'successor ran after failed predecessor'}
+ if(($Case -like 'old-1601*' -or $Case -in @('old-failure','old-reboot','pump-loss')) -and $events.Contains('new')){throw 'successor ran after failed predecessor'}
 }
+if($Case -in @('old-1601','old-1601-prepared','old-failure','old-reboot')){
+ $expectedOldResult=@{'old-1601'=1601;'old-1601-prepared'=1601;'old-failure'=1603;'old-reboot'=3010}[$Case]
+ if($script:metricsBeforeAbort.Count -ne 1 -or $script:metricsBeforeAbort[0].phase -cne 'compound-old-api-failure' -or
+   $script:metricsBeforeAbort[0].old_msi_result -ne $expectedOldResult -or $script:metricsBeforeAbort[0].owner_pid -ne 100 -or
+   $script:metricsBeforeAbort[0].upgrade_id -cne $new.Capability.compound.upgrade_id -or
+   $script:metricsBeforeAbort[0].old_msi_session_id -cne $old.SessionId -or
+   $script:metricsBeforeAbort[0].new_msi_session_id -cne $new.SessionId -or
+   $script:metricsBeforeAbort[0].PSObject.Properties.Name.Count -ne 6){throw 'bounded old API result was not present before abort'}
+}elseif($script:metricsBeforeAbort.Count -ne 0){throw 'unexpected early diagnostic'}
+if($Case -like 'old-1601*' -and $failure -cne 'RECOVERY_REQUIRED'){throw 'diagnostics replaced the original failure'}
+if($script:InstallerPhaseMetrics.Count -ne 1){throw 'missing bounded compound diagnostic receipt'}
+$metrics=$script:InstallerPhaseMetrics[0]
+if($metrics.phase -cne 'compound-native-api' -or $metrics.owner_pid -ne 100){throw 'calling PID missing'}
+if($Case -eq 'old-1601' -and ($metrics.old_msi_result -ne 1601 -or $null -ne $metrics.end_msi_result -or
+   $null -ne $metrics.end_owner_event_wait -or $metrics.abort_msi_result -ne 0 -or $metrics.abort_owner_event_wait -ne 258)){
+ throw 'the old API failure and rollback observation must remain separate'
+}
+if($Case -eq 'commit' -and ($metrics.end_msi_result -ne 0 -or $metrics.end_owner_event_wait -ne 0 -or
+   $null -ne $metrics.abort_msi_result -or $null -ne $metrics.abort_owner_event_wait)){throw 'commit metric differs'}
 Write-Output 'passed'
 ''',encoding='utf-8')
     result=subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-File',str(script),str(source),case],capture_output=True,text=True,timeout=25)
     assert result.returncode==0,result.stderr
     assert result.stdout.strip()=='passed'
+    early_records = list(tmp_path.glob('owner-old-msi-result-*.json'))
+    assert len(early_records) == (1 if case in {'old-1601', 'old-1601-prepared', 'old-failure', 'old-reboot'} else 0)

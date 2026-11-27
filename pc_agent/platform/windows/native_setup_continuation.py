@@ -162,6 +162,7 @@ def _record_staged_native_installation(paths, cap, grant, expected):
 
     original = _read_capability(paths, grant['native_session_id'])
     if (_digest(original) != grant['native_capability_sha256'] or original['operation'] != 'install'
+            or original['owner'] != grant['owner']
             or any(original[key] != cap[key] for key in ('transaction_id', 'package', 'helper_sha256'))):
         _fail()
     if 'compound' in original and original['recovery']:
@@ -233,6 +234,7 @@ def recover_native_continuation(client, paths):
                 # Accepted terminal cleanup can adopt the existing proof
                 # without reopening native exclusion or reconstructing a fence.
                 _adopt_continuation_owner(paths, cap, grant)
+                _record_staged_native_installation(paths, cap, grant, expected)
             else:
                 _assert_recovery_owners_dead(paths, cap, grant)
                 begin_continuation_hold(paths, cap)

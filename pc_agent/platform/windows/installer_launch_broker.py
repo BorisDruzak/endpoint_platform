@@ -90,11 +90,24 @@ class _OwnerBoundTransport(PipeTransport):
                     win32file.GetOverlappedResult(self.handle, operation, True)
                 except pywintypes.error:
                     pass
+                if result == win32event.WAIT_OBJECT_0 + 1:
+                    raise ValueError('OWNER_AUTH_FAILED') from ValueError('LAUNCHER_PIPE_OWNER_EXITED')
                 _fail()
-            self.owner.assert_alive()
             size = win32file.GetOverlappedResult(self.handle, operation, False)
+            self.owner.assert_alive()
             if size <= 0: _fail()
             return bytes(buffer[:size])
+        except pywintypes.error as error:
+            if error.winerror == 109:  # ERROR_BROKEN_PIPE, regardless of which read completed first.
+                try:
+                    status = win32event.WaitForSingleObject(self.owner.process, 0)
+                except pywintypes.error:
+                    status = None
+                if status == win32event.WAIT_OBJECT_0:
+                    raise ValueError('LAUNCHER_PIPE_OWNER_EXITED') from error
+                if status == win32event.WAIT_TIMEOUT:
+                    raise ValueError('LAUNCHER_PIPE_OWNER_ALIVE') from error
+            raise
         finally:
             operation.hEvent.Close()
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
@@ -835,7 +836,7 @@ class ConnectedCommands:
         except LocalStateError as error:
             raise GatewayRetryableError("command journal admission failed") from error
         if decision == "completed":
-            result = await self.journal.pending_result(self.device_id, command.command_id)
+            result = await self._pending_result(command.command_id)
             if result is not None:
                 await self._send_result(result)
             return
@@ -884,11 +885,21 @@ class ConnectedCommands:
         if request is not None and not request.done():
             request.set_result(False)
 
+    async def _pending_result(self, command_id: UUID) -> AgentResultV1 | None:
+        try:
+            return await self.journal.pending_result(self.device_id, command_id)
+        except sqlite3.OperationalError as error:
+            if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
+                raise
+            # Revalidation may race with a writer after the outbox scan.
+            # The next poll can retry the durable row without sending stale data.
+            return None
+
     async def _send_result(self, result: AgentResultV1) -> None:
         async with self._send_lock:
             if result.command_id in self._in_flight or len(self._in_flight) >= 32:
                 return
-            current = await self.journal.pending_result(self.device_id, result.command_id)
+            current = await self._pending_result(result.command_id)
             if current != result:
                 return
             try:
@@ -916,7 +927,15 @@ class ConnectedCommands:
                 now = time.monotonic()
                 if any(deadline <= now for _, _, deadline in self._in_flight.values()):
                     raise GatewayRetryableError("command result acknowledgement timed out")
-            for result in await self.journal.pending(self.device_id):
+            try:
+                pending = await self.journal.pending(self.device_id)
+            except sqlite3.OperationalError as error:
+                if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
+                    raise
+                # This read cannot change command authority or acknowledge a result.
+                # Leave the outbox intact and wait for the next normal poll.
+                pending = []
+            for result in pending:
                 await self._send_result(result)
             await asyncio.sleep(1)
 

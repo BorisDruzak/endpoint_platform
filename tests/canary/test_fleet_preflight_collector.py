@@ -23,6 +23,9 @@ COLLECTOR = (
     "defect,want,executed",
     [
         ("valid", "accepted", 1),
+        ("observer_destination", "accepted", 1),
+        ("observer_archive", "accepted", 1),
+        ("unknown_eligibility", "rejected", 1),
         ("signature", "rejected", 0),
         ("timestamp", "rejected", 0),
         ("reparse", "rejected", 0),
@@ -55,6 +58,12 @@ def test_explicit_setup_path_validates_signed_bounded_redacted_read_only_record(
         facts["schema_version"] = "unexpected"
     elif defect == "target":
         facts["target_version"] = "3.2.18"
+    elif defect in {"observer_destination", "observer_archive", "unknown_eligibility"}:
+        facts["eligibility"] = {
+            "observer_destination": "OBSERVER_DESTINATION_CONFLICT",
+            "observer_archive": "OBSERVER_ARCHIVE_INVALID",
+            "unknown_eligibility": "UNRECOGNIZED",
+        }[defect]
     elif defect == "secret":
         facts["credential"]["secret"] = "forbidden-opaque-data"
     elif defect == "shape":

@@ -324,3 +324,28 @@ def test_launch_transport_reads_or_cancels_on_exact_owner_exit(owner_loss):
             if owner.poll() is None: owner.terminate()
             owner.wait(timeout=5)
     assert not worker.is_alive() and failures == []
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows retained owner handle')
+@pytest.mark.parametrize('alive', [False, True])
+def test_broken_launcher_pipe_records_owner_state_and_original_winerror(monkeypatch, alive):
+    import pywintypes
+    import win32event
+    import win32file
+    from pc_agent.platform.windows.installer_phase_diagnostics import _exception_context
+
+    owner_handle = win32event.CreateEvent(None, True, not alive, None)
+    try:
+        transport = object.__new__(broker._OwnerBoundTransport)
+        transport.owner = SimpleNamespace(process=owner_handle)
+        transport.handle = None
+        def disconnected(*_):
+            raise pywintypes.error(109, 'ReadFile', 'private diagnostic text')
+        monkeypatch.setattr(win32file, 'ReadFile', disconnected)
+        expected = 'LAUNCHER_PIPE_OWNER_ALIVE' if alive else 'LAUNCHER_PIPE_OWNER_EXITED'
+        with pytest.raises(ValueError, match=expected) as caught:
+            transport._io(64, writing=False)
+        assert _exception_context(caught.value)['safe_code'] == expected
+        assert _exception_context(caught.value.__cause__)['winerror'] == 109
+    finally:
+        owner_handle.Close()

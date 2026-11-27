@@ -68,9 +68,18 @@ def source(staged, monkeypatch):
         scm.update(config)
         events.append('startup')
 
+    sid_api = SimpleNamespace(SERVICE_CONFIG_SERVICE_SID_INFO=5)
+    sids = dict.fromkeys(scm, 1)
+    sid_api.QueryServiceConfig2 = lambda name, level: sids[name]
+    sid_api.ChangeServiceConfig2 = lambda name, level, value: sids.update({name: value})
+    sid_services = restore.InstallerServices(paths, api=sid_api, flush=lambda _: None)
+    sid_services.handles = {name: name for name in scm}
+
     @contextmanager
     def services(*args, **kwargs):
-        yield SimpleNamespace(snapshot=scm.copy, restore_original=restore_startup)
+        yield SimpleNamespace(snapshot=scm.copy, restore_original=restore_startup,
+                              service_sids=sid_services.service_sids,
+                              restore_service_sids=sid_services.restore_service_sids)
 
     def gate(_):
         assert not child_path.exists() and not (root / 'transaction.json').exists()
@@ -88,7 +97,8 @@ def source(staged, monkeypatch):
     monkeypatch.setattr(restore, 'InstallerServices', services)
     monkeypatch.setattr(restore.fence, 'assert_launch_allowed', gate)
     return SimpleNamespace(paths=paths, scope=scope, root=root, archive=archive, prior=prior, child_path=child_path,
-                           original=original, original_bytes=(root / 'staged-update.json').read_bytes(),
+                           sids=sids, sid_services=sid_services, original=original,
+                           original_bytes=(root / 'staged-update.json').read_bytes(),
                            identity=SimpleNamespace(assert_alive=lambda: None), events=events, attempt=attempt)
 
 
@@ -180,3 +190,59 @@ def test_busy_msi_preserves_the_hold(source, monkeypatch):
         invoke(source, apply=True)
     assert not source.archive.exists()
     assert source.child_path.exists()
+
+
+@pytest.mark.parametrize('proof', ['captured', 'legacy', 'other-operation', 'captured-missing'])
+def test_missing_service_sid_needs_matching_source_snapshot_before_gate_release(source, proof):
+    case = source
+    plan_dir = case.root / 'upgrades' / case.scope['compound']
+    if proof != 'legacy':
+        plan = restore.compound._read(plan_dir / 'plan.json', secret=True)
+        barrier = restore.compound._barrier(plan)
+        if proof == 'other-operation':
+            barrier['new_transaction_id'] = str(uuid4())
+        captured_sids = dict(case.sids)
+        if proof == 'captured-missing':
+            captured_sids['EndpointAgent'] = 0
+        restore.compound._immutable_json(plan_dir / 'source-service-sids.json',
+            {'barrier': barrier, 'services': captured_sids}, secret=True)
+    case.sids['EndpointAgent'] = 0
+    if proof == 'captured':
+        assert invoke(case, apply=False)['source_state'] == 'verified-retained'
+        assert case.sids['EndpointAgent'] == 0
+        assert invoke(case, apply=True)['source_state'] == 'launchable'
+        assert case.sids['EndpointAgent'] == 1 and not case.child_path.exists()
+    else:
+        with pytest.raises(ValueError, match='RESTORE_SERVICE_SID_CHANGED'):
+            invoke(case, apply=True)
+        assert case.child_path.exists() and not case.archive.exists()
+        assert case.sids['EndpointAgent'] == 0
+    assert case.attempt['native_exit'] is None
+
+
+def test_source_recovery_reflushes_partially_restored_sid_after_interruption(source, monkeypatch):
+    case = source
+    plan_dir = case.root / 'upgrades' / case.scope['compound']
+    plan = restore.compound._read(plan_dir / 'plan.json', secret=True)
+    expected = {**case.sids, 'EndpointAgentUpdater': 3}
+    restore.compound._immutable_json(plan_dir / 'source-service-sids.json',
+        {'barrier': restore.compound._barrier(plan), 'services': expected}, secret=True)
+    case.sids.update(dict.fromkeys(('EndpointAgent', 'EndpointAgentUpdater'), 0))
+
+    def interrupted_flush(_):
+        raise OSError('interrupted SID flush')
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(case.sid_services, 'flush', interrupted_flush)
+        with pytest.raises(OSError, match='interrupted SID flush'):
+            invoke(case, apply=True)
+
+    assert case.sids['EndpointAgent'] == 1 and case.sids['EndpointAgentUpdater'] == 0
+    assert case.child_path.exists() and 'startup' not in case.events
+    assert restore.stage.read_staged_update(case.paths).phase == 'rolling-back'
+
+    flushed = []
+    monkeypatch.setattr(case.sid_services, 'flush', flushed.append)
+    assert invoke(case, apply=True)['source_state'] == 'launchable'
+    assert case.sids == expected and set(flushed) == set(expected)
+    assert not case.child_path.exists() and case.attempt['native_exit'] is None

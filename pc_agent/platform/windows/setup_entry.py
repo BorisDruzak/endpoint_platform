@@ -394,9 +394,13 @@ def _run_native_continuation_recovery(operation_id):
             '-SetupImagePath', str(cache / 'EndpointAgentSetup.exe')],
             check=False, shell=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, creationflags=_windowless_creation_flags())
-        return result.returncode if result.returncode in (0, 67, 3010, 1641) else EXIT_REPAIR_REQUIRED
     except Exception:
         return EXIT_REPAIR_REQUIRED
+    if result.returncode == EXIT_SUCCESS:
+        # The authenticated owner has accepted the native work and released its
+        # lock. Support has independent prerequisites and its own receipt.
+        _install_support_after_native(paths.pending_path.parents[1])
+    return result.returncode if result.returncode in (0, 67, 3010, 1641) else EXIT_REPAIR_REQUIRED
 
 
 def _run_staged_restoration_recovery(operation_id):
@@ -1335,27 +1339,32 @@ def _inventory_slot_clean(data_root: Path) -> bool:
 
 
 def _install_support_after_native(data_root: Path) -> None:
-    from pc_agent.platform.windows.installation_notification import sync_enrolled_installation
-    from pc_agent.platform.windows.offline_reinstall import schedule_retry
     try:
+        from pc_agent.platform.windows.installation_notification import sync_enrolled_installation
+
         delivered = sync_enrolled_installation(data_root) in {'delivered', 'not_applicable'}
+        if delivered:
+            if _activate_enrolled_support(data_root):
+                return
+        else:
+            _write_support_install_result(False, 'support_install_failed')
     except Exception:
-        delivered = False
-    if delivered:
-        if _activate_enrolled_support(data_root):
-            return
-    else:
+        # Unexpected optional-component failures must replace a previous
+        # success receipt without altering the accepted native outcome.
         _write_support_install_result(False, 'support_install_failed')
     try:
+        from pc_agent.platform.windows.offline_reinstall import schedule_retry
+
         schedule_retry(data_root)
     except Exception:
         pass
 
 
 def _activate_enrolled_support(data_root: Path) -> bool:
-    from pc_agent.platform.windows.provision import install_enrolled_support
     activation_retry=None
     try:
+        from pc_agent.platform.windows.provision import install_enrolled_support
+
         result=install_enrolled_support(data_root)
         installed = result.get('installed') is True
         support_error=result.get('error')
@@ -1371,21 +1380,36 @@ def _activate_enrolled_support(data_root: Path) -> bool:
 
 
 def _write_support_install_result(installed: bool, error_code=None, *, activation_retry=None) -> None:
-    from pc_agent.platform.windows.provision import safe_support_error_code
-    from pc_agent.platform.windows.support_access import RESTORED_ACTIVATION_CODES
+    code = None if installed else 'support_install_failed'
+    if not installed and isinstance(error_code, str) and error_code != code:
+        from pc_agent.platform.windows.provision import safe_support_error_code
+
+        code = safe_support_error_code(error_code)
+    root = None
     try:
-        path = _prepare_diagnostics_root()/'support-install-result.json'
+        root = _prepare_diagnostics_root()
+        path = root / 'support-install-result.json'
         temporary = path.with_suffix('.tmp')
         record={'schema_version':'endpoint_support_install_result_v1',
             'installed':installed,'status':'installed' if installed else 'unavailable',
-            'error_code':None if installed else safe_support_error_code(error_code),
-            'updated_at':datetime.now(UTC).isoformat()}
-        if isinstance(activation_retry,str) and activation_retry in RESTORED_ACTIVATION_CODES:
-            record['activation_retry']=activation_retry
+            'error_code':code,'updated_at':datetime.now(UTC).isoformat()}
+        if isinstance(activation_retry, str):
+            from pc_agent.platform.windows.support_access import RESTORED_ACTIVATION_CODES
+
+            if activation_retry in RESTORED_ACTIVATION_CODES:
+                record['activation_retry'] = activation_retry
         temporary.write_text(json.dumps(record),encoding='utf-8')
         temporary.replace(path)
-    except OSError:
-        pass
+    except Exception:
+        if root is not None:
+            try:
+                # A locked receipt can leave an older result in place. Record
+                # the current bounded evidence through the independent log.
+                _write_install_log(root / 'install.log', step='SUPPORT',
+                                   status='RECEIPT_UNAVAILABLE', code=1,
+                                   detail=(code or 'support_installed').upper())
+            except Exception:
+                pass
 
 
 def _install_fresh(
@@ -1549,11 +1573,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         from pc_agent.platform.windows.fleet_preflight import collect_fleet_preflight
 
         try:
-            config = _read_public_setup_config(_resource_root() / "setup-config.json")
+            resources = _resource_root()
+            config = _read_public_setup_config(resources / "setup-config.json")
+            paths = WindowsUpdatePaths.production()
             result = collect_fleet_preflight(
-                WindowsUpdatePaths.production(), config["installer_version"],
-                setup_package=_resource_root()/"EndpointAgent.msi"
+                paths, config["installer_version"], setup_package=resources / "EndpointAgent.msi"
             )
+            if getattr(sys, "frozen", False) and result["eligibility"] == "READY_FOR_SETUP_UPGRADE":
+                from pc_agent.platform.windows.native_setup_observer import (
+                    ObserverArchiveFormatError, preflight_core_archive_observer,
+                )
+
+                try:
+                    preflight_core_archive_observer(paths, resources / "EndpointCore.zip")
+                except ObserverArchiveFormatError:
+                    result["eligibility"] = "OBSERVER_ARCHIVE_INVALID"
+                except ValueError as error:
+                    if str(error) != "UPDATE_STATE_INVALID":
+                        raise
+                    # The Observer reports this terminal block before installing.
+                    result["eligibility"] = "OBSERVER_DESTINATION_CONFLICT"
             _emit_preflight(result)
             return EXIT_SUCCESS
         except Exception:
