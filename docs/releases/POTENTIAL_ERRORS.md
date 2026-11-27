@@ -185,6 +185,13 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   only the copy under the selected Agent directory. The focused suites passed
   432 tests. Qualification of the signed installer with an active browser
   and recovery of the original A2-OOG-N operation remain open.
+- **Retained source verified** A signed, read-only probe on A2-OOG-N
+  verified 3.2.205 Foundation and Core, the two Core selectors and the
+  protected original data capture. It found 3.2.277 absent, Core stopped and
+  the historical native outcome unconfirmed. Six live journal hashes agreed
+  before and after the probe. The predecessor record for 3.2.205 matches
+  its archived Complete marker byte for byte. Its Ready file also matches
+  the digest recorded by that marker. Console still holds the assignment.
 - **Recovery** The existing SYSTEM recovery task was checked against its
   protected XML digest and signed cached inputs. It ran at 12:08 with the
   MSI execution mutex free and returned 21 after `inspect-compound`.
@@ -224,7 +231,9 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 - **Evidence** The VM was shut down with its journals intact. The signed
   Setup output, sanitized MSI log observations and recovery task receipt are
   retained under `/ZFS-main/endpoint-a2-msi-lab-20261127` on `pve1`. The source
-  VM226 remained stopped.
+  VM226 remained stopped. The signed read-only probe on VM490 verified
+  retained 3.2.205 and an unconfirmed native outcome. It preserved all six
+  sampled journal hashes and left Core stopped on the detached guest.
 - **Verify a fix** Test the 1601 path on a matched source and Windows build.
   Correlate the calling process, Windows Installer service and transaction
   ownership across `InstallInitialize` and End. Confirm controlled source
