@@ -239,6 +239,29 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   ownership across `InstallInitialize` and End. Confirm controlled source
   restoration using authentic evidence and keep unresolved outcomes held.
 
+### Interrupted MSI can leave the source service registered without its service SID
+
+- **Status** A2-OOG-N Core 3.2.205 is running again. The original 3.2.277
+  assignment remains `recovery_required`.
+- **Observed** The signed source restorer verified the installer serialization
+  barrier, retained the original journals and restored the committed 3.2.205
+  startup record. Browser Policy started, but application record 402838
+  showed EndpointAgent failing with WinError 5 while reading
+  `installer-state/upgrade.json`. That file's owner, group and DACL matched
+  the earlier committed barrier. Its protected DACL granted read access to
+  the EndpointAgent service SID. SCM still registered EndpointAgent under
+  LocalService, but its `ServiceSidType` value was absent.
+- **Recovery** Restored the source package's SCM configuration for
+  EndpointAgent, `ServiceSidType=1`, and started the service. The protected
+  DACL remained unchanged. Console received a new 3.2.205 Core/Foundation
+  WebSocket session on the same device. The secured native-attempt record
+  retained its original unknown result.
+- **Verify a fix** Include service SID configuration in the source snapshot
+  and readback, alongside service account, executable and start mode. In an
+  isolated interrupted-MSI case, exercise service startup with its SID
+  missing, repair the exact registration and verify Core and active-user
+  telemetry using the existing protected file permissions.
+
 ### 3.2.277 Console qualification does not retain the verified Windows edition
 
 - **Status** Coverage gap observed. Its relationship to the MSI exit is
