@@ -738,3 +738,71 @@ async def test_command_waits_for_gateway_start_decision(tmp_path, allowed):
     if not allowed:
         assert await journal.begin(command, now=datetime.now(UTC)) == "canceled"
         assert await journal.pending(command.device_id) == []
+
+
+@pytest.mark.asyncio
+async def test_connected_result_ack_sqlite_busy_reconnects_without_reexecuting(tmp_path):
+    from contextlib import closing
+    from endpoint_contracts.gateway_ws import COMMAND_JOURNAL_FEATURE, ResultAckV1
+    from pc_agent.runtime.lifecycle import GatewayRetryableError, _run_connected
+    from pc_agent.transport.protocol import compatibility_agent_hello
+
+    path = tmp_path / "storage.db"
+    await local_state.migrate_local_state(path)
+    command = _command(datetime.now(UTC))
+    journal = local_state.CommandJournal(path)
+    assert await journal.begin(command, now=command.created_at) == "execute"
+    await journal.mark_execution_started(command)
+    result = AgentResultV1(
+        schema_version="agent_result_v1", command_id=command.command_id,
+        device_id=command.device_id, status="succeeded", completed_at=datetime.now(UTC),
+    )
+    await journal.complete(command, result)
+    inbox = asyncio.Queue()
+    sent = []
+
+    async def send_result(value):
+        if not sent:
+            locker.execute("BEGIN IMMEDIATE")
+        sent.append(value)
+        await inbox.put(SimpleNamespace(root=SimpleNamespace(
+            kind="result_ack", payload=ResultAckV1(
+                schema_version="result_ack_v1", command_id=value.command_id, result_sequence=len(sent),
+            ),
+        )))
+        return len(sent)
+
+    async def execute(_):
+        pytest.fail("a completed command must not execute again")
+
+    features = [COMMAND_JOURNAL_FEATURE]
+    hello = compatibility_agent_hello().model_copy(update={
+        "device_id": command.device_id, "protocol_features": features,
+    })
+    gateway = SimpleNamespace(protocol_features=features, heartbeat_interval_seconds=60)
+    transport = SimpleNamespace(send_result=send_result, receive=inbox.get)
+
+    def connect():
+        return _run_connected(
+            transport, SimpleNamespace(execute=execute), hello, gateway, asyncio.sleep, journal=journal,
+        )
+
+    with closing(sqlite3.connect(path)) as locker:
+        with pytest.raises(GatewayRetryableError, match="command result acknowledgement could not be persisted") as busy:
+            await asyncio.wait_for(connect(), 4)
+        assert busy.value.__cause__.sqlite_errorcode == sqlite3.SQLITE_BUSY
+        locker.rollback()
+    assert await journal.pending(command.device_id) == [result]
+    task = asyncio.create_task(connect())
+    try:
+        async with asyncio.timeout(4):
+            while await journal.pending(command.device_id):
+                if task.done():
+                    task.result()
+                await asyncio.sleep(0.01)
+        assert sent == [result, result]
+        assert await journal.begin(command, now=datetime.now(UTC)) == "completed"
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task

@@ -918,7 +918,13 @@ class ConnectedCommands:
         async with self._send_lock:
             sent = self._in_flight.get(acknowledgement.command_id)
             if sent is not None and sent[0] == acknowledgement.result_sequence:
-                await self.journal.acknowledge(sent[1])
+                try:
+                    await self.journal.acknowledge(sent[1])
+                except sqlite3.OperationalError as error:
+                    if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
+                        raise
+                    # Reconnect and replay the durable result if its ACK could not be recorded.
+                    raise GatewayRetryableError("command result acknowledgement could not be persisted") from error
                 del self._in_flight[acknowledgement.command_id]
 
     async def deliver_forever(self) -> None:
