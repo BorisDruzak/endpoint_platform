@@ -155,6 +155,13 @@ def _restore_candidate(paths, original, *, apply):
         candidate._write(directory, original, 'cancelled')
 
 
+def _verify_service_sids(services, expected):
+    actual = services.service_sids()
+    if expected is None:
+        expected = dict.fromkeys(actual, 1)
+    _require(actual == expected, 'RESTORE_SERVICE_SID_CHANGED')
+
+
 def _restore(paths, scope, owner, *, apply):
     operation = scope['operation']
     root = fence.state_root(paths)
@@ -235,9 +242,7 @@ def _restore(paths, scope, owner, *, apply):
         fence.assert_launch_allowed(paths)
         _verify_source(paths, original, scope)
         with InstallerServices(paths, include_browser=True) as services:
-            actual_sids = services.service_sids()
-            _require(actual_sids == (dict.fromkeys(actual_sids, 1) if expected_sids is None else expected_sids),
-                     'RESTORE_SERVICE_SID_CHANGED')
+            _verify_service_sids(services, expected_sids)
         if current == rolling:
             if not apply:
                 return {**receipt, 'source_state': 'verified-retained'}, inputs
@@ -267,6 +272,9 @@ def _restore(paths, scope, owner, *, apply):
         _verify_source(paths, original, scope)
         services.restore_service_sids(expected_sids, apply=True)
         services.restore_original(startup)
+        # Verify the final registration after all SCM writes, while the
+        # protected fence still prevents the restored source from launching.
+        _verify_service_sids(services, expected_sids)
         if barrier is None:
             if history.parent == root / 'upgrade-history':
                 durable.durable_rename_directory(history.parent, archive / 'upgrade-history', trusted_root=root)

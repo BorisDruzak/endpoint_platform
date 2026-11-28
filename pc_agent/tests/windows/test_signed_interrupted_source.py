@@ -246,3 +246,40 @@ def test_source_recovery_reflushes_partially_restored_sid_after_interruption(sou
     assert invoke(case, apply=True)['source_state'] == 'launchable'
     assert case.sids == expected and set(flushed) == set(expected)
     assert not case.child_path.exists() and case.attempt['native_exit'] is None
+
+
+def test_source_recovery_retains_gate_if_sid_is_lost_during_startup_restore(source, monkeypatch):
+    case = source
+    plan_dir = case.root / 'upgrades' / case.scope['compound']
+    plan = restore.compound._read(plan_dir / 'plan.json', secret=True)
+    expected = dict(case.sids)
+    restore.compound._immutable_json(plan_dir / 'source-service-sids.json',
+        {'barrier': restore.compound._barrier(plan), 'services': expected}, secret=True)
+    original_services = restore.InstallerServices
+
+    @contextmanager
+    def with_sid_loss(*args, **kwargs):
+        with original_services(*args, **kwargs) as scm:
+            restore_original = scm.restore_original
+
+            def restore_startup(startup):
+                restore_original(startup)
+                case.sids['EndpointAgent'] = 0
+
+            scm.restore_original = restore_startup
+            yield scm
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(restore, 'InstallerServices', with_sid_loss)
+        with pytest.raises(ValueError, match='RESTORE_SERVICE_SID_CHANGED'):
+            invoke(case, apply=True)
+
+    assert case.sids['EndpointAgent'] == 0
+    assert case.child_path.exists() and (case.root / 'transaction.json').exists()
+    assert restore.compound.has_active_upgrade(case.paths)
+    assert restore.stage.read_staged_update(case.paths).phase == 'rolling-back'
+
+    assert invoke(case, apply=True)['source_state'] == 'launchable'
+    assert case.sids == expected
+    assert not case.child_path.exists()
+    assert case.attempt['native_exit'] is None
