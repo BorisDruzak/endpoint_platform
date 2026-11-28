@@ -183,36 +183,62 @@ function Get-Lab205Companions($job) {
     return @{context=$context; digest=(Get-SetupCanonicalHash $evidence)}
 }
 
-function Assert-Lab205ProviderJob($job) {
+function Assert-Lab205HeldJob($job,[switch]$CollectOnly) {
+    if ($job.phase -ceq 'recovery_required') {
+        if ($null -eq $job.report) { return }
+        $report = $job.report
+        if ($CollectOnly -and $report.attempt_id -ceq $job.attempt_id -and $report.phase -ceq 'recovery_required' -and
+            $report.safe_code -ceq 'native_exit_requires_recovery' -and $null -eq $report.proof -and
+            (($report.PSObject.Properties.Name | Sort-Object) -join ',') -ceq 'attempt_id,phase,proof,safe_code') { return }
+    }
+    throw 'LAB_PROVIDER_BINDING_UNVERIFIED'
+}
+
+function Assert-Lab205ProviderJob($job,[switch]$CollectOnly) {
     $remote = Invoke-EndpointJson 'GET' ('/agent/v1/setup-updates/assignments/'+$job.assignment_id+'/status')
     if ($remote.assignment_id -cne $job.assignment_id -or $remote.attempt_id -cne $job.attempt_id) {
         throw 'LAB_PROVIDER_BINDING_UNVERIFIED'
     }
     if ($remote.phase -ceq 'failed') { throw 'LAB_PROVIDER_TERMINAL_READBACK_REQUIRED' }
-    if ($remote.phase -cne 'recovery_required' -or $job.phase -cne 'recovery_required' -or $job.report) {
-        throw 'LAB_PROVIDER_BINDING_UNVERIFIED'
-    }
+    if ($remote.phase -cne 'recovery_required') { throw 'LAB_PROVIDER_BINDING_UNVERIFIED' }
+    Assert-Lab205HeldJob $job -CollectOnly:$CollectOnly
+}
+
+function Get-Lab205JournalDigest($job) {
+    $path = Join-Path (Get-JobRoot $job.assignment_id) 'job.json'
+    Assert-AdministrativePath $path
+    return (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash
 }
 
 function Invoke-Lab205Completion($context,$ack,[switch]$CollectOnly) {
     $null = Get-Lab205StockTask
     $job = $context.job
-    if ($job.phase -cne 'recovery_required' -or $job.report) { throw 'LAB_PROVIDER_BINDING_UNVERIFIED' }
+    Assert-Lab205HeldJob $job -CollectOnly:$CollectOnly
     $private = Compare-PrivateSnapshot $job.private_before (Get-PrivateSnapshot)
     foreach ($role in @($private.credential,$private.identity,$private.origin,$private.ca)) {
         if ($role -isnot [bool] -or !$role) { throw 'LAB_PRIVATE_CONTINUITY_UNVERIFIED' }
     }
     $companions = Get-Lab205Companions $job
-    $soak = Observe-InstalledRuntime $job $job.release.version $companions.context
+    $observedJob = Get-Lab205JournalDigest $job
+    if ($CollectOnly) {
+        # Stock .205 posts hello before retrying its queued, rejected progress report.
+        # Leave it free to report normal presence throughout the read-only observation.
+        $script:Lab205Mutex.ReleaseMutex()
+        $script:Lab205MutexHeld = $false
+    }
+    $soak = Observe-InstalledRuntime $job $job.release.version $companions.context -ObservationOnly
     if (!(Test-RecoveredTargetSoak $soak)) { throw 'LAB_SOAK_UNVERIFIED' }
-    $observedJob = Get-SetupCanonicalHash $job
-    Wait-Lab205StockPresence
+    if ($CollectOnly) {
+        try { $script:Lab205MutexHeld = $script:Lab205Mutex.WaitOne(75000) }
+        catch [Threading.AbandonedMutexException] { $script:Lab205MutexHeld = $true }
+        if (!$script:Lab205MutexHeld) { throw 'LAB_OBSERVER_BUSY' }
+    } else { Wait-Lab205StockPresence }
 
     Assert-Lab205Identity
     Assert-Lab205Network
     $fresh = Read-Lab205VerifiedJob
     try {
-        if ((Get-SetupCanonicalHash $fresh.job) -cne $observedJob -or $fresh.binding -cne $context.binding) {
+        if ((Get-Lab205JournalDigest $fresh.job) -cne $observedJob -or $fresh.binding -cne $context.binding) {
             throw 'LAB_JOB_CHANGED_AFTER_SOAK'
         }
         $confirmed = Get-Lab205BoundFact $fresh
@@ -228,7 +254,7 @@ function Invoke-Lab205Completion($context,$ack,[switch]$CollectOnly) {
         if ($script:DeviceId -cne $fresh.job.device_id -or $script:Origin -cne 'https://endpoint.sosnadmin.local') {
             throw 'LAB_PROVIDER_BINDING_UNVERIFIED'
         }
-        Assert-Lab205ProviderJob $fresh.job
+        Assert-Lab205ProviderJob $fresh.job -CollectOnly:$CollectOnly
         if ($CollectOnly) {
             return [ordered]@{
                 status='verified'; code='LAB_RECOVERY_PROOF_COLLECTED'

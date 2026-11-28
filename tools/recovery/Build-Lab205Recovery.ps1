@@ -23,12 +23,12 @@ foreach ($id in @($Assignment,$Attempt,$Operation)) {
 }
 
 # This builder only copies static definitions from the reviewed Observer source.
-$revision = '277341b47f0778644c02e5ff996be8947146fc6c'
+$revision = 'eb4eaf00cd5b16c24edd02e9559ebd6b56e4e05c'
 $source = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $ObserverSource)).Replace("`r`n","`n")
 $sha = [Security.Cryptography.SHA256]::Create()
 try { $digest = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($source))).Replace('-','').ToLowerInvariant() }
 finally { $sha.Dispose() }
-if ($digest -cne '8eb41674c4a5aabe46afad5f0747be84d80c3ed9c78fad53b08633061878e17a') {
+if ($digest -cne '0d87db73767a8308fe0489ccce1bb937b32c8de4e32044d5d298da173f25077a') {
     throw 'LAB_OBSERVER_SOURCE_DIGEST_MISMATCH'
 }
 $names = @(
@@ -113,7 +113,7 @@ try {
             throw 'LAB_MUTEX_UNVERIFIED'
         }
     }
-    try{$script:Lab205MutexHeld=$script:Lab205Mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$script:Lab205MutexHeld=$true}
+    try{$script:Lab205MutexHeld=$script:Lab205Mutex.WaitOne(75000)}catch [Threading.AbandonedMutexException]{$script:Lab205MutexHeld=$true}
     if(!$script:Lab205MutexHeld){throw 'LAB_OBSERVER_BUSY'}
     Invoke-Lab205Recovery $Mode | ConvertTo-Json -Depth 16 -Compress
 } catch {

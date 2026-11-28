@@ -112,7 +112,7 @@ def test_build_profiles_seal_the_default_case_and_exact_ack_lineage(tmp_path):
 
     default, result = build("default")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert sha256(default.read_bytes()).hexdigest() == "cb0a52a9338b81000f1f743cea4df2341ab7e517bb83790e9076106fbdf623ae"
+    assert sha256(default.read_bytes()).hexdigest() == "ea70e3b2f7cb1004baa4bbbda35b37c81ece3d128091177037dbd7dfe62b9729"
     missing, result = build("missing", "-Environment", "Lab508")
     assert result.returncode != 0 and not missing.exists()
     assert "LAB_BUILD_SCOPE_REQUIRES_ALL_IDS" in result.stderr
@@ -274,6 +274,35 @@ if($code -cne $want -or ($script:operations -join ',') -cne $trace){throw "unexp
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_only_the_unmodified_stock_exit_report_can_be_observed(tmp_path):
+    shell = shutil.which("powershell.exe")
+    if shell is None:
+        pytest.skip("Windows PowerShell is required")
+    script = tmp_path / "queued.ps1"
+    script.write_text(r"""
+param($Source)
+$ErrorActionPreference='Stop'
+. $Source
+foreach ($case in 'read','submit','other','phase','reason','proof','extra') {
+    $pending=[pscustomobject]@{attempt_id='current';phase='recovery_required';safe_code='native_exit_requires_recovery';proof=$null}
+    switch ($case) {
+        'other' {$pending.attempt_id='previous'}
+        'phase' {$pending.phase='failed'}
+        'reason' {$pending.safe_code='setup_outcome_unknown'}
+        'proof' {$pending.proof=@{}}
+        'extra' {$pending | Add-Member -NotePropertyName extra -NotePropertyValue 1}
+    }
+    $job=[pscustomobject]@{phase='recovery_required';attempt_id='current';report=$pending}
+    $denied=$false
+    try { Assert-Lab205HeldJob $job -CollectOnly:($case -ne 'submit') }
+    catch {if($_.Exception.Message -cne 'LAB_PROVIDER_BINDING_UNVERIFIED'){throw};$denied=$true}
+    if ($denied -eq ($case -ceq 'read')) {throw "wrong disposition for $case"}
+}
+""", encoding="ascii")
+    subprocess.run([shell, "-NoProfile", "-NonInteractive", "-File", str(script), str(ENTRY)],
+                   check=True, capture_output=True, text=True, timeout=20)
+
+
 def test_missing_original_exit_stops_before_release_and_stage_access(tmp_path):
     shell = shutil.which("powershell.exe")
     if shell is None:
@@ -310,7 +339,7 @@ foreach($mode in 'Verify','Deliver','Complete'){
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("mutate", ["none", "binding", "ack", "provider", "collect"])
+@pytest.mark.parametrize("mutate", ["none", "binding", "journal", "ack", "provider", "collect"])
 def test_completion_rechecks_after_stock_tick_without_publishing_hello(tmp_path, mutate):
     shell = shutil.which("powershell.exe")
     if shell is None:
@@ -322,6 +351,11 @@ $ErrorActionPreference='Stop'
 . $Source
 $job=[pscustomobject]@{phase='recovery_required';report=$null;assignment_id='assignment';attempt_id='attempt';
     device_id='device';release=@{version='3.2.205'};private_before=@{}}
+if($Mutate -eq 'collect'){
+    $job.report=[pscustomobject]@{attempt_id='attempt';phase='recovery_required';safe_code='native_exit_requires_recovery';proof=$null}
+    $script:Lab205Mutex=[Threading.Mutex]::new($true)
+    $script:Lab205MutexHeld=$true
+}
 $verified=@{job=$job;binding='protected';after=@{}}
 $ack=@{status='acknowledged';event_id='event';generation_id='generation';sequence=2}
 $script:trace=[Collections.Generic.List[string]]::new()
@@ -329,7 +363,14 @@ function Get-Lab205StockTask { $script:trace.Add('stock-signed-task') }
 function Get-PrivateSnapshot{}
 function Compare-PrivateSnapshot { return @{credential=$true;identity=$true;origin=$true;ca=$true} }
 function Get-Lab205Companions {return @{context=@{};digest='same'}}
-function Observe-InstalledRuntime { $script:trace.Add('soak'); return @{samples=6} }
+function Observe-InstalledRuntime($job,$version,$context,[switch]$ObservationOnly) {
+    if(!$ObservationOnly){throw 'writable observation requested'}
+    $script:trace.Add('soak'); return @{samples=6;duration_seconds=182.456}
+}
+function Get-Lab205JournalDigest {
+    if($Mutate -eq 'journal' -and $script:trace.Contains('verify-again')){return 'changed'}
+    return 'original'
+}
 function Test-RecoveredTargetSoak {return $true}
 function Get-SetupCanonicalHash {return 'same-job'}
 function Wait-Lab205StockPresence { $script:trace.Add('stock-tick') }
@@ -369,6 +410,7 @@ $code=$null
 try { $result=Invoke-Lab205Completion $verified $ack -CollectOnly:($Mutate -eq 'collect') } catch { $code=$_.Exception.Message }
 $expect=switch($Mutate){
     'binding' { 'LAB_JOB_CHANGED_AFTER_SOAK' }
+    'journal' { 'LAB_JOB_CHANGED_AFTER_SOAK' }
     'ack' { 'LAB_EVENT_IDENTITY_CHANGED' }
     'provider' { 'LAB_PROVIDER_TERMINAL_READBACK_REQUIRED' }
 }
@@ -376,6 +418,7 @@ if($code -cne $expect){throw "unexpected outcome $code, expected $expect"}
 if($Mutate -eq 'collect'){
     if ($result.report.proof.soak.samples -ne 6 -or $result.report.phase -cne 'failed' -or
         $result.report.attempt_id -cne 'attempt' -or $job.phase -cne 'recovery_required' -or
+        $job.report.safe_code -cne 'native_exit_requires_recovery' -or !$script:Lab205MutexHeld -or
         !$script:trace.Contains('provider-readback') -or $script:trace.Contains('stock-progress')){throw 'collection mutated or omitted proof'}
 }elseif($Mutate -eq 'none'){
     if(($script:trace -join ',') -cne 'stock-signed-task,soak,stock-tick,identity,network,verify-again,open-stock-transport,provider-readback,stock-progress'){
