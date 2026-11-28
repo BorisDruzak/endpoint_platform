@@ -114,6 +114,18 @@ this file.
 The two server corrections are in [PR #49](https://github.com/BorisDruzak/endpoint_platform/pull/49).
 The production gate passed on the deployed commit. [Deployment CI](https://github.com/BorisDruzak/endpoint_platform/actions/runs/45949970349)
 
+### Windows .280 release tests expect an outdated inventory version
+
+- **Observed** The Windows baseline fixture still listed agent .205. Both
+  the version check and the full collector comparison failed on .280.
+  The first local Windows workflow run had 3,390 passes, two failures and
+  one POSIX-only skip.
+- **Development fix** The fixture now expects the packaged .280 version.
+  All 13 tests in the Windows context profile module passed after the edit.
+  The complete local Windows workflow selection then passed 3,392 tests
+  with the same POSIX-only skip. Its JUnit SHA-256 is
+  `527b5b597e8b984e688363fd8ae0036ee4f3414d9a774e790cfc63fa9fb822a7`.
+
 ### Older production base can fail before running Windows release tests
 
 - **Status** Corrected in the production hotfix CI.
