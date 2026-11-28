@@ -287,16 +287,18 @@ async def test_previous_native_failure_cannot_be_retried_by_new_policy_revision(
     assert (await decision(db, fleet)).code == 'previous_attempt_requires_review'
 
 
-async def test_new_qualification_rejects_sensor_absence_before_writing_record(db, state):
-    device, release, *_ = state
-    job = SetupAssignment(id=uuid4(), device_id=device.id, release_id=release.id, status='applied',
-        reason='Evidence', assigned_at=NOW, updated_at=NOW, started_at=NOW-timedelta(minutes=4),
-        finished_at=NOW, attempt_id=uuid4())
-    evidence = proof(); evidence['soak']['sensor_count'] = 0
-    job.last_report = dict(attempt_id=str(job.attempt_id), phase='applied', proof=evidence)
-    db.add(job); await db.flush()
-    with pytest.raises(SetupConflict):
-        await qualify_release(db, release.id, job.id, actor='test-admin', request_id='qualify', now=NOW)
+async def test_new_qualification_rejects_sensor_absence_before_writing_record(db, fleet):
+    job, _ = await qualification_evidence(db, fleet)
+    evidence = job.last_report
+    job.last_report = {**evidence, 'proof': {**evidence['proof'],
+        'soak': {**evidence['proof']['soak'], 'sensor_count': 0}}}
+
+    with pytest.raises(SetupConflict, match='Native and active user sensor qualification required'):
+        await qualify_release(db, fleet[1].id, job.id, actor='test-admin', request_id='qualify', now=NOW)
+
+    assert job.status == 'applied'
+    assert await db.scalar(select(SetupFleetQualification).where(
+        SetupFleetQualification.evidence_assignment_id == job.id)) is None
 
 
 async def test_scheduler_requests_canonical_job_once_across_restart_and_policy_revision(db, fleet):

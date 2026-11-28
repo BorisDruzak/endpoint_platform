@@ -19,7 +19,7 @@ from tests.server import test_setup_fleet_policy as evidence_fixtures
 pytestmark = pytest.mark.usefixtures('preserve_migration_loggers')
 
 
-@pytest.mark.parametrize('fault', ['none', 'missing', 'foreign', 'stale', 'sensor', 'unprofiled', 'browser_proof', 'revoked_after_wait'])
+@pytest.mark.parametrize('fault', ['none', 'missing', 'foreign', 'stale', 'sensor', 'zero_sensor', 'unprofiled', 'browser_proof', 'revoked_after_wait'])
 def test_console_qualification_native_proof_and_transactional_authority(fleet_database, tmp_path, monkeypatch, fault):
     async def scenario():
         provider = AsyncSessionProvider(fleet_database[0])
@@ -43,6 +43,10 @@ def test_console_qualification_native_proof_and_transactional_authority(fleet_da
                 if fault == 'foreign': body['release_id'] = str((await evidence_fixtures.same_artifact_alias(db, release)).id)
                 if fault == 'stale': job.finished_at = now-timedelta(days=2)
                 if fault == 'sensor': health.user_sensor_last_seen_at = now-timedelta(minutes=10)
+                if fault == 'zero_sensor':
+                    evidence = job.last_report
+                    job.last_report = {**evidence, 'proof': {**evidence['proof'],
+                        'soak': {**evidence['proof']['soak'], 'sensor_count': 0}}}
                 if fault == 'unprofiled':
                     job.windows_edition = job.windows_build = None
                 if fault == 'browser_proof': body['proof'] = {'native_verified': True}
