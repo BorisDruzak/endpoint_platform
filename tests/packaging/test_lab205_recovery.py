@@ -1,5 +1,6 @@
 """Lab orchestration without native MSI, a credential, or an external endpoint."""
 
+from hashlib import sha256
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,6 +12,43 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 ENTRY = ROOT / "tools/recovery/Lab205Recovery.ps1"
 BUILDER = ROOT / "tools/recovery/Build-Lab205Recovery.ps1"
+
+
+def test_build_profile_is_sealed_and_preserves_default_r2_bytes(tmp_path):
+    shell = shutil.which("powershell.exe")
+    if shell is None:
+        pytest.skip("Windows PowerShell is required")
+    command = [shell, "-NoProfile", "-NonInteractive", "-File", str(BUILDER)]
+
+    def build(name, *args):
+        output = tmp_path / f"{name}.ps1"
+        result = subprocess.run(
+            [*command, "-OutputPath", str(output), *args], capture_output=True, text=True, timeout=20,
+        )
+        return output, result
+
+    default, result = build("default")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sha256(default.read_bytes()).hexdigest() == "74bc6a5398a60bec64062724ce9baacb3e4736390718038dae3e2c5a0e253f2e"
+    missing, result = build("missing", "-Environment", "Lab508")
+    assert result.returncode != 0 and not missing.exists()
+    assert "LAB_BUILD_SCOPE_REQUIRES_ALL_IDS" in result.stderr
+    unknown, result = build("unknown", "-Environment", "Lab509")
+    assert result.returncode != 0 and not unknown.exists()
+
+    case = ["-Assignment", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "-Attempt", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "-Operation", "cccccccc-cccc-4ccc-8ccc-cccccccccccc"]
+    partial, result = build("partial", "-Environment", "Lab508", *case[:-2])
+    assert result.returncode != 0 and not partial.exists()
+    assert "LAB_BUILD_SCOPE_REQUIRES_ALL_IDS" in result.stderr
+    old, result = build("old", "-Environment", "Lab497", *case)
+    assert result.returncode == 0, result.stdout + result.stderr
+    clone, result = build("clone", "-Environment", "Lab508", *case)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert clone.read_bytes() == old.read_bytes().replace(
+        b"50aade33-9abe-432c-82a7-a9bd9f1abda2", b"8f7d0f6e-65e0-43ea-97a6-76fced89796b",
+    ).replace(b"02-93-97-00-00-97", b"02-93-98-00-00-08")
 
 
 def test_signed_entry_preserves_missing_exit_reason_in_public_diagnostic(tmp_path):

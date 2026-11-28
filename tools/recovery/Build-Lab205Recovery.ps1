@@ -4,12 +4,14 @@ param(
     [string]$ObserverSource,
     [string]$Assignment,
     [string]$Attempt,
-    [string]$Operation
+    [string]$Operation,
+    [ValidateSet('Lab497','Lab508')][string]$Environment = 'Lab497'
 )
 $ErrorActionPreference = 'Stop'
 if (!$ObserverSource) { $ObserverSource = Join-Path $PSScriptRoot '../../packaging/windows/EndpointSetupUpdater.ps1' }
 $provided = @('Assignment','Attempt','Operation' | Where-Object { $PSBoundParameters.ContainsKey($_) })
 if (!$provided.Count) {
+    if ($Environment -eq 'Lab508') { throw 'LAB_BUILD_SCOPE_REQUIRES_ALL_IDS' }
     $Assignment = 'c2153a16-af63-41c2-905b-62f751452f31'
     $Attempt = '4919d033-95fc-434f-8e43-ed0623e9aaba'
     $Operation = '626f49da-7be0-42fc-b983-8777fe7fe08f'
@@ -121,6 +123,18 @@ try {
 }
 '@
 $entry = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Lab205Recovery.ps1'))
+if ($Environment -eq 'Lab508') {
+    # Change only the two literal guards for the independently isolated 508/509 pair.
+    $identity = ".UUID -ine '50aade33-9abe-432c-82a7-a9bd9f1abda2'"
+    $adapter = ".MacAddress -ine '02-93-97-00-00-97'"
+    foreach ($anchor in @($identity,$adapter)) {
+        if ([regex]::Matches($entry,[regex]::Escape($anchor)).Count -ne 1) {
+            throw 'LAB_BUILD_PROFILE_ANCHOR_MISMATCH'
+        }
+    }
+    $entry = $entry.Replace($identity,".UUID -ine '8f7d0f6e-65e0-43ea-97a6-76fced89796b'")
+    $entry = $entry.Replace($adapter,".MacAddress -ine '02-93-98-00-00-08'")
+}
 $fact = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Lab205NativeFact.ps1'))
 foreach ($fragment in @($fact,$entry)) {
     $ast = [Management.Automation.Language.Parser]::ParseInput($fragment,[ref]$tokens,[ref]$errors)
