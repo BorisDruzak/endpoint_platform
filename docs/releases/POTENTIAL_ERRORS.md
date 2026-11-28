@@ -301,6 +301,24 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   expected service and publishes a fresh independent report or records the
   exact remaining prerequisite. Preserve explicit Support access policies.
 
+### Installation-event retry can use the wrong calendar in signed .281
+
+- **Observed** The signed installer formatted the
+  first retry time using the Windows culture of the Setup process. With
+  Thai dates the scheduler accepted the year 2569, delaying the minute
+  trigger by 543 years. With the Saudi Um Al Qura calendar Windows
+  rejected the task definition. In-memory Task Scheduler checks confirmed
+  both outcomes and the corrected date on Windows 10 Pro 19045.6456
+  and Windows 11 Pro 26300.9974.
+- **Status** Development commit `d0b222e2dc` writes the Gregorian
+  date with its UTC offset. Same-MSI repair or staged handover can also
+  correct an existing verified product task with the Thai year offset.
+  The signed .281 predates the fix. The original .205 had no such timer.
+- **Qualification** On the next signed candidate, verify a new retry task
+  and same-MSI repair of a previously stored Thai boundary. Check the
+  timestamp and observe automatic acknowledgement of a pending event.
+  [Windows Task Scheduler verification](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#installation-notification-retry-on-non-gregorian-calendars)
+
 ### Resumed native ownership can leave an accepted 3.2.205 upgrade on hold
 
 - **Interrupted .192 to .205 on VM497** After durable MSI exit 0, Windows
@@ -323,7 +341,14 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   inapplicable to this attempt.
   [Offline snapshot receipt](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#read-only-verification-of-the-source-and-terminal-snapshots)
 
-- **Lab evidence checked for .281** VM126 supplied the original direct
+- **Signed .281 automatic delivery after reboot** The .280 to .281 run on
+  VM502/503 began with ACK 1. After reboot the recovery owner finished
+  the same operation. The provider automatically acknowledged the existing
+  .281 installed event as ACK 2 on the original card. The unknown outer
+  Setup exit kept the original assignment on hold.
+  [Post-reboot delivery timeline](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#automatic-delivery-after-an-interrupted-280-to-281-upgrade)
+
+- **Earlier Lab evidence checked for .281** VM126 supplied the original direct
   .192-to-.205 qualification and has no retained snapshot. VM143 retains
   a .192 source, VM226 an accepted .205 installation, and VM490 a held
   .205-to-.277 operation. None of these snapshots supplies the exact
@@ -382,8 +407,8 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   and the installed product. EndpointAgent is running with fresh WSS and
   active-user telemetry. The original fence and continuation hold are absent.
 - **Observed** The signed Observer 1.0.11 requires the completed grant owner
-  to equal the original staged owner. It continues to report
-  `native_exit_requires_recovery` for this assignment. The protected
+  to equal the original staged owner. Before the scoped auxiliary ran, it
+  reported `native_exit_requires_recovery` for this assignment. The protected
   installation-event journal has only the 3.2.192 fact, so there is no
   existing 3.2.205 event to redeliver.
 - **Recovery** The signed auxiliary checked the existing Observer's
