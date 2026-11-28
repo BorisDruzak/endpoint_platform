@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+import json
 import os
 from pathlib import Path
 import shutil
@@ -1141,6 +1142,8 @@ def test_exact_new_owner_recovers_native_boundaries_without_msi(reserved_native,
     from pc_agent.platform.windows import installer_fence as f, durable_state, msi_inventory, installer_data_security as security
     from pc_agent.platform.windows import native_setup_observer as observer, update_transaction, compound_upgrade_plan as plan
     c,paths,cap,completed,before=reserved_native
+    # Separate test covers lifecycle publication using a real bound capture.
+    monkeypatch.setattr(c, '_record_clean_native_installation', lambda *_: None)
     newcap={**cap,'owner':{**cap['owner'],'pid':cap['owner']['pid']+100,'created':cap['owner']['created']+100},'session_id':str(uuid4())}
     grant=c.read_continuation_grant(paths,cap);completion=f.state_root(paths)/grant['completion_relative']
     with durable_state.installer_mutation_checkpoints(lambda:None):
@@ -1176,6 +1179,110 @@ def test_exact_new_owner_recovers_native_boundaries_without_msi(reserved_native,
         assert (c.pending_continuation(paths) is None)==(boundary=='before-public-hold')
         assert (f.fence_path(paths).read_bytes() if f.fence_path(paths).exists() else None)==original_fence
     assert not paths.pending_path.exists()
+
+
+@pytest.mark.parametrize('case', ['clean', 'maintenance', 'removed-history', 'changed-capability'])
+def test_clean_continuation_records_unbound_original_fact_before_retiring_fence(reserved_native, monkeypatch, case):
+    from pc_agent.platform.windows import (
+        compound_upgrade_plan, durable_state, installation_lifecycle, installer_data_security,
+        installer_transaction_bridge as bridge, msi_inventory, update_transaction,
+    )
+    from pc_agent.platform.windows import native_setup_observer
+
+    c, paths, original, completed, before = reserved_native
+    if case == 'maintenance':
+        original = {**original, 'selected': 'd' * 64}
+    new_owner = {**original['owner'], 'pid': original['owner']['pid'] + 100,
+                 'created': original['owner']['created'] + 100}
+    cap = {**original, 'owner': new_owner, 'session_id': str(uuid4())}
+    release = original['package']
+    expected = SimpleNamespace(
+        package=SimpleNamespace(version=release['version'], sha256=release['package_sha256'],
+                                product_code=release['product_code'], package_code=completed['package']['package_code']),
+        identity=SimpleNamespace(source_revision=release['source_revision']),
+    )
+    capture = {'schema_version': 1, 'phase': 'configured', 'binding': {
+        'transaction_id': original['transaction_id'], 'package_sha256': release['package_sha256'],
+        'session_id': original['session_id'],
+    }, 'snapshot': {'root': None, 'leaves': {}}}
+    c._grant_path(paths, cap['transaction_id']).unlink()
+    # Reserve the grant against the original clean data capture.
+    monkeypatch.setattr(bridge, '_read_capability', lambda _, session:
+                        original if session == original['session_id'] else pytest.fail('unexpected capability'))
+    monkeypatch.setattr(installer_data_security, '_read', lambda *args: capture)
+    monkeypatch.setattr(c, '_capture_authority', lambda *_: {
+        'session_id': original['session_id'], 'capture_sha256': installer_data_security._capture_hash(capture)})
+    monkeypatch.setattr(c, '_selected_scope', lambda *_: {
+        'selected_sha256': 'b' * 64, 'previous_sha256': None, 'tree_sha256': 'c' * 64})
+    monkeypatch.setattr(update_transaction, 'active_update_state', lambda _: 'native-continuation-pending')
+    monkeypatch.setattr(compound_upgrade_plan, 'has_active_upgrade', lambda _: False)
+    monkeypatch.setattr(c.provenance, 'verified_foundation_release', lambda _: release)
+    monkeypatch.setattr(c.provenance, 'inspect_installed_core', lambda *a, **kw: SimpleNamespace(current=object()))
+    monkeypatch.setattr(msi_inventory, 'read_expected_package', lambda *_: expected)
+    monkeypatch.setattr(msi_inventory, 'verified_foundation_bytes', lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(installer_data_security, 'verify_preserved', lambda *_: None)
+    monkeypatch.setattr(c.recovery, '_assert_owner_dead', lambda _: None)
+    monkeypatch.setattr(native_setup_observer, 'provision_packaged_observer', lambda _: 'provisioned')
+    monkeypatch.setattr(c.recovery, 'restore_expected_companions', lambda *a, **kw: 'running')
+    with durable_state.installer_mutation_checkpoints(lambda: None):
+        c.reserve_native_continuation(paths, original, completed, before)
+        c.fence.publish_fence(paths, before)
+
+    box = installation_lifecycle.outbox_for(paths)
+    if case == 'removed-history':
+        from datetime import UTC, datetime
+
+        with durable_state.installer_mutation_checkpoints(lambda: None):
+            box.record(transaction_id=str(uuid4()), action='removed', device_id=None,
+                       native={'version': release['version'], 'msi_sha256': release['package_sha256'],
+                               'product_code': release['product_code'], 'source_revision': release['source_revision'],
+                               'exit_code': 0}, cleanup={'support': 'not_applicable', 'browser': 'not_applicable'},
+                       occurred_at=datetime.now(UTC))
+    assert box.awaiting_enrollment() is None
+    client = SimpleNamespace(capability=cap, checkpoint=lambda: None, request=lambda *args: None)
+    if case == 'changed-capability':
+        monkeypatch.setattr(bridge, '_read_capability', lambda *_: {**original, 'recovery': True})
+        with pytest.raises(ValueError, match='RECOVERY_REQUIRED'):
+            c.recover_native_continuation(client, paths)
+        assert c.fence.read_fence(paths) == before and box.awaiting_enrollment() is None
+        return
+    if case != 'clean':
+        prior = box._load()
+        assert c.recover_native_continuation(client, paths)['observer'] == 'provisioned'
+        assert box._load() == prior
+        assert box.awaiting_enrollment() is None
+        return
+    unlink = durable_state.durable_unlink
+    native_fence = c.fence.fence_path(paths)
+
+    def lose_owner_before_retirement(path, **kwargs):
+        if path == native_fence:
+            raise KeyboardInterrupt()
+        return unlink(path, **kwargs)
+
+    with monkeypatch.context() as interruption:
+        interruption.setattr(durable_state, 'durable_unlink', lose_owner_before_retirement)
+        with pytest.raises(KeyboardInterrupt):
+            c.recover_native_continuation(client, paths)
+
+    fact = box.awaiting_enrollment()
+    assert fact is not None and fact['transaction_id'] == original['transaction_id']
+    assert fact['native']['msi_sha256'] == release['package_sha256']
+    assert fact['device_id'] is None and fact['ack'] is None
+    assert c.recover_native_continuation(client, paths)['observer'] == 'provisioned'
+    assert c.pending_continuation(paths) is None
+    assert box._load()[1]['facts'] == [fact]
+    from pc_agent.platform.windows import setup_entry
+
+    media = paths.install_root / 'EndpointAgent.msi'
+    media.with_name('EndpointAgent.release.json').write_text(json.dumps(release), encoding='ascii')
+    monkeypatch.setattr(setup_entry, 'update_transaction', lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(setup_entry, 'active_update_state', lambda _: None)
+    monkeypatch.setattr(msi_inventory, 'verify_installed', lambda *_: None)
+    monkeypatch.setattr(msi_inventory, 'verify_registered_cache', lambda *_: None)
+    monkeypatch.setattr(c.provenance, 'inspect_installed_core', lambda *a, **kw: SimpleNamespace(
+        current=SimpleNamespace(origin='msi', identity=expected.identity)))
+    assert setup_entry._resume_unenrolled_installation(media, paths) == original['transaction_id']
 
 
 from pc_agent.tests.windows.test_compound_upgrade_plan import inputs as compound_inputs

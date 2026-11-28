@@ -155,9 +155,7 @@ def _assert_recovery_owners_dead(paths, capability, grant):
             recovery._assert_owner_dead(prior['owner'])
 
 
-def _record_staged_native_installation(paths, cap, grant, expected):
-    from .compound_upgrade_plan import read_recovery_original
-    from .installation_lifecycle import record_native_finish
+def _original_finish_capability(paths, cap, grant):
     from .installer_transaction_bridge import _read_capability
 
     original = _read_capability(paths, grant['native_session_id'])
@@ -165,8 +163,41 @@ def _record_staged_native_installation(paths, cap, grant, expected):
             or original['owner'] != grant['owner']
             or any(original[key] != cap[key] for key in ('transaction_id', 'package', 'helper_sha256'))):
         _fail()
+    return original
+
+
+def _record_staged_native_installation(paths, cap, grant, expected):
+    from .compound_upgrade_plan import read_recovery_original
+    from .installation_lifecycle import record_native_finish
+
+    original = _original_finish_capability(paths, cap, grant)
     if 'compound' in original and original['recovery']:
         _, _, original = read_recovery_original(paths, original)
+    if record_native_finish(paths, original, expected) is None:
+        _fail()
+
+
+def _record_clean_native_installation(paths, cap, grant, expected, data_request):
+    from . import installer_data_security
+    from .installation_lifecycle import outbox_for, record_native_finish
+
+    transaction = cap['transaction_id']
+    if (grant['compound_plan_sha256'] is not None or grant['native_fence_relative'] != 'transaction.json'
+            or grant['completion_relative'] != f'transactions/{transaction}/completed.json'):
+        return
+    capture = installer_data_security._read(paths, data_request)
+    if (capture['phase'] != 'configured' or capture['binding']['session_id'] != grant['capture']['session_id']
+            or installer_data_security._capture_hash(capture) != grant['capture']['capture_sha256']):
+        _fail()
+    if any(value is not None for value in capture['snapshot']['leaves'].values()):
+        return
+    original = _original_finish_capability(paths, cap, grant)
+    if (original['selected'] is not None or original['previous'] is not None or original['recovery']
+            or original['uninstall_finalization'] or any(key in original for key in ('compound', 'staged_rollback', 'recovery_parent'))):
+        return
+    loaded = outbox_for(paths)._load()
+    if loaded is not None and any(fact['transaction_id'] != transaction for fact in loaded[1]['facts']):
+        return  # An existing lifecycle is not an interrupted first installation.
     if record_native_finish(paths, original, expected) is None:
         _fail()
 
@@ -241,6 +272,8 @@ def recover_native_continuation(client, paths):
                 authorize_continuation_recovery(paths, cap)
                 if staged_scope:
                     _record_staged_native_installation(paths, cap, grant, expected)
+                else:
+                    _record_clean_native_installation(paths, cap, grant, expected, data_request)
             if not completion.exists():
                 durable_state.write_json_atomic(completion, grant['completion'], trusted_root=completion.parent,
                     max_bytes=16384, protect=fence.protect_state)

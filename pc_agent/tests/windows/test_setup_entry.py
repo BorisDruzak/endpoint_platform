@@ -386,7 +386,8 @@ def test_setup_entry_installs_embedded_msi_before_enrollment(
     assert observed_config[0].endpoint_origin == "https://endpoint.sosnadmin.local"
 
 
-def test_completed_native_install_resumes_original_enrollment_without_msi(tmp_path, monkeypatch):
+@pytest.mark.parametrize('approved', [True, False])
+def test_completed_native_install_resumes_original_enrollment_without_msi(tmp_path, monkeypatch, approved):
     _write_public_payload(tmp_path)
     transaction = 'd5839dc6-fcf7-41f6-8603-5aca9dce1186'
     executable = tmp_path / 'endpoint-agent-provision.exe'
@@ -398,26 +399,39 @@ def test_completed_native_install_resumes_original_enrollment_without_msi(tmp_pa
     monkeypatch.setattr(setup_entry, '_installed_provisioner', lambda: executable)
     monkeypatch.setattr(setup_entry, '_require_setup_disk', lambda _: pytest.fail('resume must not cost MSI'))
     monkeypatch.setattr(setup_entry, '_install_embedded_msi', lambda _: pytest.fail('resume must not replay MSI'))
-    monkeypatch.setattr(setup_entry, 'HttpsSetupTransport', lambda *_: object())
-    delivered = []
+    fingerprint = 'sha256:' + 'b' * 64
+    monkeypatch.setattr(setup_entry, '_derive_hardware_fingerprint', lambda _: fingerprint)
+    request = '33333333-3333-4333-8333-333333333333'
+    captured = {}
+    calls = []
 
-    class Setup:
-        def __init__(self, _, *, provision_claim, **kwargs):
-            self.provision_claim = provision_claim
-            self.installation_id_factory = lambda: 'win-test'
+    class Transport:
+        def create_request(self, body):
+            assert body['hardware_fingerprint'] == fingerprint
+            captured.update(body)
+            calls.append('request')
+            return {'request_id': request, 'status': 'auto_approved' if approved else 'denied'}
 
-        def run(self):
-            assert self.installation_id_factory() == 'win-test'
-            self.provision_claim('claim')
-            return SetupOutcome('provisioned')
+        def request_claim(self, request_id, proof):
+            assert str(request_id) == request
+            assert proof == {name: captured[name] for name in
+                             ('installation_id', 'hardware_fingerprint', 'request_capability')}
+            calls.append('claim')
+            return {'claim': 'ic_fixture'}
 
+        def request_verification(self, request_id, capability):
+            assert str(request_id) == request and capability == captured['request_capability']
+            calls.append('verified')
+            return {'status': 'completed'}
+
+    monkeypatch.setattr(setup_entry, 'HttpsSetupTransport', lambda *_, **_kw: Transport())
     def provision(path, config, data, installation_id, claim, *, native_transaction_id):
-        delivered.append((path, installation_id, claim, native_transaction_id))
-
-    monkeypatch.setattr(setup_entry, 'UniversalWindowsSetup', Setup)
+        assert (path, installation_id, claim, native_transaction_id) == (
+            executable, captured['installation_id'], 'ic_fixture', transaction)
+        calls.append('provision')
     monkeypatch.setattr(setup_entry, '_run_provisioner', provision)
-    assert setup_entry.main(['--quiet']) == 0
-    assert delivered == [(executable, 'win-test', 'claim', transaction)]
+    assert setup_entry.main(['--quiet']) == (0 if approved else setup_entry.EXIT_ENROLLMENT_DENIED)
+    assert calls == (['request', 'claim', 'provision', 'verified'] if approved else ['request'])
 
 
 def test_resume_without_installer_state_leaves_first_install_eligible(tmp_path, monkeypatch):
