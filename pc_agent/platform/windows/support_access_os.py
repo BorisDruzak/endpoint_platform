@@ -15,9 +15,12 @@ import re
 import stat
 import subprocess
 
+from endpoint_contracts.runtime_payload import read_json
+
 PROFILE = 'windows-openssh-fod-v1'
 CAPABILITIES = ('OpenSSH.Client~~~~0.0.1.0', 'OpenSSH.Server~~~~0.0.1.0')
 ROLES = {'ssh': 'ssh.exe', 'sshd': 'sshd.exe', 'keygen': 'ssh-keygen.exe'}
+_UNINSTALL_TERMINAL = frozenset({'complete', 'failed', 'reboot_required', 'conflict', 'installed_unverified'})
 
 # Exact local PersistentStore snapshots observed after OpenSSH Server FoD Add.
 # Unknown fields and alternate defaults fail closed. Only localized Status text
@@ -90,6 +93,12 @@ def _capability_rows(rows):
     return {row['name']: row['state'] for row in rows}
 
 
+class _WorkerNotCreated(Exception):
+    def __init__(self, winerror):
+        super().__init__('support_dependency_install_failed')
+        self.winerror = winerror
+
+
 def ensure_inbox_openssh(ops, *, unavailable_fallback=None):
     capabilities = ops.capabilities()
     if capabilities == {} and unavailable_fallback is not None:
@@ -119,6 +128,16 @@ def ensure_inbox_openssh(ops, *, unavailable_fallback=None):
         ops.write_receipt(receipt)
     try:
         result = ops.completed_operation(previous) if adopting else ops.install(missing)
+    except _WorkerNotCreated as error:
+        if adopting:
+            raise ValueError('support_dependency_recovery_required') from None
+        # Only this caller's new receipt can record a rejected CreateProcess.
+        # No worker obtained a handle, so there can be no servicing result.
+        try:
+            ops.write_receipt(dict(receipt, state='failed', worker_create_winerror=error.winerror))
+        except Exception:
+            raise ValueError('support_dependency_recovery_required') from None
+        raise ValueError('support_dependency_install_failed') from None
     except Exception:
         # Do not guess whether Windows servicing continued after caller loss.
         raise ValueError('support_dependency_recovery_required') from None
@@ -178,11 +197,19 @@ def run_fixed_powershell(script, *, variables=None, timeout=60, durable=False):
     if durable:
         # No inherited pipes, console or caller-owned kill-on-close Job. If the
         # containing Job forbids breakaway CreateProcess fails before servicing.
+        import pywintypes
         import win32api, win32con, win32event, win32job, win32process
-        process, thread, _, _ = win32process.CreateProcess(None, subprocess.list2cmdline(command),
-            None, None, False, win32con.CREATE_SUSPENDED | win32con.CREATE_NO_WINDOW |
-            subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_BREAKAWAY_FROM_JOB,
-            environment, None, win32process.STARTUPINFO())
+        startup = win32process.STARTUPINFO()
+        try:
+            process, thread, _, _ = win32process.CreateProcess(None, subprocess.list2cmdline(command),
+                None, None, False, win32con.CREATE_SUSPENDED | win32con.CREATE_NO_WINDOW |
+                subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_BREAKAWAY_FROM_JOB,
+                environment, None, startup)
+        except pywintypes.error as error:
+            code = error.winerror
+            if error.funcname == 'CreateProcess' and type(code) is int and 0 < code < 2**32:
+                raise _WorkerNotCreated(code) from None
+            raise
         started = False
         try:
             # Nested Jobs can leave a child in a restrictive inner Job even
@@ -376,20 +403,81 @@ $out=@();foreach($name in @('OpenSSH.Client~~~~0.0.1.0','OpenSSH.Server~~~~0.0.1
         return _capability_rows(rows)
 
     def read_receipt(self):
+        return self._read_receipt()
+
+    def verify_uninstall(self):
+        try:
+            record = self._read_receipt(legacy_uninstall=True)
+            if record is None:
+                return
+            if not isinstance(record.get('state'), str) or record['state'] not in _UNINSTALL_TERMINAL:
+                raise ValueError('support_dependency_recovery_required')
+            if record['schema_version'] == 2 and record['state'] != 'failed':
+                # Failed v2 receipts were verified while reading them.
+                self.completed_operation(record)
+        except ValueError as error:
+            if str(error) != 'support_dependency_recovery_required':
+                raise
+            raise RuntimeError('support_dependency_recovery_required') from error
+
+    def _read_receipt(self, *, legacy_uninstall=False):
         from .support_access_native import assert_private, reject_links
         reject_links(self.path)
         if not self.path.exists():
             return None
         assert_private(self.path)
-        if self.path.stat().st_size > 8192:
+        try:
+            with self.path.open('rb') as stream:
+                value = read_json(stream.read(8193), 8192)
+        except (OSError, ValueError):
+            raise ValueError('support_dependency_recovery_required') from None
+        if type(value.get('schema_version')) is not int or value['schema_version'] not in (1, 2):
             raise ValueError('support_dependency_recovery_required')
-        value = json.loads(self.path.read_text(encoding='utf-8'))
-        if not isinstance(value, dict) or value.get('schema_version') not in (1, 2):
-            raise ValueError('support_dependency_recovery_required')
+        # Legacy uninstall also accepted minimal v1 terminal receipts.
+        # Servicing retries still require an operation binding.
+        if (legacy_uninstall and value['schema_version'] == 1
+                and set(value) == {'schema_version', 'state'}
+                and isinstance(value['state'], str) and value['state'] in _UNINSTALL_TERMINAL):
+            return value
         if not isinstance(value.get('operation_id'),str) or not re.fullmatch('[0-9a-f]{32}',value['operation_id']):
             raise ValueError('support_dependency_recovery_required')
+        if 'worker_create_winerror' in value or (value['schema_version'] == 2 and value.get('state') == 'failed'):
+            self._verify_failed_operation(value)
         self._metadata=value
         return value
+
+    def _verify_failed_operation(self, receipt):
+        from .support_access_native import assert_private
+        # A v2 failure without the launch marker must have actual worker
+        # completion. Removing the marker cannot turn missing proof into retry.
+        if 'worker_create_winerror' not in receipt:
+            if self.completed_operation(receipt) == {
+                    'completed': False, 'restart_needed': False, 'boundary_preserved': True}:
+                return
+            raise ValueError('support_dependency_recovery_required')
+
+        code = receipt['worker_create_winerror']
+        if (set(receipt) != {'schema_version', 'operation_id', 'nonce', 'boot_id', 'capabilities', 'state',
+                             'firewall_reservation_name', 'firewall_reservation_description',
+                             'worker_create_winerror'}
+                or receipt['schema_version'] != 2 or receipt['state'] != 'failed'
+                or type(code) is not int or not 0 < code < 2**32
+                or not isinstance(receipt['boot_id'], str)
+                or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7}Z',
+                                    receipt['boot_id'])
+                or receipt['firewall_reservation_name'] != _STOCK_RULE_ID
+                or receipt['firewall_reservation_description'] !=
+                    'Endpoint Support OpenSSH preparation ' + receipt['operation_id']):
+            raise ValueError('support_dependency_recovery_required')
+
+        operation = self.operation_root(receipt)
+        try:
+            assert_private(operation)
+            if operation.is_dir() and next(operation.iterdir(), None) is None:
+                return
+        except (OSError, ValueError):
+            pass
+        raise ValueError('support_dependency_recovery_required')
 
     def write_receipt(self, value):
         from .support_access_native import atomic_write, WindowsSupportOps

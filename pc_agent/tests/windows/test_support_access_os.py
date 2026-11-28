@@ -132,6 +132,68 @@ def test_unsuccessful_fod_never_reaches_new_support_or_verification(outcome, cod
     assert ops.receipt['state'] == state
 
 
+@pytest.mark.parametrize('journal_write_fails', [False, True])
+def test_definite_worker_creation_failure_settles_only_fresh_receipt(monkeypatch, journal_write_fails):
+    import pywintypes
+    import win32process
+
+    fod = module()
+    ops = Servicing({CLIENT: 'Installed', SERVER: 'NotPresent'})
+    write_receipt = ops.write_receipt
+    attempts = []
+
+    def create_process(*args):
+        attempts.append('rejected')
+        raise pywintypes.error(5, 'CreateProcess', 'fixture error text')
+
+    def write(value):
+        if journal_write_fails and value['state'] == 'failed':
+            raise OSError('journal unavailable')
+        write_receipt(value)
+
+    monkeypatch.setattr(win32process, 'CreateProcess', create_process)
+    ops.write_receipt = write
+    ops.install = lambda names: fod.run_fixed_powershell("throw 'unreachable fixture'", durable=True)
+    expected = 'recovery_required' if journal_write_fails else 'install_failed'
+
+    with pytest.raises(ValueError, match='^support_dependency_' + expected + '$'):
+        fod.ensure_inbox_openssh(ops)
+
+    assert attempts == ['rejected']
+    assert 'verify' not in ops.events
+    if journal_write_fails:
+        assert ops.receipt['state'] == 'servicing'
+        with pytest.raises(ValueError, match='^support_dependency_recovery_required$'):
+            fod.ensure_inbox_openssh(ops)
+        assert attempts == ['rejected']
+    else:
+        assert ops.receipt == {'schema_version': 2, 'state': 'failed', 'capabilities': [SERVER],
+                               'worker_create_winerror': 5}
+
+
+def test_worker_failure_after_handle_preserves_servicing(monkeypatch):
+    import win32api
+    import win32job
+    import win32process
+
+    fod = module()
+    ops = Servicing({CLIENT: 'Installed', SERVER: 'NotPresent'})
+    process, thread = object(), object()
+    events = []
+    monkeypatch.setattr(win32process, 'CreateProcess', lambda *_: (process, thread, 1, 2))
+    monkeypatch.setattr(win32job, 'IsProcessInJob', lambda *_: True)
+    monkeypatch.setattr(win32process, 'ResumeThread', lambda _: pytest.fail('worker must remain suspended'))
+    monkeypatch.setattr(win32process, 'TerminateProcess', lambda handle, _: events.append(('terminate', handle)))
+    monkeypatch.setattr(win32api, 'CloseHandle', lambda handle: events.append(('close', handle)))
+    ops.install = lambda names: fod.run_fixed_powershell("throw 'unreachable fixture'", durable=True)
+
+    with pytest.raises(ValueError, match='^support_dependency_recovery_required$'):
+        fod.ensure_inbox_openssh(ops)
+
+    assert ops.receipt['state'] == 'servicing'
+    assert events == [('terminate', process), ('close', thread), ('close', process)]
+
+
 def test_unknown_servicing_result_is_not_replayed():
     ops = Servicing({CLIENT: 'NotPresent', SERVER: 'NotPresent'}, outcome='timeout')
     with pytest.raises(ValueError, match='support_dependency_recovery_required'):
@@ -412,6 +474,82 @@ def test_uninstall_retains_orphan_evidence_and_refuses_active_worker(durable_fil
         assert (folder/'baseline.json').exists() and (folder/'completion.json').exists()
     finally:
         if lock:lock.Close()
+
+
+@pytest.mark.parametrize('damage', [None, 'worker', 'missing_directory', 'missing_error', 'extra_field',
+                                   'bad_error', 'bad_scope', 'duplicate_key'])
+def test_uninstall_and_retry_require_protected_proof_worker_was_not_created(durable_files, monkeypatch, damage):
+    from pc_agent.platform.windows import support_access as support, support_access_native as native
+    from pc_agent.tests.windows.test_support_access import _PayloadTestOps
+
+    ops, folder, _ = durable_files
+    for leaf in folder.iterdir():
+        leaf.unlink()
+    receipt = dict(ops._metadata, state='failed', boot_id='2026-11-27T00:00:00.0000000Z',
+                   firewall_reservation_name='OpenSSH-Server-In-TCP',
+                   firewall_reservation_description='Endpoint Support OpenSSH preparation ' + ops._metadata['operation_id'],
+                   worker_create_winerror=5)
+    if damage == 'worker':
+        (folder / 'worker.lock').touch()
+    elif damage == 'missing_directory':
+        folder.rmdir()
+    elif damage == 'missing_error':
+        del receipt['worker_create_winerror']
+    elif damage == 'extra_field':
+        receipt['extra'] = 'unexpected'
+    elif damage == 'bad_error':
+        receipt['worker_create_winerror'] = True
+    elif damage == 'bad_scope':
+        receipt['firewall_reservation_description'] += '-other'
+    serialized = json.dumps(receipt)
+    if damage == 'duplicate_key':
+        serialized = serialized[:-1] + ', "worker_create_winerror": 5}'
+    ops.path.write_text(serialized)
+    credential = ops.root / 'credential'
+    credential.write_text('fixture authority')
+    monkeypatch.setattr(native, 'production_roots', lambda: (ops.root, ops.root / 'program'))
+
+    calls = []
+    class Client:
+        def unregister(self):
+            calls.append('unregister')
+
+    class Ops(_PayloadTestOps):
+        def remove_service(self):
+            calls.append('stop')
+
+        def remove_payload(self, path):
+            return False
+
+    ops.capabilities = lambda: {CLIENT: 'Installed', SERVER: 'NotPresent'}
+    ops.write_receipt = lambda *_: pytest.fail('retry must not replace contradictory receipt')
+    ops.install = lambda *_: pytest.fail('retry must not start another worker')
+    if damage is not None:
+        with pytest.raises((ValueError, RuntimeError), match='support_dependency_recovery_required'):
+            module().ensure_inbox_openssh(ops)
+        with pytest.raises((ValueError, RuntimeError), match='support_dependency_recovery_required'):
+            support.uninstall_support_access(_ops=Ops(), _client=Client())
+        assert calls == [] and credential.exists() and ops.path.read_text() == serialized
+    else:
+        assert ops.read_receipt() == receipt
+        launches = []
+        next_receipts = []
+
+        def install(names):
+            launches.append(tuple(names))
+            return {'completed': False, 'restart_needed': False, 'boundary_preserved': True}
+
+        with monkeypatch.context() as retry:
+            retry.setattr(ops, 'write_receipt', next_receipts.append)
+            retry.setattr(ops, 'install', install)
+            with pytest.raises(ValueError, match='support_dependency_install_failed'):
+                module().ensure_inbox_openssh(ops)
+        assert launches == [(SERVER,)]
+        assert [entry['state'] for entry in next_receipts] == ['servicing', 'failed']
+        assert all('worker_create_winerror' not in entry for entry in next_receipts)
+        assert support.uninstall_support_access(_ops=Ops(), _client=Client())['revoked']
+        assert calls == ['unregister', 'stop'] and not ops.path.exists() and not credential.exists()
+        assert folder.is_dir() and not list(folder.iterdir())
 
 
 def test_payload_preflight_leaves_no_rollback_image_during_servicing_and_reentry(tmp_path):
