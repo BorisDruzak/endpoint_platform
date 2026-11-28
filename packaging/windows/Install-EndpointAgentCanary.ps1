@@ -2206,11 +2206,12 @@ function Read-OwnedInstallationRetryTask {
     foreach ($mask in $rights.Values) {
         if ($mask -ne $full) { throw 'INSTALLATION_RETRY_TASK_CONFLICT' }
     }
-    return @{Definition=$definition; Action=$action; Xml=$xml; Security=$sddl}
+    return @{Definition=$definition; Action=$action; Timer=$timed; Xml=$xml; Security=$sddl}
 }
 
 function Register-InstallationEventRetry {
-    param($Bridge,[switch]$FlushStagedRegistration,[switch]$ExistingOnly,[switch]$AllowHandover)
+    param($Bridge,[switch]$FlushStagedRegistration,[switch]$ExistingOnly,[switch]$AllowHandover,[switch]$RepairExistingTimer)
+    if ($RepairExistingTimer -and (!$ExistingOnly -or $AllowHandover)) { throw 'INSTALLATION_RETRY_TASK_CONFLICT' }
     $name = 'EndpointInstallationEventDelivery'
     $mode = '--installation-events-retry'
     $taskSecurity = 'O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)'
@@ -2224,7 +2225,10 @@ function Register-InstallationEventRetry {
         if ($cause.HResult -ne -2147024894) { throw }  # 0x80070002, task absent
         $existing = $null
     }
-    if ($null -eq $existing -and $ExistingOnly) { return }
+    if ($null -eq $existing -and $ExistingOnly) {
+        if ($RepairExistingTimer) { return $false }
+        return
+    }
     $helperPath = $Bridge.HelperPath
     $launchDirectory = $Bridge.LaunchDirectory
     Assert-ExistingPathChain $helperPath
@@ -2250,7 +2254,8 @@ function Register-InstallationEventRetry {
             $settings.DisallowStartIfOnBatteries = $false
             $settings.StopIfGoingOnBatteries = $false
             $trigger = $definition.Triggers.Create(1)
-            $trigger.StartBoundary = [DateTimeOffset]::Now.AddSeconds(15).ToString('yyyy-MM-ddTHH:mm:sszzz')
+            $trigger.StartBoundary = [DateTimeOffset]::Now.AddSeconds(15).ToString(
+                'yyyy-MM-ddTHH:mm:sszzz',[Globalization.CultureInfo]::InvariantCulture)
             $trigger.Repetition.Interval = 'PT1M'
             $definition.Triggers.Create(8) | Out-Null
             $action = $definition.Actions.Create(0)
@@ -2262,29 +2267,50 @@ function Register-InstallationEventRetry {
             $existing = $folder.GetTask($name)
         }
         $owned = Read-OwnedInstallationRetryTask $existing $name $mode $launchDirectory
-        if ($owned.Action.Path -ine $helperPath) {
+        $differentHelper = $owned.Action.Path -ine $helperPath
+        if ($differentHelper) {
             try { Assert-PriorInstallationRetryHelper $owned.Action.Path $helperPath }
             catch { throw 'INSTALLATION_RETRY_TASK_CONFLICT' }
-            if ($AllowHandover) {
-                $current = $folder.GetTask($name)
-                if ($current.Path -ine ('\'+$name) -or [string]$current.Xml -cne $owned.Xml -or
-                    [string]$current.GetSecurityDescriptor(7) -cne $owned.Security) {
-                    throw 'INSTALLATION_RETRY_TASK_CONFLICT'
-                }
-                # The staged owner holds the installer mutex. Move the
-                # verified incumbent in place without deleting its schedule.
+        }
+        $replaceHelper = $AllowHandover -and $differentHelper
+        $repairBoundary = $false
+        $format = 'yyyy-MM-ddTHH:mm:sszzz'
+        $culture = [Globalization.CultureInfo]::InvariantCulture
+        $now = [DateTimeOffset]::Now
+        $boundary = [DateTimeOffset]::MinValue
+        # Retry task support began on 2026-11-15 (43322b6f4c). The Thai Buddhist year adds 543.
+        if (($AllowHandover -or $RepairExistingTimer) -and [DateTimeOffset]::TryParseExact($owned.Timer.StartBoundary,$format,$culture,
+            [Globalization.DateTimeStyles]::None,[ref]$boundary) -and $boundary.Year -ge 2569) {
+            $firstRetryTask = [DateTimeOffset]::new(2026,11,15,0,0,0,[TimeSpan]::Zero)
+            $translated = $boundary.AddYears(-543)
+            $repairBoundary = $translated -ge $firstRetryTask -and $translated -le $now.AddSeconds(15)
+        }
+        if ($replaceHelper -or $repairBoundary) {
+            $current = $folder.GetTask($name)
+            if ($current.Path -ine ('\'+$name) -or [string]$current.Xml -cne $owned.Xml -or
+                [string]$current.GetSecurityDescriptor(7) -cne $owned.Security) {
+                throw 'INSTALLATION_RETRY_TASK_CONFLICT'
+            }
+            # The caller holds the installer mutex. Update the verified task in place.
+            if ($replaceHelper) {
                 $owned.Action.Path = $helperPath
                 $owned.Action.WorkingDirectory = $launchDirectory
-                $folder.RegisterTaskDefinition($name,$owned.Definition,4,'SYSTEM',$null,5,$taskSecurity) | Out-Null
-                $owned = Read-OwnedInstallationRetryTask ($folder.GetTask($name)) $name $mode $launchDirectory
-                if ($owned.Action.Path -ine $helperPath -or $owned.Action.WorkingDirectory -ine $launchDirectory) {
-                    throw 'INSTALLATION_RETRY_TASK_CONFLICT'
-                }
+            }
+            if ($repairBoundary) { $owned.Timer.StartBoundary = [DateTimeOffset]::Now.AddSeconds(15).ToString($format,$culture) }
+            $expectedHelper = $owned.Action.Path
+            $expectedWorkingDirectory = $owned.Action.WorkingDirectory
+            $expectedBoundary = $owned.Timer.StartBoundary
+            $folder.RegisterTaskDefinition($name,$owned.Definition,4,'SYSTEM',$null,5,$taskSecurity) | Out-Null
+            $owned = Read-OwnedInstallationRetryTask ($folder.GetTask($name)) $name $mode $launchDirectory
+            if ($owned.Action.Path -ine $expectedHelper -or $owned.Action.WorkingDirectory -ine $expectedWorkingDirectory -or
+                $owned.Timer.StartBoundary -cne $expectedBoundary) {
+                throw 'INSTALLATION_RETRY_TASK_CONFLICT'
             }
         }
         if ($FlushStagedRegistration) {
             [EndpointInstallerBridge.BootMarker]::FlushRegistration($Bridge.TransactionId)
         }
+        if ($RepairExistingTimer) { return $true }
     } finally { $pin.Dispose() }
 }
 
@@ -4052,6 +4078,13 @@ finally {
 }
 
 } finally {
+    $registerMissingRetry = $installationNotificationRetry
+    if ($transactionOwned -and $installationNotificationRetry -and $null -ne $installationNotification) {
+        # An incumbent can drain and remove itself once the mutex is released.
+        # Repair only its timer while we can still verify it, before the network send.
+        try { $registerMissingRetry = !(Register-InstallationEventRetry $installationNotification -ExistingOnly -RepairExistingTimer) }
+        catch { }  # Keep the existing create-only fallback if the check is unavailable.
+    }
     if ($transactionOwned) { $updateMutex.ReleaseMutex() }
     if ($null -ne $updateMutex) { $updateMutex.Dispose() }
     if ($null -ne $installationNotification) {
@@ -4060,7 +4093,7 @@ finally {
         } catch { $delivery = 'pending' }
         if ($delivery -cne 'delivered') {
             Write-Warning 'INSTALLATION_NOTIFICATION_PENDING: native result unchanged.'
-            if ($installationNotificationRetry) {
+            if ($registerMissingRetry) {
                 try { Register-InstallationEventRetry $installationNotification }
                 catch { Write-Warning 'INSTALLATION_NOTIFICATION_RETRY_PENDING' }
             }
