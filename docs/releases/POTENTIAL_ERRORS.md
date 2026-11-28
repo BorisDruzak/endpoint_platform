@@ -718,13 +718,16 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 ### Interrupted MSI can leave the source service registered without its service SID
 
 - **3.2.282 Lab** On VM526, an isolated full copy of the genuine failed
-  .205 to .279 attempt, a single signed source restoration reinstated
-  all three captured SID types. Independent SCM readback found
+  .205 to .279 attempt, a separately signed recovery tool bound to that
+  copy and attempt reinstated all three captured SID types. Independent
+  SCM readback found
   EndpointAgent and Browser Policy running, with the updater in its
   original Manual/Stopped state. The native exit remained unknown. The
-  recovered Core connected to its original card for over 180 seconds with
-  the original ACK 1. At that checkpoint the last genuine UserSensor sample
-  still predated the failure.
+  recovered .205 Core reconnected to its original card. After an ordinary
+  local sign-in, the provider received three advancing UserSensor samples.
+  At 199.647 seconds after Sensor startup the Observer was ready and the
+  sole ACK remained the original ACK 1. The three retained protected
+  files had byte-identical security descriptors before and after recovery.
   [Candidate evidence](../verification/2026-11-28-windows-3.2.282-lab.md)
 
 - **November 28 regression** A simulated SID change during the last SCM
