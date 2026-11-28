@@ -172,6 +172,14 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Lost launcher pipe can leave a Windows 11 upgrade without an MSI result
 
+- **Owner exit timing in development** When the retained owner handle
+  signals, Setup can now record the Windows process exit timestamp alongside
+  the observed exit code and broken read. This distinguishes the time of
+  process exit from the time the launcher writes its event. A separate
+  development probe on VM500 read the exact kernel timestamp, exit 37
+  and Win32 109 from Windows Application event 1001. The original .277
+  owner exit remains unknown. [Windows diagnostic checks](../verification/2026-11-28-windows-109-1601-and-192-to-205.md)
+
 - **Original workstation readback** The two retained recovery inspections
   began after launcher error 109. The rolled-back journal preserves PID
   11944. Its process exit and the final MSI API result remain unknown.

@@ -5,6 +5,8 @@ own ordinary owner-authorized conversation, with a new native process identity.
 The launch-only pipe authenticates both peers through retained native handles.
 """
 from contextlib import ExitStack, contextmanager
+import ctypes
+from ctypes import wintypes
 import os
 import re
 import subprocess
@@ -62,6 +64,19 @@ def spawn_phase(phase, session):
                             shell=False, close_fds=True, creationflags=0x08000000)
 
 
+def _process_exit_filetime(process):
+    """Return the precise UTC FILETIME from an already signalled handle."""
+    get_times = ctypes.WinDLL('kernel32').GetProcessTimes
+    filetime_pointer = ctypes.POINTER(wintypes.FILETIME)
+    get_times.argtypes = [wintypes.HANDLE] + [filetime_pointer] * 4
+    get_times.restype = wintypes.BOOL
+    created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+    if not get_times(int(process), ctypes.byref(created), ctypes.byref(exited),
+                     ctypes.byref(kernel), ctypes.byref(user)):
+        return None
+    return (exited.dwHighDateTime << 32) | exited.dwLowDateTime
+
+
 def _exited_owner_error(process):
     """The retained process handle has signalled. Its exit is diagnostic only."""
     import pywintypes
@@ -71,6 +86,10 @@ def _exited_owner_error(process):
     try:
         error.owner_exit_code = win32process.GetExitCodeProcess(process) & 0xffffffff
     except pywintypes.error:
+        pass
+    try:
+        error.owner_exit_filetime = _process_exit_filetime(process)
+    except (OSError, ValueError, TypeError, ctypes.ArgumentError):
         pass
     return error
 

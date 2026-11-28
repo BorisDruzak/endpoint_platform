@@ -48,6 +48,10 @@ def _exception_context(error):
             exit_code = getattr(error, 'owner_exit_code', None)
             if type(exit_code) is int and 0 <= exit_code < 2**32:
                 context['owner_exit_code'] = exit_code
+            exit_filetime = getattr(error, 'owner_exit_filetime', None)
+            if type(exit_filetime) is int and 0 < exit_filetime < 2**64:
+                # Decimal text keeps all 100 ns ticks in JSON readers using doubles.
+                context['owner_exit_filetime'] = str(exit_filetime)
         invariant = getattr(error, 'foundation_invariant', None)
         slot = getattr(error, 'foundation_slot_sha256', None)
         if (code == 'PROVENANCE_CONFLICT' and type(invariant) is str

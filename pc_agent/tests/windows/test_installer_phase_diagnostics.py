@@ -83,6 +83,34 @@ def test_event_bounds_chained_errors_and_keeps_native_error_number(event_sink):
     assert json.loads(calls[1][5][0])["exceptions"][-1]["winerror"] == 5
 
 
+@pytest.mark.parametrize('filetime, preserved', [
+    (134403111862035162, True), (None, False), (True, False), (0, False),
+    (-1, False), (2**64, False), ('private diagnostic text', False),
+])
+def test_launcher_event_carries_only_valid_owner_exit_filetime(event_sink, filetime, preserved):
+    calls, _, _ = event_sink
+    outer = ValueError('OWNER_AUTH_FAILED')
+    owner = ValueError('LAUNCHER_PIPE_OWNER_EXITED')
+    owner.owner_exit_code = 37
+    owner.owner_exit_filetime = filetime
+    broken = OSError('private diagnostic text')
+    broken.winerror = 109
+    outer.__cause__ = owner
+    owner.__cause__ = broken
+
+    diagnostics.report_installer_phase_failure('launcher', outer)
+
+    payload = calls[0][5][0]
+    outer_evidence, owner_evidence, broken_evidence = json.loads(payload)['exceptions']
+    assert outer_evidence['safe_code'] == 'OWNER_AUTH_FAILED'
+    assert owner_evidence['owner_exit_code'] == 37
+    assert broken_evidence['winerror'] == 109
+    assert 'private diagnostic text' not in payload
+    assert ('owner_exit_filetime' in owner_evidence) is preserved
+    if preserved:
+        assert owner_evidence['owner_exit_filetime'] == str(filetime)
+
+
 def test_error_string_failure_does_not_escape_diagnostic(event_sink):
     calls, _, _ = event_sink
     class PrivateError(Exception):

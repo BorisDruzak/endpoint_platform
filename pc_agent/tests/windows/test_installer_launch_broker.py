@@ -1,6 +1,7 @@
 """A warm launcher may only start fixed, independently authenticated phases."""
 from copy import deepcopy
 from types import SimpleNamespace
+import ctypes
 import os
 import sys
 
@@ -414,11 +415,16 @@ def test_owner_signal_keeps_only_observed_broken_read(monkeypatch, cancel_error,
         assert handle is owner
         return 37
 
+    def exit_time_unavailable(handle):
+        assert handle is owner
+        raise ctypes.ArgumentError('private diagnostic text')
+
     monkeypatch.setattr(win32file, 'ReadFile', lambda *_: (997, b''))
     monkeypatch.setattr(win32event, 'WaitForMultipleObjects', lambda *_: win32event.WAIT_OBJECT_0 + 1)
     monkeypatch.setattr(win32file, 'CancelIo', cancel)
     monkeypatch.setattr(win32file, 'GetOverlappedResult', finish_read)
     monkeypatch.setattr(win32process, 'GetExitCodeProcess', exit_code)
+    monkeypatch.setattr(broker, '_process_exit_filetime', exit_time_unavailable)
 
     with pytest.raises(ValueError, match='^OWNER_AUTH_FAILED$') as caught:
         transport._io(64, writing=False)
@@ -426,6 +432,7 @@ def test_owner_signal_keeps_only_observed_broken_read(monkeypatch, cancel_error,
     owner_error = caught.value.__cause__
     assert _exception_context(owner_error)['safe_code'] == 'LAUNCHER_PIPE_OWNER_EXITED'
     assert _exception_context(owner_error)['owner_exit_code'] == 37
+    assert 'owner_exit_filetime' not in _exception_context(owner_error)
     assert events == (['cancel'] if cancel_error is not None else ['cancel', 'read'])
     if read_result == 109:
         assert _exception_context(owner_error.__cause__)['winerror'] == 109
@@ -458,6 +465,7 @@ def test_owner_exit_diagnostic_preserves_high_dword_bit(monkeypatch):
 @pytest.mark.skipif(os.name != 'nt', reason='real Windows pipe and process exit')
 @pytest.mark.parametrize('exit_code', [0, 37])
 def test_closed_launcher_pipe_reports_exact_owner_exit(exit_code):
+    from ctypes import wintypes
     from contextlib import ExitStack
     import multiprocessing
     import uuid
@@ -483,8 +491,16 @@ def test_closed_launcher_pipe_reports_exact_owner_exit(exit_code):
             assert owner.exitcode == exit_code
             with pytest.raises(ValueError, match='LAUNCHER_PIPE_OWNER_EXITED') as caught:
                 transport.receive()
-            assert _exception_context(caught.value)['owner_exit_code'] == exit_code
+            context = _exception_context(caught.value)
+            assert context['owner_exit_code'] == exit_code
             assert _exception_context(caught.value.__cause__)['winerror'] == 109
+            get_times = ctypes.WinDLL('kernel32').GetProcessTimes
+            get_times.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+            get_times.restype = wintypes.BOOL
+            times = [wintypes.FILETIME() for _ in range(4)]
+            assert get_times(int(process), *(ctypes.byref(value) for value in times))
+            exit_ticks = (times[1].dwHighDateTime << 32) | times[1].dwLowDateTime
+            assert context['owner_exit_filetime'] == str(exit_ticks)
     finally:
         finish.set()
         owner.join(2)
