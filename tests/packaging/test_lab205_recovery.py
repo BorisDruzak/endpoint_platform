@@ -112,7 +112,7 @@ def test_build_profiles_seal_the_default_case_and_exact_ack_lineage(tmp_path):
 
     default, result = build("default")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert sha256(default.read_bytes()).hexdigest() == "ea70e3b2f7cb1004baa4bbbda35b37c81ece3d128091177037dbd7dfe62b9729"
+    assert sha256(default.read_bytes()).hexdigest() == "742df097d7a979af74d1d8d3f1f9eeba5878275cd054448f1a8ebab5476850cd"
     missing, result = build("missing", "-Environment", "Lab508")
     assert result.returncode != 0 and not missing.exists()
     assert "LAB_BUILD_SCOPE_REQUIRES_ALL_IDS" in result.stderr
@@ -272,6 +272,34 @@ if($code -cne $want -or ($script:operations -join ',') -cne $trace){throw "unexp
         capture_output=True, text=True, timeout=20,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_companion_comparison_hashes_a_real_cim_pid(tmp_path):
+    shell = shutil.which("powershell.exe")
+    if shell is None:
+        pytest.skip("Windows PowerShell is required")
+    script = tmp_path / "cim-pid.ps1"
+    script.write_text(r"""
+param($Entry,$Observer)
+$ErrorActionPreference='Stop'
+. $Entry
+$tree=[Management.Automation.Language.Parser]::ParseFile($Observer,[ref]$null,[ref]$null)
+foreach($fn in $tree.EndBlock.Statements){
+    if($fn.Name -in 'Get-SetupCanonicalHash','ConvertTo-SetupCanonicalJson'){. ([scriptblock]::Create($fn.Extent.Text))}
+}
+$script:processId=(Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID)).ProcessId
+if($script:processId -isnot [uint32]){throw 'Win32_Process CIM type differs'}
+function Get-CompanionSessions { @{name='EndpointUserSensor.exe';sha256='expected'} }
+function Get-CompanionEvidence { @{name='EndpointUserSensor.exe';pid=$script:processId;session=1;sid='fixture';created='fixture'} }
+$job=@{native_exit=21;release=@{sensor_sha256='expected'}}
+$actual=(Get-Lab205Companions $job).digest
+$script:processId=[long]$script:processId
+if($actual -cnotmatch '^[0-9a-f]{64}$' -or (Get-Lab205Companions $job).digest -cne $actual){throw 'PID digest differs'}
+""", encoding="ascii")
+    run = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-File", str(script), str(ENTRY),
+                          str(ROOT / "packaging/windows/EndpointSetupUpdater.ps1")],
+                         capture_output=True, text=True, timeout=25)
+    assert run.returncode == 0, run.stdout + run.stderr
 
 
 def test_only_the_unmodified_stock_exit_report_can_be_observed(tmp_path):

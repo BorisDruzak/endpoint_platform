@@ -118,10 +118,14 @@ try {
     Invoke-Lab205Recovery $Mode | ConvertTo-Json -Depth 16 -Compress
 } catch {
     $code = $_.Exception.Message
+    $diagnostic = @{status='blocked'}
     if ($code -cne 'LAB_OUTER_21_UNVERIFIED' -and $code -cnotmatch '^LAB(?:205)?_[A-Z_]{3,60}$') {
         $code='LAB_VERIFICATION_UNAVAILABLE'
+        if ($_.InvocationInfo.ScriptName -and $_.InvocationInfo.ScriptName -ieq $PSCommandPath -and
+            $_.InvocationInfo.ScriptLineNumber -gt 0) { $diagnostic.source_line = $_.InvocationInfo.ScriptLineNumber }
     }
-    @{status='blocked';code=$code} | ConvertTo-Json -Compress
+    $diagnostic.code=$code
+    $diagnostic | ConvertTo-Json -Compress
     exit 20
 } finally {
     if($script:Http){$script:Http.Dispose()};$script:Credential=$null

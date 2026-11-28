@@ -180,6 +180,10 @@ function Get-Lab205Companions($job) {
     }
     $evidence = @(Get-CompanionEvidence $context)
     if (!@($evidence | Where-Object name -ceq 'EndpointUserSensor.exe').Count) { throw 'LAB_COMPANIONS_UNVERIFIED' }
+    # CIM returns ProcessId as UInt32. Preserve its full value for the receipt's integer serializer.
+    foreach ($row in $evidence) {
+        if ($row.pid -is [uint32]) { $row.pid = [long]$row.pid }
+    }
     return @{context=$context; digest=(Get-SetupCanonicalHash $evidence)}
 }
 
