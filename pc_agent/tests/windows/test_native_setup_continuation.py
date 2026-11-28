@@ -533,7 +533,7 @@ def test_native_observer_rejects_unsafe_directory_without_repairing_acl(native_p
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='native packaged observer admission')
-@pytest.mark.parametrize('case', ['absent', 'matching', 'different', 'foreign'])
+@pytest.mark.parametrize('case', ['absent', 'matching', 'different', 'foreign', 'state-file', 'state-foreign', 'state-io'])
 @pytest.mark.parametrize('source', ['helper', 'setup'])
 def test_native_observer_preflight_preserves_destination(native_protected_root, monkeypatch, case, source):
     import zipfile
@@ -549,7 +549,20 @@ def test_native_observer_preflight_preserves_destination(native_protected_root, 
     target = version / 'EndpointSetupUpdater.ps1'
     foreign = version / 'foreign.txt'
     raw = b"$script:ClientVersion='1.0.13'\n# SIG # Begin signature block\n# SIG # End signature block\n"
-    if case != 'absent':
+    state = machine / 'EndpointPlatformSetupUpdates'
+    if case == 'state-file':
+        state.write_bytes(b'preserve existing file')
+        observer.fence.protect_state(state, secret=True)
+    elif case == 'state-foreign':
+        state.mkdir()
+        observer.fence.protect_state(state, secret=True)
+        acl = security.GetNamedSecurityInfo(str(state), security.SE_FILE_OBJECT,
+            security.DACL_SECURITY_INFORMATION).GetSecurityDescriptorDacl()
+        acl.AddAccessAllowedAce(security.ACL_REVISION, 0x2, security.ConvertStringSidToSid('S-1-1-0'))
+        security.SetNamedSecurityInfo(str(state), security.SE_FILE_OBJECT,
+            security.DACL_SECURITY_INFORMATION | security.PROTECTED_DACL_SECURITY_INFORMATION,
+            None, None, acl, None)
+    if case in {'matching', 'different', 'foreign'}:
         for directory in (client, version):
             directory.mkdir()
             observer.fence.protect_state(directory, secret=True)
@@ -562,7 +575,8 @@ def test_native_observer_preflight_preserves_destination(native_protected_root, 
             security.SetNamedSecurityInfo(str(version), security.SE_FILE_OBJECT,
                 security.DACL_SECURITY_INFORMATION | security.PROTECTED_DACL_SECURITY_INFORMATION,
                 None, None, acl, None)
-    before = {leaf: _observer_directory_sddl(leaf) for leaf in (client, version, target, foreign) if leaf.exists()}
+    protected_paths = (client, version, target, foreign, state)
+    before = {leaf: _observer_directory_sddl(leaf) for leaf in protected_paths if leaf.exists()}
     packaged = machine / 'frozen' / 'setup-updater'
     packaged.mkdir(parents=True)
     asset = packaged / 'EndpointSetupUpdater.ps1'
@@ -575,16 +589,34 @@ def test_native_observer_preflight_preserves_destination(native_protected_root, 
     with zipfile.ZipFile(archive, 'w') as core:
         core.writestr('_internal/setup-updater/EndpointSetupUpdater.ps1', raw)
 
-    expectation = pytest.raises(ValueError, match='UPDATE_STATE_INVALID') if case in {'different', 'foreign'} else nullcontext()
-    with expectation:
+    expectation = nullcontext()
+    if case in {'different', 'foreign', 'state-file', 'state-foreign'}:
+        expectation = pytest.raises(observer.ObserverDestinationConflict, match='UPDATE_STATE_INVALID')
+    if case == 'state-io':
+        expectation = pytest.raises(PermissionError, match='state directory unreadable')
+    original_lstat = Path.lstat
+
+    def lstat_denied(path):
+        if path == state:
+            raise PermissionError('state directory unreadable')
+        return original_lstat(path)
+
+    with monkeypatch.context() as blocked, expectation:
+        if case == 'state-io':
+            blocked.setattr(Path, 'lstat', lstat_denied)
         if source == 'helper':
             observer.preflight_packaged_observer(paths)
         else:
             observer.preflight_core_archive_observer(paths, archive)
 
-    assert {leaf: _observer_directory_sddl(leaf) for leaf in (client, version, target, foreign) if leaf.exists()} == before
-    assert not (machine / 'EndpointPlatformSetupUpdates').exists()
-    if case != 'absent':
+    assert {leaf: _observer_directory_sddl(leaf) for leaf in protected_paths if leaf.exists()} == before
+    if case == 'state-file':
+        assert state.read_bytes() == b'preserve existing file'
+    elif case == 'state-foreign':
+        assert state.is_dir() and list(state.iterdir()) == []
+    else:
+        assert not state.exists()
+    if case in {'matching', 'different', 'foreign'}:
         assert target.read_bytes() == (raw if case == 'matching' else b'different')
         assert foreign.read_bytes() == b'preserve foreign file'
 
@@ -594,6 +626,7 @@ def test_native_observer_preflight_preserves_destination(native_protected_root, 
     ('destination', 'OBSERVER_DESTINATION_CONFLICT'),
     ('malformed', 'OBSERVER_ARCHIVE_INVALID'),
     ('io', None),
+    ('generic', None),
 ])
 def test_frozen_setup_preflight_blocks_before_installing(tmp_path, monkeypatch, case, expected):
     from pc_agent.platform.windows import fleet_preflight, native_setup_observer, setup_entry
@@ -611,6 +644,8 @@ def test_frozen_setup_preflight_blocks_before_installing(tmp_path, monkeypatch, 
     def check_destination(current_paths, archive):
         assert current_paths is paths and archive == tmp_path / 'EndpointCore.zip'
         if case == 'destination':
+            raise native_setup_observer.ObserverDestinationConflict('UPDATE_STATE_INVALID')
+        if case == 'generic':
             raise ValueError('UPDATE_STATE_INVALID')
         if case == 'malformed':
             raise native_setup_observer.ObserverArchiveFormatError()

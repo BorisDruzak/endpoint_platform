@@ -10,6 +10,27 @@ this file.
 
 ### Stale observer directory can retain native recovery ownership
 
+- **Ordinary signed Setup, November 28** On a separate disconnected
+  Windows 11 Pro 26300.9974 copy with .205 installed, the normal .280
+  `--quiet` upgrade encountered foreign write access on the Observer
+  destination containing different bytes. The native event identified
+  the rejected directory ACL in the first `inspect`. The source product,
+  three services and their PIDs, protected transaction state, and fixture
+  contents and ACLs were preserved. No native transaction started.
+  The outer receipt instead reported exit 21, stage `MSI`, and
+  `MSI_EVIDENCE_FAILED`. Only the read-only admission command in the
+  previous trial identified the specific conflict to its caller. The
+  production inventory for C1-ARHIT-N reports Windows build 19045.
+  The ordinary run covered the Windows 11 replica only.
+
+- **Development correction** Ordinary Setup now reports exit 72 with
+  `PREFLIGHT / OBSERVER_DESTINATION_CONFLICT` for the confirmed directory
+  conflict in the initial inspection. The interactive message names
+  EndpointSetupUpdater. A later failure after service shutdown or during
+  recovery retains the existing recovery handling. An already-running
+  assignment on the older Observer can require recovery on an unfamiliar
+  exit code. The signed .280 receipt above predates this change.
+
 - **Signed preflight, November 28** An offline full copy of the matched
   Windows 11 Pro .205 snapshot returned `READY_FOR_SETUP_UPGRADE` with
   the exact signed .280 Setup. With a different signed Observer and a
@@ -17,15 +38,14 @@ this file.
   preflight returned `OBSERVER_DESTINATION_CONFLICT`. The fixture files,
   ACLs, protected transaction state, service registrations and installed
   products were preserved. The substituted file came from a different
-  release. This tests admission before installation. A normal installation
-  with a conflicting directory was not run.
+  release. This first trial covered the read-only admission command.
   Application events 1033 and 11707 also appeared during the preflight
   windows. Neither a protected transaction nor a change in product state
   accompanied them. These events alone cannot attest an installation.
 
-- **Status** The device recovered locally. The signed .280 preflight
-  detected the conflicting directory on the matching Windows profile.
-  Acceptance of the full installation under that conflict remains open.
+- **Status** The device recovered locally. Both the signed .280 preflight
+  and ordinary upgrade refused the conflicting Observer directory before
+  native installation. The ordinary signed result lost the refusal reason.
 - **Observed** In the 3.2.205 to 3.2.277 upgrade on C1-ARHIT-N, the staged
   companion restore reached an existing observer `1.0.13` directory with an
   explicit foreign write ACE and a signed script whose SHA-256 differed from

@@ -866,8 +866,14 @@ def _execute_authorized_phase(client,paths,*,feature_states=None,rollback_disabl
             # pre-bound selection is not the Observer being provisioned.
             if (capability['operation'] == 'install' and getattr(sys, 'frozen', False)
                     and capability['selected'] is None and capability['previous'] is None):
-                from .native_setup_observer import preflight_packaged_observer
-                preflight_packaged_observer(paths)
+                from .native_setup_observer import ObserverDestinationConflict, preflight_packaged_observer
+                try:
+                    preflight_packaged_observer(paths)
+                except ObserverDestinationConflict:
+                    result = {'observer_destination_conflict': True}
+                    if complete:
+                        client.request('complete', result)
+                    return result
             inspected=(provenance.inspect_runtime_retirement(paths,expected) if capability['operation']=='retire-initial-runtime' else
                 provenance.inspect_installed_core(paths,resulting_foundation=expected.package.version))
             result=_digests(inspected)

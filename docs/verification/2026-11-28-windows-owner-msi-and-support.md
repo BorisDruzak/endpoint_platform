@@ -218,6 +218,7 @@ These local commits follow the signed .280 source on
 | `dbf4a180a77edea4d422678151220b217c721d76` | fix(support): record a rejected capability worker launch | `pc_agent/platform/windows/support_access.py`<br>`pc_agent/platform/windows/support_access_os.py`<br>`pc_agent/tests/windows/test_support_access_os.py`<br>`pc_agent/tests/windows/test_support_os_runtime.py` |
 | `4fe510adbecfaafc7224a7e72f860f441f06b4a8` | fix(setup): retain observed pipe and owner exit diagnostics | `pc_agent/platform/windows/installer_launch_broker.py`<br>`pc_agent/platform/windows/installer_phase_diagnostics.py`<br>`pc_agent/tests/windows/test_installer_launch_broker.py` |
 | `f06fe7bbc33f7a754dae4e34cedfed93cb2e2820` | fix(support): preserve the reboot prerequisite during maintenance | `pc_agent/platform/windows/support_access_os.py`<br>`pc_agent/tests/windows/test_support_access_os.py` |
+| `1bdc296328cb512e8abcdce9983957a8b4e91a09` | docs(setup): record Windows installer and Support recovery evidence | `docs/releases/POTENTIAL_ERRORS.md`<br>`docs/verification/2026-11-28-windows-owner-msi-and-support.md` |
 
 Disk costing and readiness passed 37 tests. Source restoration and the
 transaction bridge passed 86. The broker and compound wrapper passed 60
@@ -232,3 +233,49 @@ was supplied to all eight Windows Support test modules. Its size and
 SHA-256 matched the manifest before use. All 311 tests passed, including
 the three optional checks for official signatures, packaging and OpenSSH
 configuration. The temporary download was removed after verification.
+
+## Ordinary Setup with a conflicting Observer directory
+
+On November 28, a disposable full copy of the stopped VM492 snapshot
+`source205-ack1-win11pro` ran the signed .280 installer with `--quiet`.
+The guest was Windows 11 Pro 26300.9974 with .205 installed and no network
+adapter. The existing target-version directory contained a synthetic
+foreign file and explicitly granted write access to a foreign SID.
+
+The first authenticated inspection failed. At 01:37:21.4278433 UTC the
+native event recorded `UPDATE_STATE_INVALID` while validating the ACL of
+the Observer directory. At 01:37:21.892838 UTC the outer receipt recorded
+`INSTALL_FAILED / MSI / MSI_EVIDENCE_FAILED`, exit 21. The harness marked
+the run failed because it expected a more specific outer result.
+
+The .205 product was still installed and .280 was absent. EndpointAgent
+and EndpointBrowserPolicy retained their running PIDs. EndpointAgentUpdater
+remained stopped. The three service SID types, directory ACL, fixture
+bytes, timestamps and native journals were unchanged. Four 1033/11707
+events preceded the inspection, during costing. No 1040/1042 transaction
+event or native installation phase followed. The complete exported
+receipt has SHA-256
+`f5eaee02163ea07ef55ad951dc754c67bae0cdb1faa098bae7eb2cc6863c8b1d`.
+It is retained on pve1 under
+`/ZFS-main/endpoint-observer-conflict-preflight-vm496/ordinary-setup-proof`.
+The disposal receipt there records orderly shutdown and removal of the
+temporary VM496 and its disks. VM492 remained stopped with its original
+snapshot available.
+
+In development, the authenticated helper can now distinguish this
+specific refusal during the initial inspection. The wrapper passes exit
+72, and ordinary Setup records the preflight stage and the Observer
+destination reason. Existing recovery or a conflict appearing only in a
+later inspection retains its existing failure handling. The code-72
+path was verified from source and tests. The focused Windows suites
+passed 462 tests, including native phases, recovery, the shared Observer
+data directory ACL check, transient read failures and Observer cleanup.
+The signed run above used .280.
+
+The follow-up commit changes `packaging/windows/Install-EndpointAgentCanary.ps1`,
+`pc_agent/platform/windows/installer_transaction_bridge.py`,
+`pc_agent/platform/windows/native_setup_observer.py` and
+`pc_agent/platform/windows/setup_entry.py`. Regression coverage is in
+`pc_agent/tests/windows/test_native_setup_continuation.py` and
+`pc_agent/tests/windows/test_setup_entry.py`. This evidence file and
+`docs/releases/POTENTIAL_ERRORS.md` contain the lab result.

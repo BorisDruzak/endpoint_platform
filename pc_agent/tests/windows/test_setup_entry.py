@@ -1581,6 +1581,43 @@ def test_authenticated_wrapper_inspection_holds_unknown_native_outcome(monkeypat
     assert all(path.read_bytes() == original for path, original in baseline.items())
 
 
+@pytest.mark.parametrize('error_kind', ['conflict', 'generic', 'io'])
+def test_authenticated_ordinary_inspect_reports_only_destination_conflict(monkeypatch, error_kind):
+    from pc_agent.platform.windows import (
+        compound_upgrade_plan, installer_fence, installer_transaction_bridge as bridge,
+        msi_inventory, native_setup_observer,
+    )
+
+    paths = object()
+    messages = []
+    client = SimpleNamespace(
+        phase='inspect',
+        capability={'operation': 'install', 'recovery': False, 'package': {},
+                    'selected': None, 'previous': None},
+        request=lambda *args: messages.append(args),
+    )
+    monkeypatch.setattr(bridge.sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(bridge, '_request_data', lambda *_: {'package_path': 'fixture'})
+    monkeypatch.setattr(bridge, '_settled', lambda _: None)
+    monkeypatch.setattr(installer_fence, 'read_fence', lambda _: None)
+    monkeypatch.setattr(compound_upgrade_plan, 'has_active_upgrade', lambda _: False)
+    monkeypatch.setattr(msi_inventory, 'read_expected_package', lambda *_: object())
+    errors = {'conflict': native_setup_observer.ObserverDestinationConflict,
+              'generic': ValueError, 'io': OSError}
+
+    def reject(_):
+        raise errors[error_kind]('UPDATE_STATE_INVALID')
+
+    monkeypatch.setattr(native_setup_observer, 'preflight_packaged_observer', reject)
+    if error_kind == 'conflict':
+        assert bridge._execute_authorized_phase(client, paths) == {'observer_destination_conflict': True}
+        assert messages == [('complete', {'observer_destination_conflict': True})]
+    else:
+        with pytest.raises(errors[error_kind], match='UPDATE_STATE_INVALID'):
+            bridge._execute_authorized_phase(client, paths)
+        assert messages == []
+
+
 def test_direct_recovery_wrapper_exits_before_scm_and_msi():
     import base64
     import shutil
@@ -1619,6 +1656,61 @@ exit 99
     result = subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
                             check=False, capture_output=True, timeout=30)
     assert result.returncode == 21, result.stderr
+
+
+@pytest.mark.parametrize(('operation', 'late', 'expected'), [
+    ('Install', False, 72), ('Install', True, 92), ('RecoverInterruptedInstall', False, 92),
+])
+def test_native_wrapper_only_reports_first_ordinary_observer_conflict(operation, late, expected):
+    import base64
+    import shutil
+    import subprocess
+
+    powershell = shutil.which("powershell.exe") or shutil.which("pwsh")
+    if powershell is None:
+        pytest.skip("PowerShell needed to exercise the wrapper gate")
+    wrapper = Path(__file__).resolve().parents[3] / "packaging/windows/Install-EndpointAgentCanary.ps1"
+    snippet = r"""
+$ErrorActionPreference = 'Stop'
+$tokens = $null
+$errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile('__PATH__', [ref]$tokens, [ref]$errors)
+if ($errors.Count) {exit 90}
+$helper = $ast.Find({param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Invoke-InstallerHelper'
+}, $true)
+$gate = $ast.Find({param($node)
+    $node -is [Management.Automation.Language.StatementBlockAst] -and
+    $node.Statements.Count -eq 4 -and $node.Statements[1].Extent.Text.StartsWith('$reportObserverConflict =')
+}, $true)
+if ($null -eq $helper -or $null -eq $gate) {exit 91}
+$stop = $ast.Extent.Text.IndexOf('Stop-ManagedAgentServices -PreviousStates', $gate.Extent.EndOffset)
+if ($stop -lt 0 -or $ast.Extent.Text.IndexOf('Start-WindowsInstaller', $stop) -le $stop) {exit 93}
+. ([scriptblock]::Create($helper.Extent.Text))
+function Assert-ExistingPathChain {}
+function Assert-InstallerCacheProtection {}
+function Start-InstallerWarmPhase {return 'fixture'}
+function Invoke-InstallerOwnerPump {return [pscustomobject]@{observer_destination_conflict=$true}}
+function New-InstallerBridge {return $script:fixtureBridge}
+$policy = [pscustomobject]@{Lost=$false}
+$policy | Add-Member -MemberType ScriptMethod -Name OwnerLost -Value {$this.Lost=$true}
+$script:fixtureBridge = @{SessionId='00000000-0000-0000-0000-000000000001'; Policy=$policy}
+$script:InstallerLaunchBroker = $fixtureBridge
+$Operation = '__OPERATION__'
+try {
+    if (__LATE__) {Invoke-InstallerHelper -Bridge $fixtureBridge -Phase 'inspect'; exit 94}
+    . ([scriptblock]::Create(($gate.Statements.Extent.Text -join [Environment]::NewLine)))
+} catch {
+    if ($_.Exception.Message -ceq 'UPDATE_STATE_INVALID' -and $policy.Lost) {exit 92}
+    throw
+}
+exit 99
+""".replace("__PATH__", str(wrapper).replace("'", "''")).replace("__OPERATION__", operation)
+    snippet = snippet.replace("__LATE__", "$true" if late else "$false")
+    encoded = base64.b64encode(snippet.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                            check=False, capture_output=True, timeout=30)
+    assert result.returncode == expected, result.stderr
 
 
 def test_same_package_interruption_selects_wrapper_recovery_without_clearing_fence(monkeypatch,tmp_path):
@@ -1991,6 +2083,42 @@ def test_late_unowned_wrapper_browser_admission_maps_exact_reason(tmp_path, monk
     with pytest.raises(setup_entry.SetupInstallError) as failure:
         setup_entry._install_embedded_msi(tmp_path / 'EndpointAgent.msi')
     assert failure.value.detail == detail
+
+
+@pytest.mark.parametrize(('mode', 'detail'), [
+    ('ordinary', 'OBSERVER_DESTINATION_CONFLICT'), ('interrupted', 'MSI_EVIDENCE_FAILED'),
+    ('fresh-assignment', 'MSI_EVIDENCE_FAILED'), ('failed-core-recovery', 'MSI_EVIDENCE_FAILED'),
+])
+def test_wrapper_admission_reports_observer_conflict_only_for_ordinary_setup(tmp_path, monkeypatch, mode, detail):
+    _write_public_payload(tmp_path)
+    monkeypatch.setattr(setup_entry, '_embedded_recovery_operation',
+                        lambda _: 'install' if mode == 'interrupted' else None)
+    monkeypatch.setattr(setup_entry.subprocess, 'run', lambda *_a, **_kw: SimpleNamespace(returncode=72))
+    with pytest.raises(setup_entry.SetupInstallError) as failure:
+        setup_entry._install_embedded_msi(
+            tmp_path / 'EndpointAgent.msi', inventory_fresh_only=mode == 'fresh-assignment',
+            recover_failed_core=mode == 'failed-core-recovery',
+        )
+    assert failure.value.detail == detail
+
+
+@pytest.mark.parametrize('installation_state', ['clean', 'repairable', 'valid'])
+def test_setup_receipt_identifies_observer_destination_conflict(tmp_path, monkeypatch, installation_state):
+    _write_public_payload(tmp_path)
+    monkeypatch.setattr(setup_entry, '_data_root', lambda: tmp_path / 'data')
+    monkeypatch.setattr(setup_entry, '_resource_root', lambda: tmp_path)
+    monkeypatch.setattr(setup_entry, '_classify_installation_state', lambda *a, **kw: installation_state)
+    monkeypatch.setattr(setup_entry, '_installed_msi_version', lambda: '0.9.0')
+    monkeypatch.setattr(setup_entry, '_resume_unenrolled_installation', lambda *a: None)
+    monkeypatch.setattr(setup_entry, '_embedded_recovery_operation', lambda _: None)
+    monkeypatch.setattr(setup_entry, '_require_setup_disk', lambda _: None)
+    monkeypatch.setattr(setup_entry.subprocess, 'run', lambda *_a, **_kw: SimpleNamespace(returncode=72))
+
+    assert setup_entry.main(['--quiet']) == 72
+    result = json.loads((tmp_path / 'diagnostics/install-result.json').read_text())
+    assert result['status'] == 'PREFLIGHT_FAILED'
+    assert result['stage'] == 'PREFLIGHT'
+    assert result['detail'] == 'OBSERVER_DESTINATION_CONFLICT'
 
 
 def test_fresh_provisioner_reports_support_failure_separately_without_changing_success(tmp_path):

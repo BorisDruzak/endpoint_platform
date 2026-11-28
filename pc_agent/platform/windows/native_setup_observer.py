@@ -253,6 +253,10 @@ def preflight_core_archive_observer(paths, archive_path):
     _preflight_destination(paths, versions[0], raw)
 
 
+class ObserverDestinationConflict(ValueError):
+    """An existing Observer installation or state path cannot be reused."""
+
+
 def _preflight_destination(paths, version, raw):
     try:
         _administrative_directory(paths.updates_root.parent.parent.parent, 'EndpointPlatformSetupUpdates', create=False)
@@ -262,7 +266,7 @@ def _preflight_destination(paths, version, raw):
             if version_root is not None:
                 _matching_administrative_observer(version_root / 'EndpointSetupUpdater.ps1', raw)
     except ValueError as error:
-        raise ValueError('UPDATE_STATE_INVALID') from error
+        raise ObserverDestinationConflict('UPDATE_STATE_INVALID') from error
 
 
 def provision_packaged_observer(paths):

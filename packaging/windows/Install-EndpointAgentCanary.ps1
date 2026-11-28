@@ -1695,7 +1695,7 @@ function Get-NativeWrapperExitCode {
 }
 
 function Invoke-InstallerHelper {
-    param([Parameter(Mandatory)]$Bridge,[Parameter(Mandatory)][string]$Phase)
+    param([Parameter(Mandatory)]$Bridge,[Parameter(Mandatory)][string]$Phase,[switch]$ReportObserverDestinationConflict)
     if ($Phase -notin @('inspect','inspect-compound','prepare','stage-online','seal-staged-switch','adopt-staged-switch','begin-staged-trial','observe-staged-trial','accept-staged-trial','inspect-staged-state','prepare-foundation-rollback','bind-foundation-rollback-roles','rollback-candidate-removed','rollback-native-committed','verify-foundation-rollback','restore-staged-companions','inspect-staged-recovery','recover-staged-owner','record-staged-native-start','record-staged-native-success','record-staged-reboot-3010','record-staged-reboot-1641','reconcile','finish','retry-observer-cleanup','verify-settled','native-continuation','recover-native-continuation','finalize-staged-restoration-continuation','compound-old-returned','compound-new-returned','compound-commit','compound-retire','compound-complete','compound-finalize','compound-repair-returned','compound-repair-commit') -or $Bridge.SessionId -cnotmatch '^[0-9a-f-]{36}$') { throw 'OWNER_AUTH_FAILED' }
     $phaseTimer=[Diagnostics.Stopwatch]::StartNew()
     $phaseStarted=[DateTime]::UtcNow.ToString('o')
@@ -1713,6 +1713,14 @@ function Invoke-InstallerHelper {
     }
     $launchSeconds=$phaseTimer.Elapsed.TotalSeconds
     $phaseResult=Invoke-InstallerOwnerPump -Bridge $Bridge -Process $process -Phase $Phase
+    if ($null -ne $phaseResult.PSObject.Properties['observer_destination_conflict']) {
+        $Bridge.Policy.OwnerLost()
+        if ($ReportObserverDestinationConflict -and $Phase -ceq 'inspect' -and
+            $phaseResult.observer_destination_conflict -is [bool] -and $phaseResult.observer_destination_conflict) {
+            return $phaseResult
+        }
+        throw 'UPDATE_STATE_INVALID'
+    }
     $phaseSucceeded=$true
     return $phaseResult
     } finally {
@@ -3689,7 +3697,10 @@ try {
         $initial=Invoke-InstallerHelper -Bridge $bridge -Phase 'inspect-compound'
     } else {
         $bridge = New-InstallerBridge -Manifest $manifest -HelperPath $helperPath -HelperHash $helperHash -StateRoot $installerStateRoot -ServiceStates $previousServiceStates -Fence $interruptedFence -Intent $intent
-        $initial = Invoke-InstallerHelper -Bridge $bridge -Phase 'inspect'
+        $reportObserverConflict = $Operation -ceq 'Install' -and !$RecoverFailedCore -and
+            !$InventoryFreshOnly -and $null -eq $interruptedFence
+        $initial = Invoke-InstallerHelper -Bridge $bridge -Phase 'inspect' -ReportObserverDestinationConflict:$reportObserverConflict
+        if ($null -ne $initial.PSObject.Properties['observer_destination_conflict']) { exit 72 }
     }
     if ($Operation -ceq 'RecoverInterruptedInstall' -and
         $null -ne $initial.PSObject.Properties['msi_outcome_unconfirmed'] -and

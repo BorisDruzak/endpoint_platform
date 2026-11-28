@@ -72,6 +72,7 @@ EXIT_REPAIR_REQUIRED = 60
 EXIT_UPDATE_IN_PROGRESS = 61
 EXIT_SUPPORT_CLEANUP_INCOMPLETE = 68
 EXIT_OBSERVER_CLEANUP_INCOMPLETE = 69
+EXIT_OBSERVER_DESTINATION_CONFLICT = 72
 _LEGACY_BROWSER_EXITS = {70: "LEGACY_BROWSER_ACTIVE", 71: "LEGACY_BROWSER_STATE_UNKNOWN"}
 _UNINSTALL_CLEANUP_COMPONENTS = {
     EXIT_SUPPORT_CLEANUP_INCOMPLETE: "SUPPORT",
@@ -241,7 +242,8 @@ def _install_embedded_msi(
     msi_path: Path, *, inventory_fresh_only: bool = False, recover_failed_core: bool = False,
 ) -> int:
     manifest_path, wrapper_path = _verify_embedded_msi(msi_path)
-    operation = ['-Operation','RecoverInterruptedInstall'] if _embedded_recovery_operation(msi_path) else []
+    interrupted = _embedded_recovery_operation(msi_path) is not None
+    operation = ['-Operation','RecoverInterruptedInstall'] if interrupted else []
     if recover_failed_core:
         if inventory_fresh_only or operation:
             raise SetupInstallError("FAILED_CORE_RECOVERY_INELIGIBLE")
@@ -292,6 +294,10 @@ def _install_embedded_msi(
         raise SetupInstallError("SETUP_PUBLISHER_UNTRUSTED")
     if completed.returncode == 65 and recover_failed_core:
         raise SetupInstallError("FAILED_CORE_RECOVERY_INELIGIBLE")
+    if completed.returncode == EXIT_OBSERVER_DESTINATION_CONFLICT and not (
+        recover_failed_core or inventory_fresh_only or interrupted
+    ):
+        raise SetupInstallError("OBSERVER_DESTINATION_CONFLICT")
     if completed.returncode in _LEGACY_BROWSER_EXITS:
         raise SetupInstallError(_LEGACY_BROWSER_EXITS[completed.returncode])
     if completed.returncode == EXIT_PREFLIGHT_FAILED and inventory_fresh_only:
@@ -1202,6 +1208,9 @@ def _show_result_dialog(status: str, code: int, detail: str) -> None:
         else:
             message = "Не удалось проверить, закрыты ли браузеры. Закройте Chrome и Яндекс Браузер во всех сеансах Windows и повторите запуск Setup от имени администратора."
         icon = 0x30  # MB_ICONWARNING
+    elif status == "PREFLIGHT_FAILED" and code == EXIT_OBSERVER_DESTINATION_CONFLICT:
+        message = "Windows Setup обнаружил конфликт в каталоге установки или данных EndpointSetupUpdater. Обратитесь к администратору."
+        icon = 0x30  # MB_ICONWARNING
     elif status == "OBSERVER_CLEANUP_INCOMPLETE":
         message = "Endpoint Agent удалён. Требуется завершить очистку задачи EndpointSetupUpdater."
         icon = 0x30  # MB_ICONWARNING
@@ -1464,11 +1473,11 @@ def _install_fresh(
             )
         return _installed_provisioner()
     except SetupInstallError as error:
-        if error.detail == "INVENTORY_ASSIGNMENT_INELIGIBLE":
-            return _complete(
-                args, data_root, status="PREFLIGHT_FAILED", code=EXIT_PREFLIGHT_FAILED,
-                stage="PREFLIGHT", detail=error.detail,
-            )
+        if error.detail in {"INVENTORY_ASSIGNMENT_INELIGIBLE", "OBSERVER_DESTINATION_CONFLICT"}:
+            code = (EXIT_OBSERVER_DESTINATION_CONFLICT if error.detail == "OBSERVER_DESTINATION_CONFLICT"
+                    else EXIT_PREFLIGHT_FAILED)
+            return _complete(args, data_root, status="PREFLIGHT_FAILED", code=code,
+                             stage="PREFLIGHT", detail=error.detail)
         return _complete(
             args,
             data_root,
@@ -1598,17 +1607,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                     result["eligibility"] = blocked
             if getattr(sys, "frozen", False) and result["eligibility"] == "READY_FOR_SETUP_UPGRADE":
                 from pc_agent.platform.windows.native_setup_observer import (
-                    ObserverArchiveFormatError, preflight_core_archive_observer,
+                    ObserverArchiveFormatError, ObserverDestinationConflict, preflight_core_archive_observer,
                 )
 
                 try:
                     preflight_core_archive_observer(paths, resources / "EndpointCore.zip")
                 except ObserverArchiveFormatError:
                     result["eligibility"] = "OBSERVER_ARCHIVE_INVALID"
-                except ValueError as error:
-                    if str(error) != "UPDATE_STATE_INVALID":
-                        raise
-                    # The Observer reports this terminal block before installing.
+                except ObserverDestinationConflict:
                     result["eligibility"] = "OBSERVER_DESTINATION_CONFLICT"
             _emit_preflight(result)
             return EXIT_SUCCESS
@@ -1780,6 +1786,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if recovery_operation == 'uninstall':
                     return _complete(args,data_root,status='UNINSTALLED',code=EXIT_SUCCESS,stage='MSI',detail='UNINSTALLED')
             except SetupInstallError as error:
+                if error.detail == "OBSERVER_DESTINATION_CONFLICT":
+                    return _complete(
+                        args, data_root, status="PREFLIGHT_FAILED", code=EXIT_OBSERVER_DESTINATION_CONFLICT,
+                        stage="PREFLIGHT", detail=error.detail,
+                    )
                 for exit_code, detail in _LEGACY_BROWSER_EXITS.items():
                     if error.detail == detail:
                         return _complete(args, data_root, status="PREFLIGHT_FAILED", code=exit_code,
