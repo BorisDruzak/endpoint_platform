@@ -174,7 +174,19 @@ function Get-Lab205ExistingInstallationFact {
             }
             $null = Get-Lab205FactTimestamp $fact.ack.received_at
         }
-        if ($fact.transaction_id -ceq $OperationId) { $targetFact = $fact }
+        if ($sequence -eq 1) {
+            if ($fact.transaction_id -ceq $OperationId -or $fact.action -cne 'installed' -or $null -eq $fact.ack -or
+                $fact.native.version -cne '3.2.192' -or
+                $fact.native.product_code -cne '{ED424664-ADA7-496F-8E49-D43E053091AB}' -or
+                $fact.native.source_revision -cne '050b541ff0783678ef34df804455ba7f602660a6' -or
+                $fact.native.msi_sha256 -cne '32d3888e7ee1ddbe15dc262200ac4365ea3279cbd52bab02077d0dde5e6ae1ff') {
+                throw 'LAB205_FACT_CONFLICT'
+            }
+        } elseif ($sequence -eq 2 -and $fact.transaction_id -ceq $OperationId) {
+            $targetFact = $fact
+        } else {
+            throw 'LAB205_FACT_CONFLICT'
+        }
     }
 
     if ($null -eq $targetFact) { throw 'LAB205_FACT_UNAVAILABLE' }

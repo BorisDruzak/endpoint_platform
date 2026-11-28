@@ -14,7 +14,7 @@ ENTRY = ROOT / "tools/recovery/Lab205Recovery.ps1"
 BUILDER = ROOT / "tools/recovery/Build-Lab205Recovery.ps1"
 
 
-def test_build_profile_is_sealed_and_preserves_default_r2_bytes(tmp_path):
+def test_build_profiles_seal_the_default_case_and_exact_ack_lineage(tmp_path):
     shell = shutil.which("powershell.exe")
     if shell is None:
         pytest.skip("Windows PowerShell is required")
@@ -29,7 +29,8 @@ def test_build_profile_is_sealed_and_preserves_default_r2_bytes(tmp_path):
 
     default, result = build("default")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert sha256(default.read_bytes()).hexdigest() == "74bc6a5398a60bec64062724ce9baacb3e4736390718038dae3e2c5a0e253f2e"
+    # The current build requires the exact .192 source receipt before .205.
+    assert sha256(default.read_bytes()).hexdigest() == "6fddbc0b1346dde563e21c4ada9cd16a830b1e014a7e63438c76c0b3bbc24e69"
     missing, result = build("missing", "-Environment", "Lab508")
     assert result.returncode != 0 and not missing.exists()
     assert "LAB_BUILD_SCOPE_REQUIRES_ALL_IDS" in result.stderr

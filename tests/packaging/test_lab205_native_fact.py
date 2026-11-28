@@ -18,10 +18,16 @@ TARGET = {
     'source_revision': 'f0d1d7cf2f9b59052f35bd0ba0188f8e49cc9649',
     'package_sha256': '689e1d9dc0dcbd0e1943e98f27cfa88cc36fe99dbf9316e58e54d4292a1fc26f',
 }
+SOURCE = {
+    'version': '3.2.192',
+    'product_code': '{ED424664-ADA7-496F-8E49-D43E053091AB}',
+    'source_revision': '050b541ff0783678ef34df804455ba7f602660a6',
+    'package_sha256': '32d3888e7ee1ddbe15dc262200ac4365ea3279cbd52bab02077d0dde5e6ae1ff',
+}
 
 
-def fact(operation, *, previous=None, acknowledged=False):
-    native = {**TARGET, 'exit_code': 0}
+def fact(operation, *, previous=None, acknowledged=False, release=TARGET):
+    native = {**release, 'exit_code': 0}
     native['msi_sha256'] = native.pop('package_sha256')
     cleanup = {'support': 'not_applicable', 'browser': 'not_applicable'}
     binding = {
@@ -57,17 +63,24 @@ def fact(operation, *, previous=None, acknowledged=False):
     ('bad_anchor', 'LAB205_FACT_CONFLICT'), ('unprotected', 'LAB205_FACT_UNPROTECTED'),
     ('wrong_device', 'LAB205_FACT_CONFLICT'), ('later_install', 'LAB205_FACT_CONFLICT'),
     ('missing_admin_ace', 'LAB205_FACT_UNPROTECTED'), ('unsafe_namespace', 'LAB205_FACT_UNPROTECTED'),
+    ('target_first', 'LAB205_FACT_CONFLICT'), ('prior_target', 'LAB205_FACT_CONFLICT'),
+    ('wrong_source_msi', 'LAB205_FACT_CONFLICT'),
 ])
 def test_canonical_journal_projection_is_read_only(tmp_path, change, expected):
     state = tmp_path / 'installer-state'
     journal_dir = state / 'installation-events'
     journal_dir.mkdir(parents=True)
     anchor = {'schema_version': 1, 'anchor_id': ANCHOR}
-    earlier = fact(OTHER_OPERATION, acknowledged=change != 'other_pending')
+    source = TARGET if change == 'prior_target' else SOURCE.copy()
+    if change == 'wrong_source_msi':
+        source['package_sha256'] = 'f' * 64
+    earlier = fact(OTHER_OPERATION, acknowledged=change != 'other_pending', release=source)
     wanted = fact(OPERATION, previous=earlier['event'], acknowledged=change in ('acknowledged', 'invalid_ack', 'later_install'))
     facts = [earlier, wanted]
     target = TARGET.copy()
-    if change == 'missing':
+    if change == 'target_first':
+        facts = [fact(OPERATION)]
+    elif change == 'missing':
         facts.pop()
     elif change == 'invalid_ack':
         wanted['ack']['sequence'] += 1
