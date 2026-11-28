@@ -14,6 +14,52 @@ ENTRY = ROOT / "tools/recovery/Lab205Recovery.ps1"
 BUILDER = ROOT / "tools/recovery/Build-Lab205Recovery.ps1"
 
 
+@pytest.mark.parametrize("case", ["exit21", "other_exit", "absent", "changed", "already_known"])
+def test_capture_only_persists_the_observed_process_outcome(tmp_path, case):
+    shell = shutil.which("powershell.exe")
+    if shell is None:
+        pytest.skip("Windows PowerShell is required")
+    script = tmp_path / "capture.ps1"
+    script.write_text(r"""
+param($Source,$Case)
+$ErrorActionPreference='Stop'
+. $Source
+$script:reads=0
+$script:writes=0
+$script:stored=$null
+$script:ended=$null
+if ($Case -eq 'already_known') {$script:stored=0; $script:ended='2026-11-28T10:00:00Z'}
+function Assert-Lab205Network {}
+function Read-Lab205JobScope {
+    $script:reads++
+    if ($Case -eq 'changed' -and $script:reads -gt 1) {throw 'LAB_JOB_BINDING_UNVERIFIED'}
+    return @{job=[pscustomobject]@{native_exit=$script:stored;native_ended=$script:ended;phase='recovery_required'};setup='bound.exe'}
+}
+function Restore-RecordedNativeExit($job,$setup) {
+    if ($setup -cne 'bound.exe') {throw 'wrong image'}
+    if ($Case -eq 'absent') {return $false}
+    $script:writes++
+    $script:stored=if ($Case -eq 'other_exit'){0}else{21}
+    $script:ended='2026-11-28T10:00:00Z'
+    return $true
+}
+function Read-Lab205VerifiedJob {throw 'wrong entry'}
+try {$result=Invoke-Lab205Recovery 'CaptureExit'} catch {$failure=$_.Exception.Message}
+if ($Case -eq 'absent') {
+    if ($failure -cne 'LAB_PROCESS_EXIT_UNVERIFIED' -or $script:writes) {throw "bad refusal: $failure"}
+} elseif ($Case -eq 'changed') {
+    if ($failure -cne 'LAB_JOB_BINDING_UNVERIFIED') {throw "bad recheck: $failure"}
+} else {
+    $expected=if ($Case -eq 'exit21'){21}else{0}
+    if ($failure -or $result.native_exit -cne $expected -or $script:reads -lt 2 -or
+        $script:writes -ne [int]($Case -ne 'already_known')) {throw "wrong result: $failure"}
+}
+""", encoding="ascii")
+    result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-File", str(script),
+                             str(ENTRY), case], capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_build_profiles_seal_the_default_case_and_exact_ack_lineage(tmp_path):
     shell = shutil.which("powershell.exe")
     if shell is None:
@@ -29,8 +75,7 @@ def test_build_profiles_seal_the_default_case_and_exact_ack_lineage(tmp_path):
 
     default, result = build("default")
     assert result.returncode == 0, result.stdout + result.stderr
-    # The current build requires the exact .192 source receipt before .205.
-    assert sha256(default.read_bytes()).hexdigest() == "6fddbc0b1346dde563e21c4ada9cd16a830b1e014a7e63438c76c0b3bbc24e69"
+    assert sha256(default.read_bytes()).hexdigest() == "4f917f9fbd2bd68dbb63d2b1361133de5ac2bd5668b42d196d8fb23d369e18e2"
     missing, result = build("missing", "-Environment", "Lab508")
     assert result.returncode != 0 and not missing.exists()
     assert "LAB_BUILD_SCOPE_REQUIRES_ALL_IDS" in result.stderr
@@ -50,6 +95,11 @@ def test_build_profiles_seal_the_default_case_and_exact_ack_lineage(tmp_path):
     assert clone.read_bytes() == old.read_bytes().replace(
         b"50aade33-9abe-432c-82a7-a9bd9f1abda2", b"8f7d0f6e-65e0-43ea-97a6-76fced89796b",
     ).replace(b"02-93-97-00-00-97", b"02-93-98-00-00-08")
+    third, result = build("audited", "-Environment", "Lab516", *case)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert third.read_bytes() == old.read_bytes().replace(
+        b"50aade33-9abe-432c-82a7-a9bd9f1abda2", b"aeb450b5-84cc-4898-9afe-68cd4e1f0a46",
+    ).replace(b"02-93-97-00-00-97", b"BC-24-11-49-6B-49")
 
 
 def test_signed_entry_preserves_missing_exit_reason_in_public_diagnostic(tmp_path):

@@ -1,7 +1,7 @@
-# Static entry functions for the separately built VM497-only Lab artifact.
+# Static entry functions for one signed Lab machine and assignment.
 function Assert-Lab205Identity {
     Assert-System
-    if ((Get-CimInstance Win32_ComputerSystemProduct).UUID -ine '50aade33-9abe-432c-82a7-a9bd9f1abda2') {
+    if ((Get-CimInstance Win32_ComputerSystemProduct).UUID -ine $script:Lab205Machine) {
         throw 'LAB_MACHINE_UNVERIFIED'
     }
     $identityPath = Join-Path $script:AgentData 'enrollment-identity.json'
@@ -14,7 +14,7 @@ function Assert-Lab205Identity {
 
 function Assert-Lab205Network {
     $adapter = @(Get-NetAdapter -IncludeHidden | Where-Object Status -eq 'Up')
-    if ($adapter.Count -ne 1 -or $adapter[0].MacAddress -ine '02-93-97-00-00-97') {
+    if ($adapter.Count -ne 1 -or $adapter[0].MacAddress -ine $script:Lab205Adapter) {
         throw 'LAB_NETWORK_UNVERIFIED'
     }
     $index = $adapter[0].ifIndex
@@ -46,7 +46,7 @@ function Assert-Lab205Network {
     }
 }
 
-function Read-Lab205VerifiedJob {
+function Read-Lab205JobScope([switch]$RequireExit21) {
     $assignment = $script:Lab205Assignment
     $attempt = $script:Lab205Attempt
     $operation = $script:Lab205Operation
@@ -59,11 +59,9 @@ function Read-Lab205VerifiedJob {
         $job.device_id -cne 'd002b2e1-50fa-427f-bcfd-f687cfe7b3f8') {
         throw 'LAB_JOB_BINDING_UNVERIFIED'
     }
-    if ($job.native_started -isnot [bool] -or !$job.native_started -or
-        ($job.native_exit -isnot [int] -and $job.native_exit -isnot [long]) -or
-        $job.native_exit -ne 21 -or !$job.native_created -or !$job.native_ended) {
-        throw 'LAB_OUTER_21_UNVERIFIED'
-    }
+    if ($RequireExit21 -and (($job.native_exit -isnot [int] -and $job.native_exit -isnot [long]) -or
+        $job.native_exit -ne 21 -or !$job.native_ended)) { throw 'LAB_OUTER_21_UNVERIFIED' }
+    if ($job.native_started -isnot [bool] -or !$job.native_started -or !$job.native_created) { throw 'LAB_JOB_BINDING_UNVERIFIED' }
     $active = Read-AdministrativeRecord (Join-Path $script:StateRoot 'active.json')
     if ($active.assignment_id -cne $assignment) { throw 'LAB_JOB_BINDING_UNVERIFIED' }
     $release = $job.release
@@ -76,17 +74,23 @@ function Read-Lab205VerifiedJob {
     }
     $stage = Read-AdministrativeRecord (Join-Path $script:InstallerState 'staged-update.json') -PublicState
     if ($stage.binding.operation_id -cne $operation) { throw 'LAB_NATIVE_COMPLETION_UNVERIFIED' }
-    $grant = Read-AdministrativeRecord (Join-Path $script:InstallerState "transactions/$operation/native-continuation-grant.json")
-    if (!$grant.owner -or (Get-SetupCanonicalHash $grant.owner) -ceq (Get-SetupCanonicalHash $stage.owner)) {
-        throw 'LAB_ADOPTED_OWNER_UNVERIFIED'
-    }
     $setup = Join-Path $root 'Setup.exe'
     Assert-AdministrativePath $setup
+    return @{job=$job; setup=$setup; stage=$stage; operation=$operation; setupHash=$setupHash}
+}
+
+function Read-Lab205VerifiedJob {
+    $scope = Read-Lab205JobScope -RequireExit21
+    $job = $scope.job
+    $operation = $scope.operation
+    $stage = $scope.stage
+    $setup = $scope.setup
+    $grant = Read-AdministrativeRecord (Join-Path $script:InstallerState "transactions/$operation/native-continuation-grant.json")
     $pin = [IO.File]::Open($setup,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
     try {
-        Assert-SignedFile $setup $setupHash
+        Assert-SignedFile $setup $scope.setupHash
         $after = Read-SetupPreflight $setup
-        if (!(Test-RecoveredTargetBinding $job $after)) { throw 'LAB_NATIVE_COMPLETION_UNVERIFIED' }
+        if (!(Test-RecoveredTargetBinding $job $after -RequireAdoption)) { throw 'LAB_NATIVE_COMPLETION_UNVERIFIED' }
         return @{job=$job;after=$after;setup=$setup;pin=$pin;target=$stage.binding.new_release;operation=$operation;
             binding=(Get-SetupCanonicalHash @($stage,$grant))}
     } catch { $pin.Dispose(); throw }
@@ -216,6 +220,17 @@ function Invoke-Lab205Completion($context,$ack) {
 }
 
 function Invoke-Lab205Recovery([string]$mode) {
+    if ($mode -ceq 'CaptureExit') {
+        Assert-Lab205Network
+        $scope = Read-Lab205JobScope
+        if ($scope.job.phase -cnotin @('installing','recovery_required','verifying')) { throw 'LAB_JOB_BINDING_UNVERIFIED' }
+        if ($null -eq $scope.job.native_exit) {
+            if ($scope.job.native_ended -or !(Restore-RecordedNativeExit $scope.job $scope.setup)) { throw 'LAB_PROCESS_EXIT_UNVERIFIED' }
+        }
+        $record = (Read-Lab205JobScope).job
+        if (($record.native_exit -isnot [int] -and $record.native_exit -isnot [long]) -or !$record.native_ended) { throw 'LAB_PROCESS_EXIT_UNVERIFIED' }
+        return @{status='verified';code='LAB_PROCESS_EXIT_RECORDED';native_exit=$record.native_exit;native_ended=$record.native_ended}
+    }
     $context = Read-Lab205VerifiedJob
     try {
         Assert-Lab205Network

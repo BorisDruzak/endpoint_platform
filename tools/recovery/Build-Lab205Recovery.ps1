@@ -5,13 +5,13 @@ param(
     [string]$Assignment,
     [string]$Attempt,
     [string]$Operation,
-    [ValidateSet('Lab497','Lab508')][string]$Environment = 'Lab497'
+    [ValidateSet('Lab497','Lab508','Lab516')][string]$Environment = 'Lab497'
 )
 $ErrorActionPreference = 'Stop'
 if (!$ObserverSource) { $ObserverSource = Join-Path $PSScriptRoot '../../packaging/windows/EndpointSetupUpdater.ps1' }
 $provided = @('Assignment','Attempt','Operation' | Where-Object { $PSBoundParameters.ContainsKey($_) })
 if (!$provided.Count) {
-    if ($Environment -eq 'Lab508') { throw 'LAB_BUILD_SCOPE_REQUIRES_ALL_IDS' }
+    if ($Environment -ne 'Lab497') { throw 'LAB_BUILD_SCOPE_REQUIRES_ALL_IDS' }
     $Assignment = 'c2153a16-af63-41c2-905b-62f751452f31'
     $Attempt = '4919d033-95fc-434f-8e43-ed0623e9aaba'
     $Operation = '626f49da-7be0-42fc-b983-8777fe7fe08f'
@@ -23,23 +23,23 @@ foreach ($id in @($Assignment,$Attempt,$Operation)) {
 }
 
 # This builder only copies static definitions from the reviewed Observer source.
-$revision = '0e67b63f4e715581e1fd9e9969299d58a2829dd0'
+$revision = '277341b47f0778644c02e5ff996be8947146fc6c'
 $source = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $ObserverSource)).Replace("`r`n","`n")
 $sha = [Security.Cryptography.SHA256]::Create()
 try { $digest = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($source))).Replace('-','').ToLowerInvariant() }
 finally { $sha.Dispose() }
-if ($digest -cne '632a3318f8673eb26b837868f5dea3307cb847d9be6f3d1be5dde68f9d92c37a') {
+if ($digest -cne '8eb41674c4a5aabe46afad5f0747be84d80c3ed9c78fad53b08633061878e17a') {
     throw 'LAB_OBSERVER_SOURCE_DIGEST_MISMATCH'
 }
 $names = @(
     'Assert-AdministrativePath','Assert-NoReparse','Assert-PrivateLeaf','Assert-SignedFile',
     'Assert-StagedOwnerDead','Assert-System','Compare-PrivateSnapshot',
-    'ConvertTo-SetupCanonicalJson','Get-CompanionEvidence','Get-CompanionSessions','Get-JobRoot','Get-LiveSessionSid',
+    'ConvertFrom-SetupAuditEvent','ConvertTo-SetupCanonicalJson','Find-SetupAuditExit','Get-CompanionEvidence','Get-CompanionSessions','Get-JobRoot','Get-LiveSessionSid',
     'Get-LoggedOnUserSessions','Get-PrivateSnapshot','Get-SetupCanonicalHash',
     'Initialize-AuthenticodeTimestamp','Initialize-EndpointClient','Initialize-FileEvidence','Initialize-SessionIdentity',
     'Initialize-SetupPreflightProcess','Invoke-EndpointJson','New-ClientMutexSecurity','New-EndpointRequest',
     'New-NativeProof','Observe-InstalledRuntime','Read-AdministrativeRecord','Read-BoundedJson',
-    'Read-BoundedResponse','Read-SetupPreflight','Save-Job','Send-Progress',
+    'Read-BoundedResponse','Read-SetupHandleExit','Read-SetupPreflight','Get-SetupAuditTimeline','Restore-RecordedNativeExit','Save-Job','Send-Progress',
     'Test-AdoptedRecoveredTarget','Test-CoreOrNativeBusy','Test-NativeAuthenticodeTimestamp','Test-NativeProofHealthy',
     'Test-RecoveredTargetBinding','Test-RecoveredTargetSoak','Write-PrivateJson'
 )
@@ -66,7 +66,7 @@ $functions = foreach ($name in $names) {
 }
 $head = @'
 [CmdletBinding()]
-param([Parameter(Mandatory)][ValidateSet('Verify','Deliver','Complete')][string]$Mode)
+param([Parameter(Mandatory)][ValidateSet('CaptureExit','Verify','Deliver','Complete')][string]$Mode)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $script:Publisher='4D4C23389F5FF77BC4EB32044761019EAE8FB776'
@@ -80,7 +80,14 @@ $script:ClientRoot=Join-Path $script:ProgramFiles 'EndpointPlatformSetupUpdater'
 $script:StateRoot=Join-Path $script:ProgramData 'EndpointPlatformSetupUpdates'
 $script:TaskName='EndpointSetupUpdater'
 '@
+$labProfile = switch ($Environment) {
+    Lab497 { @{ machine='50aade33-9abe-432c-82a7-a9bd9f1abda2'; adapter='02-93-97-00-00-97' } }
+    Lab508 { @{ machine='8f7d0f6e-65e0-43ea-97a6-76fced89796b'; adapter='02-93-98-00-00-08' } }
+    Lab516 { @{ machine='aeb450b5-84cc-4898-9afe-68cd4e1f0a46'; adapter='BC-24-11-49-6B-49' } }
+}
 $scope = @(
+    ('$script:Lab205Machine=''{0}''' -f $labProfile.machine),
+    ('$script:Lab205Adapter=''{0}''' -f $labProfile.adapter),
     ('$script:Lab205Assignment=''{0}''' -f $Assignment),
     ('$script:Lab205Attempt=''{0}''' -f $Attempt),
     ('$script:Lab205Operation=''{0}''' -f $Operation)
@@ -123,18 +130,6 @@ try {
 }
 '@
 $entry = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Lab205Recovery.ps1'))
-if ($Environment -eq 'Lab508') {
-    # Change only the two literal guards for the independently isolated 508/509 pair.
-    $identity = ".UUID -ine '50aade33-9abe-432c-82a7-a9bd9f1abda2'"
-    $adapter = ".MacAddress -ine '02-93-97-00-00-97'"
-    foreach ($anchor in @($identity,$adapter)) {
-        if ([regex]::Matches($entry,[regex]::Escape($anchor)).Count -ne 1) {
-            throw 'LAB_BUILD_PROFILE_ANCHOR_MISMATCH'
-        }
-    }
-    $entry = $entry.Replace($identity,".UUID -ine '8f7d0f6e-65e0-43ea-97a6-76fced89796b'")
-    $entry = $entry.Replace($adapter,".MacAddress -ine '02-93-98-00-00-08'")
-}
 $fact = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Lab205NativeFact.ps1'))
 foreach ($fragment in @($fact,$entry)) {
     $ast = [Management.Automation.Language.Parser]::ParseInput($fragment,[ref]$tokens,[ref]$errors)
