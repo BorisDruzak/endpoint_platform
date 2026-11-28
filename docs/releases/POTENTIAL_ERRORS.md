@@ -172,6 +172,12 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Lost launcher pipe can leave a Windows 11 upgrade without an MSI result
 
+- **Original .277 event format** The signed installer host could report
+  the broken read as Win32 109. Its event 1001 did not contain the owner
+  exit code or exit timestamp. The PID and time in the event header
+  belong to the reporting helper and the event write.
+  [Comparison of signed .277 and .281](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#win32-109-on-nach-arh-spec-3)
+
 - **Launcher replies** In development a failed write on the launch
   pipe also records the state of its owner. Closing a real Windows pipe
   produced 232 on write and 109 on read. In both cases the diagnostic
@@ -398,6 +404,24 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   1.0.11 respectively. The historical auxiliary's result cannot serve as
   acceptance of the later generic recovery code or its event outbox.
 
+- **Original field record** A read-only check of the exact A2-OOG-N
+  attempt confirmed the accepted .205 MSI, outer exit 21, six observations
+  and one sensor. The timestamped, signed case-specific helper pins the
+  canonical stage and grant digests. The workstation's previous-stage
+  archive could not be read on November 28 at 06:05 UTC.
+  [Assignment, signed digests and archive location](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#original-field-attempt-with-outer-exit-21)
+
+- **Signed generic Observer** Both .281 packages contain the same signed
+  1.0.15 Observer. Its 38 fixture-based recovery checks passed on the
+  extracted script, including acceptance of an adopted owner and refusal
+  of a mismatched attempt. The signed .205 installer host recorded an
+  installation at ordinary finish but omitted that write in its staged
+  native continuation. Three checks of the .281 installer host exercised
+  creating a missing fact, reusing an existing fact and retaining it on
+  refusal. A locally acknowledged event was not sent again.
+  The historical .205 event remains absent on A2.
+  [Frozen component checks](../verification/2026-11-28-windows-3.2.281-lab.md#installation-event-redelivery)
+
 - **Status** A2-OOG-N recovered through a signed, assignment-scoped auxiliary.
   General handling of adopted ownership remains open.
 - **Observed** Over ordinary SSH, the original 3.2.192 to 3.2.205 assignment
@@ -498,6 +522,13 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   release. Retain the hold whenever protected evidence remains incomplete.
 
 ### Offline Windows 10 lab can fail before the source uninstall callback
+
+- **Restart Manager affected applications** Both emitting processes on
+  VM490 named only the installed Browser Bridge. The client emitted a
+  matching start and end. The service-side emitter had no end record in
+  the incident window. The records do not identify Windows Installer as
+  a Restart Manager shutdown target or establish who stopped the service.
+  [Complete Restart Manager event window](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#source-removal-and-restart-manager)
 
 - **Source MSI diagnostics** The development wrapper records the UTC time
   its worker observed the source MSI return. This allows comparison with
