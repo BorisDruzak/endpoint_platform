@@ -14,7 +14,8 @@ from endpoint_server.db.models import DeviceInstance, DeviceSession, UpdateBuild
 from endpoint_server.db.instance_order import latest_instance_order
 from endpoint_server.updates.service import create_rollout, create_rollback_rollout
 from .models import SetupPreparation, SetupRelease, SetupClientPresence, SetupFleetDecision
-from .service import SetupConflict, assign_setup, lock_device, locked_assignment, now_utc, utc, audit, qualified_presence
+from .service import (SetupConflict, assign_setup, lock_device, locked_assignment, now_utc, utc, audit,
+                      qualified_presence, setup_platform_unsupported)
 
 ACTIVE_PREPARATIONS = ('preparing_client', 'restoring_core', 'recovering_client', 'recovering_source')
 BRIDGE = 'endpoint-windows-core-3.2.163-setup-client'
@@ -174,6 +175,8 @@ async def request_setup(session, device_id, release_id, reason, *, actor, reques
     from endpoint_server.installation_lifecycle.service import removed
     if await removed(session, device_id):
         raise SetupConflict('installation removed')
+    if await setup_platform_unsupported(session, device_id):
+        raise SetupConflict('Windows Setup is unavailable for this platform')
     reason = validate_public_update_prose(reason, field_name='reason', max_length=256, required=True)
     release = await session.get(SetupRelease, release_id)
     if release is None:
@@ -250,6 +253,9 @@ async def advance_preparations(session, *, now=None):
             UpdateTarget.rollout_id == rollout_id, UpdateTarget.device_id == device_id))
         if target is None or target.status in ('failed', 'rolled_back', 'cancelled'):
             prep.status, prep.safe_code = 'blocked', 'core_preparation_failed'
+        elif (target.status == 'applied' and prep.status in ('preparing_client', 'restoring_core')
+              and await setup_platform_unsupported(session, device_id)):
+            prep.status, prep.safe_code = 'blocked', 'platform_unsupported'
         elif target.status == 'applied':
             presence = await session.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == device_id))
             if prep.return_build_id is None:

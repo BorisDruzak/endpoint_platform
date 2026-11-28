@@ -12,6 +12,7 @@ export type SetupSource = WindowsProfile & {
   source_msi_sha256?: string | null
 }
 export const setupStartBlockReasons: Record<string, string> = {
+  platform_unsupported: 'Windows Setup недоступен для платформы, указанной агентом.',
   setup_legacy_browser_active: 'Setup заблокирован до запуска MSI. Закройте Chrome и Яндекс Браузер во всех сеансах и повторите запуск.',
   setup_legacy_browser_state_unknown: 'Setup заблокирован до запуска MSI. Не удалось проверить состояние браузеров. Повторите предварительную проверку с правами администратора.',
   setup_source_not_supported: 'Клиент отклонил исходное состояние. Для уточнения причины запустите предварительную проверку целевого Setup на устройстве.',
@@ -81,7 +82,7 @@ const reasons: Record<string, string> = {
   eligible: 'Готово к обновлению', already_current: 'Целевая или более новая Foundation уже установлена',
   waiting_reconnect: 'Ожидается свежее подключение WSS', platform_unknown: 'Платформа неизвестна; требуется новое подключение',
   waiting_setup_client: 'Ожидается готовый клиент установки', waiting_source_confirmation: 'Ожидается совпадение версий WSS и клиента установки',
-  platform_unsupported: 'Другая платформа', source_unknown: 'Исходная версия неизвестна',
+  source_unknown: 'Исходная версия неизвестна',
   source_unsupported: 'Исходная версия не поддерживается', source_not_qualified: 'Нет квалификации для сочетания исходных Foundation, Core и MSI',
   windows_profile_unknown: 'Нет свежих данных о редакции и полной сборке Windows',
   windows_profile_not_qualified: 'Редакция и полная сборка Windows требуют отдельного пилота',

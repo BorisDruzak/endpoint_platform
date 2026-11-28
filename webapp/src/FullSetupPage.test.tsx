@@ -35,6 +35,7 @@ it('keeps read-only role read-only', async () => {
 
 it.each([
   ['blocked', 'windows_profile_qualification_changed', /Setup заблокирован до запуска MSI/],
+  ['blocked', 'platform_unsupported', /Windows Setup недоступен для платформы, указанной агентом/],
   ['cancelled', 'windows_profile_source_missing', /Setup отменён до запуска MSI/],
   ['blocked', 'setup_observer_destination_conflict', /содержимое и права доступа к каталогу Setup Observer/],
   ['blocked', 'setup_observer_archive_invalid', /В подписанном пакете повреждён или отсутствует Setup Observer/],

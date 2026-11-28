@@ -125,6 +125,13 @@ async def record_presence(session, device_id, hello, *, now=None):
     return presence
 
 
+async def setup_platform_unsupported(session, device_id):
+    # Call under the Device row lock before creating or handing off a job.
+    platform = await session.scalar(select(DeviceInstance.platform).where(DeviceInstance.device_id == device_id)
+        .order_by(*latest_instance_order()).limit(1))
+    return platform is not None and platform != 'windows_amd64'
+
+
 async def assign_setup(session, device_id, release_id, reason, *, actor, request_id, now=None, assignment_id=None):
     now = now_utc(now)
     await lock_device(session, device_id)
@@ -137,6 +144,8 @@ async def assign_setup(session, device_id, release_id, reason, *, actor, request
     reason = validate_public_update_prose(reason, field_name='reason', max_length=256)
     if not reason or len(reason) > 256:
         raise SetupConflict('bounded reason is required')
+    if await setup_platform_unsupported(session, device_id):
+        raise SetupConflict('Windows Setup is unavailable for this platform')
     presence = await session.scalar(select(SetupClientPresence).where(
         SetupClientPresence.device_id == device_id))
     if not qualified_presence(presence, now):

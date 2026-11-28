@@ -107,6 +107,7 @@ def _latest_sessions():
 def _latest_instances():
     return select(
         DeviceInstance.device_id.label("device_id"),
+        DeviceInstance.platform.label("platform"),
         DeviceInstance.agent_version.label("agent_version"),
         DeviceInstance.launcher_version.label("launcher_version"),
         func.row_number().over(
@@ -201,7 +202,11 @@ async def list_fleet(
     if online is not None:
         base = base.where(presence if online else ~presence)
     if platform:
-        base = base.where(inventory.normalized_projection["sections"]["system"]["platform"].as_string() == platform)
+        inventory_platform = inventory.normalized_projection["sections"]["system"]["platform"].as_string()
+        base = base.where(or_(
+            instances.c.platform == f"{platform}_amd64",
+            and_(instances.c.platform.is_(None), inventory_platform == platform),
+        ))
     if agent_version:
         base = base.where(instances.c.agent_version == agent_version)
     core_key = _SemverKey(instances.c.agent_version)
@@ -235,13 +240,13 @@ async def list_fleet(
         ).outerjoin(health_snapshot, health_snapshot.id == health_current.snapshot_id).with_only_columns(
             Device.id, Device.device_identifier, Device.display_name, InstallationState.state, InstallationState.received_at,
             sessions.c.last_seen_at, sessions.c.closed_at,
-            instances.c.agent_version, instances.c.launcher_version, newer, updates.c.status,
+            instances.c.agent_version, instances.c.launcher_version, instances.c.platform, newer, updates.c.status,
             func.coalesce(inventory_current.last_observed_at, inventory_current.updated_at), inventory.normalized_projection,
             session_snapshot.normalized_projection, server_role,
         ).order_by(Device.device_identifier, Device.id).limit(limit).offset(offset)
     )).all()
     data: list[dict[str, object]] = []
-    for device_id, identifier, display_name, installation_state, installation_received_at, seen, closed, version, launcher, core_newer, update_status, collected, inventory_json, session_json, role in rows:
+    for device_id, identifier, display_name, installation_state, installation_received_at, seen, closed, version, launcher, instance_platform, core_newer, update_status, collected, inventory_json, session_json, role in rows:
         system = _safe_sections(inventory_json, "inventory_v1")
         current_session = _safe_sections(session_json, "session_v1")
         system_info = system.get("system") or {}
@@ -262,7 +267,8 @@ async def list_fleet(
             "launcher_version": _version_or_unknown(launcher),
             "core_newer_than_foundation": bool(core_newer),
             "hostname": system_info.get("hostname"),
-            "platform": system_info.get("platform"),
+            "platform": ({"windows_amd64": "windows", "linux_amd64": "linux"}.get(instance_platform)
+                         if instance_platform is not None else system_info.get("platform")),
             "os_name": system_info.get("os_name"),
             "os_version": system_info.get("os_version"),
             "server_role": role if role in _SERVER_ROLES else None,

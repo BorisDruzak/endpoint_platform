@@ -1,9 +1,9 @@
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import select, delete
 
-from endpoint_server.db.models import UpdateBuild, UpdateTarget, DeviceInstance
+from endpoint_server.db.models import Device, UpdateBuild, UpdateTarget, DeviceInstance
 from endpoint_server.setup_updates.models import SetupClientPresence, SetupAssignment
 from endpoint_server.setup_updates.preparation import (
     advance_preparations, cancel_preparation, request_setup, setup_preparation_backlog_age,
@@ -14,6 +14,64 @@ from endpoint_server.setup_updates.service import SetupConflict
 from endpoint_server.updates.service import create_rollout
 from endpoint_server.updates.errors import UpdateConflict
 import pytest
+
+
+async def test_known_linux_cannot_start_legacy_windows_core_preparation(db, state):
+    device, release, *_ = state
+    await db.execute(delete(SetupClientPresence))
+    db.add_all([
+        build('3.2.163', 'endpoint-windows-core-3.2.163-setup-client'),
+        build('3.2.157', 'endpoint-windows-core-3.2.157-setup-source'),
+        DeviceInstance(device_id=device.id, instance_identifier='linux',
+            platform='linux_amd64', agent_version='3.2.158', launcher_version='3.2.158', last_seen_at=NOW),
+    ])
+    await db.flush()
+
+    with pytest.raises(SetupConflict, match='unavailable for this platform'):
+        await request_setup(db, device.id, release.id, 'Full Setup canary',
+            actor='test-admin', request_id='start', now=NOW)
+    assert not (await db.scalars(select(UpdateTarget))).all()
+
+
+async def test_platform_change_blocks_only_its_completed_legacy_handoff(db, state):
+    changed, release, *_ = state
+    await db.execute(delete(SetupClientPresence))
+    unchanged = Device(id=UUID(int=(1 << 128) - 1), device_identifier='second-device')
+    db.add(unchanged)
+    await db.flush()
+    db.add_all([
+        build('3.2.163', 'endpoint-windows-core-3.2.163-setup-client'),
+        build('3.2.157', 'endpoint-windows-core-3.2.157-setup-source'),
+    ])
+    devices = (changed, unchanged)
+    for device in devices:
+        db.add(DeviceInstance(device_id=device.id, instance_identifier='initial-windows',
+            platform='windows_amd64', agent_version='3.2.158', launcher_version='3.2.158', last_seen_at=NOW))
+    await db.flush()
+    preparations = [await request_setup(db, device.id, release.id, 'Full Setup canary',
+        actor='test-admin', request_id='start', now=NOW) for device in devices]
+
+    for attribute, core in (('bridge_rollout_id', '3.2.163'), ('return_rollout_id', '3.2.157')):
+        for device, prep in zip(devices, preparations, strict=True):
+            target = await db.scalar(select(UpdateTarget).where(UpdateTarget.rollout_id == getattr(prep, attribute)))
+            target.status = 'applied'
+            await record_presence(db, device.id, dict(client_version='1.0.5', ready=True,
+                core_version=core, foundation_version='3.2.158'), now=NOW)
+        if attribute == 'bridge_rollout_id':
+            await advance_preparations(db, now=NOW)
+            assert all(prep.status == 'restoring_core' for prep in preparations)
+
+    db.add(DeviceInstance(device_id=changed.id, instance_identifier='latest-linux',
+        platform='linux_amd64', agent_version='3.2.192', launcher_version='3.2.192',
+        last_seen_at=NOW+timedelta(seconds=1)))
+    await db.flush()
+    for seconds in (1, 2):
+        await advance_preparations(db, now=NOW+timedelta(seconds=seconds))
+        blocked, completed = preparations
+        assert (blocked.status, blocked.safe_code, blocked.assignment_id) == ('blocked', 'platform_unsupported', None)
+        assert (completed.status, completed.assignment_id) == ('completed', completed.id)
+        assignments = (await db.scalars(select(SetupAssignment))).all()
+        assert [(job.id, job.device_id, job.status) for job in assignments] == [(completed.id, unchanged.id, 'assigned')]
 
 
 async def test_legacy_ready_client_is_upgraded_before_new_unattended_setup(db, state):

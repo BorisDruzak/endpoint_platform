@@ -68,6 +68,59 @@ async def seed(session, *, count=2):
     return release, devices, policy, now
 
 
+def test_same_core_version_uses_latest_platform_for_full_setup_selection(fleet_database):
+    from endpoint_server.console.fleet import list_fleet
+    from endpoint_server.context.models import ContextCollection, ContextCurrent, ContextSnapshot
+    from endpoint_server.setup_updates.policy import evaluate_device, load_device_facts
+
+    async def scenario():
+        provider = AsyncSessionProvider(fleet_database[0])
+        try:
+            async with provider() as db:
+                release, (linux, windows), policy, now = await seed(db)
+                release.version = '3.2.205'
+                instances = {item.device_id: item for item in (await db.scalars(select(DeviceInstance).where(
+                    DeviceInstance.device_id.in_([linux.id, windows.id])))).all()}
+                for instance in instances.values():
+                    instance.agent_version = instance.launcher_version = '3.2.192'
+                instances[linux.id].last_seen_at = now - timedelta(minutes=1)
+                db.add_all([
+                    DeviceInstance(device_id=linux.id, instance_identifier='latest-linux', platform='linux_amd64',
+                        agent_version='3.2.192', launcher_version='3.2.192', last_seen_at=now),
+                    DeviceInstance(device_id=windows.id, instance_identifier='old-linux', platform='linux_amd64',
+                        agent_version='3.2.192', launcher_version='3.2.192', last_seen_at=now-timedelta(minutes=1)),
+                ])
+                inventory = ContextCollection(id=uuid4(), device_id=linux.id, profile='inventory_v1',
+                    requested_by='test-admin', idempotency_key=uuid4().hex, status='validated', requested_at=now)
+                db.add(inventory)
+                await db.flush()
+                snapshot = ContextSnapshot(id=uuid4(), collection_id=inventory.id, device_id=linux.id,
+                    profile='inventory_v1', collected_at=now-timedelta(minutes=1),
+                    normalized_projection={'sections': {'system': {'platform': 'windows'}}})
+                db.add(snapshot)
+                await db.flush()
+                db.add(ContextCurrent(device_id=linux.id, profile='inventory_v1', snapshot_id=snapshot.id, updated_at=now))
+                await db.flush()
+
+                windows_page = await list_fleet(db, platform='windows', agent_version='3.2.192')
+                linux_page = await list_fleet(db, platform='linux', agent_version='3.2.192')
+                assert [(d['id'], d['platform']) for d in windows_page['data']] == [(str(windows.id), 'windows')]
+                assert [(d['id'], d['platform']) for d in linux_page['data']] == [(str(linux.id), 'linux')]
+                facts = await load_device_facts(db, linux.id, release.id, now=now)
+                assert evaluate_device(policy, release, facts, now=now).code == 'platform_unsupported'
+                with pytest.raises(SetupConflict, match='unavailable for this platform'):
+                    await request_setup(db, linux.id, release.id, 'Manual canary', actor='test-admin',
+                        request_id='linux-candidate', now=now, explicit_observer=True)
+                assert await db.scalar(select(SetupAssignment).where(SetupAssignment.device_id == linux.id)) is None
+                assignment = await request_setup(db, windows.id, release.id, 'Manual canary', actor='test-admin',
+                    request_id='windows-candidate', now=now, explicit_observer=True)
+                assert assignment.device_id == windows.id
+        finally:
+            await provider.close()
+
+    asyncio.run(scenario())
+
+
 def test_fleet_migration_is_additive_disabled_and_reversible(update_migration_database_urls):
     url, plain = update_migration_database_urls
     config = _alembic_config(url)
