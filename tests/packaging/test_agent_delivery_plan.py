@@ -122,6 +122,15 @@ def test_windows_operator_inputs_do_not_classify_neighboring_files(source):
         'pc_agent/platform/windows/signed_interrupted_source.py',
         'tools/canary/Collect-WindowsAgentPreflight.ps1',
         'tools/support/Resolve-AdoptedSetupHold.ps1',
+        'tools/recovery/Build-Lab205Recovery.ps1',
+        'tools/recovery/Build-Lab516TerminalSync.ps1',
+        'tools/recovery/Lab205NativeFact.ps1',
+        'tools/recovery/Lab205Recovery.ps1',
+        'tools/recovery/Lab516TerminalSync.ps1',
+        'tools/recovery/lab205_provider_query.py',
+        'tools/recovery/reconcile_lab517_setup205.py',
+        'tools/recovery/verify_lab497_provider.sql',
+        'tools/recovery/verify_lab517_provider.sql',
     ):
         write(root, path, '# Standalone operator entry point\n')
     reviewed = plan(source, commit(root))
