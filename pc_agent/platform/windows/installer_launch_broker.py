@@ -103,10 +103,33 @@ class _OwnerBoundTransport(PipeTransport):
     """
     owner = None
 
-    def _io(self, data, *, writing):
-        if writing:
-            return super()._io(data, writing=True)
+    def _pipe_owner_error(self):
         import pywintypes
+        import win32event
+        if self.owner is None:
+            return None
+        try:
+            status = win32event.WaitForSingleObject(self.owner.process, 0)
+        except pywintypes.error:
+            return None
+        if status == win32event.WAIT_OBJECT_0:
+            return _exited_owner_error(self.owner.process)
+        if status == win32event.WAIT_TIMEOUT:
+            return ValueError('LAUNCHER_PIPE_OWNER_ALIVE')
+        return None
+
+    def _io(self, data, *, writing):
+        import pywintypes
+        if writing:
+            try:
+                return super()._io(data, writing=True)
+            except pywintypes.error as error:
+                # A closed reader can report ERROR_NO_DATA on WriteFile.
+                if error.winerror in (109, 232):
+                    owner_error = self._pipe_owner_error()
+                    if owner_error is not None:
+                        raise owner_error from error
+                raise
         import win32event
         import win32file
         if self.owner is None: _fail()
@@ -140,14 +163,9 @@ class _OwnerBoundTransport(PipeTransport):
             return bytes(buffer[:size])
         except pywintypes.error as error:
             if error.winerror == 109:  # ERROR_BROKEN_PIPE, regardless of which read completed first.
-                try:
-                    status = win32event.WaitForSingleObject(self.owner.process, 0)
-                except pywintypes.error:
-                    status = None
-                if status == win32event.WAIT_OBJECT_0:
-                    raise _exited_owner_error(self.owner.process) from error
-                if status == win32event.WAIT_TIMEOUT:
-                    raise ValueError('LAUNCHER_PIPE_OWNER_ALIVE') from error
+                owner_error = self._pipe_owner_error()
+                if owner_error is not None:
+                    raise owner_error from error
             raise
         finally:
             operation.hEvent.Close()

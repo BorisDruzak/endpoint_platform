@@ -464,12 +464,15 @@ def test_owner_exit_diagnostic_preserves_high_dword_bit(monkeypatch):
 
 @pytest.mark.skipif(os.name != 'nt', reason='real Windows pipe and process exit')
 @pytest.mark.parametrize('exit_code', [0, 37])
-def test_closed_launcher_pipe_reports_exact_owner_exit(exit_code):
+@pytest.mark.parametrize('operation, expected_winerror', [('read', 109), ('write', 232), ('write_109', 109)])
+def test_closed_launcher_pipe_reports_exact_owner_exit(monkeypatch, exit_code, operation, expected_winerror):
     from ctypes import wintypes
     from contextlib import ExitStack
     import multiprocessing
     import uuid
+    import pywintypes
     import win32api
+    import win32file
     from pc_agent.platform.windows.installer_phase_diagnostics import _exception_context
 
     name = 'EndpointLaunchTest-' + uuid.uuid4().hex
@@ -489,11 +492,18 @@ def test_closed_launcher_pipe_reports_exact_owner_exit(exit_code):
             finish.set()
             owner.join(10)
             assert owner.exitcode == exit_code
+            if operation == 'write_109':
+                def broken_write(*_):
+                    raise pywintypes.error(109, 'WriteFile', 'private diagnostic text')
+                monkeypatch.setattr(win32file, 'WriteFile', broken_write)
             with pytest.raises(ValueError, match='LAUNCHER_PIPE_OWNER_EXITED') as caught:
-                transport.receive()
+                if operation == 'read':
+                    transport.receive()
+                else:
+                    transport.send({'ready': True})
             context = _exception_context(caught.value)
             assert context['owner_exit_code'] == exit_code
-            assert _exception_context(caught.value.__cause__)['winerror'] == 109
+            assert _exception_context(caught.value.__cause__)['winerror'] == expected_winerror
             get_times = ctypes.WinDLL('kernel32').GetProcessTimes
             get_times.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
             get_times.restype = wintypes.BOOL
