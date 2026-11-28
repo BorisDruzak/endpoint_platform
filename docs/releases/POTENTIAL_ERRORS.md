@@ -10,7 +10,22 @@ this file.
 
 ### Stale observer directory can retain native recovery ownership
 
-- **Status** Device recovered locally. Product handling remains open.
+- **Signed preflight, November 28** An offline full copy of the matched
+  Windows 11 Pro .205 snapshot returned `READY_FOR_SETUP_UPGRADE` with
+  the exact signed .280 Setup. With a different signed Observer and a
+  foreign write ACE in the target-version directory, the same signed
+  preflight returned `OBSERVER_DESTINATION_CONFLICT`. The fixture files,
+  ACLs, protected transaction state, service registrations and installed
+  products were preserved. The substituted file came from a different
+  release. This tests admission before installation. A normal installation
+  with a conflicting directory was not run.
+  Application events 1033 and 11707 also appeared during the preflight
+  windows. Neither a protected transaction nor a change in product state
+  accompanied them. These events alone cannot attest an installation.
+
+- **Status** The device recovered locally. The signed .280 preflight
+  detected the conflicting directory on the matching Windows profile.
+  Acceptance of the full installation under that conflict remains open.
 - **Observed** In the 3.2.205 to 3.2.277 upgrade on C1-ARHIT-N, the staged
   companion restore reached an existing observer `1.0.13` directory with an
   explicit foreign write ACE and a signed script whose SHA-256 differed from
@@ -23,6 +38,30 @@ this file.
   conflict before the native write or provides a documented, auditable recovery
   path. Assert that owned and foreign files are preserved, no unreviewed code
   executes, and no MSI is replayed while its outcome is uncertain.
+
+### Quiet Setup preflight can display Windows Installer progress
+
+- **Observed** On the isolated Windows 11 Pro .205 clone, the signed
+  `.280 --preflight --quiet` displayed Windows Installer progress.
+  A separate Windows process reproduced the dialog while opening and
+  costing a disposable MSI that had never been installed. The product
+  stayed unregistered and its target file was absent afterward.
+- **Cause** The disk-space calculation opened a restricted MSI session
+  with the process's default Windows Installer UI level. Setup's quiet
+  flag controls its own result dialog. Windows Installer has a separate
+  UI setting. [Microsoft Windows Installer UI](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msisetinternalui)
+- **Event attribution** On the offline lab copy, the 20-second idle
+  interval had no MsiInstaller events. During the next signed preflight
+  all four 1033/11707 records identified the Setup child (PID 7956).
+  The Windows Installer service had a different PID. Setup returned
+  exit 0 with eligibility `OBSERVER_DESTINATION_CONFLICT`. Eligibility
+  is carried in the preflight output even when the probe itself succeeds.
+- **Development fix** The cost session temporarily selects
+  `INSTALLUILEVEL_NONE` and restores the previous level after closing
+  the MSI handle, including error paths. Overlapping costing sessions
+  are serialized. The same native fixture then showed no window and
+  restored its initial UI level. Signed .280 still has the original
+  behavior.
 
 ### Recovery report from observer 1.0.13 can leave the slot occupied
 
@@ -91,6 +130,31 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Lost launcher pipe can leave a Windows 11 upgrade without an MSI result
 
+- **Development launcher fix** On a real Windows pipe, the retained owner
+  handle signalled before the launcher collected an outstanding read. When
+  that read returned 109 during cancellation, the old path discarded it.
+  The failure event now retains the owner failure, its available exit code
+  and the actual broken-read result. A cancelled read (995), a failed
+  cancellation and a timeout do not manufacture a broken-pipe observation.
+
+- **November 28 workstation logs** Once NACH-ARH-SPEC-3 reconnected,
+  its Application and System logs were available over the existing
+  administrative share. Restart Manager identified the installed
+  `EndpointBrowserBridge.exe` (PID 3352) during source removal. At
+  06:08:41.653 UTC on November 27, MSI recorded removal status 0 for
+  .205 and requested a deferred reboot for files in use. The transaction
+  ended at 06:08:42.069, 100 ms before the launcher logged Win32 109.
+  Earlier Application Error and WER records identified `tvnserver.exe`.
+  No owner exit code or protected native result was recovered. This
+  links the incident to the browser file-in-use case.
+
+- **Follow-up evidence** The server retained no event-log capture of the
+  owner's exit. A Windows pipe test produced 109 both with the owner alive
+  and after it exited. The development code records the exit code when
+  Windows can read it from the retained owner handle. The historical MSI
+  outcome remains unconfirmed.
+  [Incident evidence](../verification/2026-11-28-windows-owner-msi-and-support.md)
+
 - **Status** Open. The point where the owner process exited or lost the pipe
   is unverified.
 - **Observed** At 11:08:42 local time on NACH-ARH-SPEC-3, Windows 11 Pro 26H2
@@ -111,8 +175,45 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Recovered Setup can leave the independent Support service unavailable
 
+- **Reboot prerequisite on repeat maintenance** A regression with a
+  `reboot_required` Support receipt reproduced a misleading
+  `support_dependency_recovery_required` result on the same boot.
+  Development preserves `support_dependency_reboot_required` when Windows
+  reports a pending reboot or still has the boot recorded in the receipt.
+  A confirmed later boot with no pending reboot and both capabilities
+  installed proceeds to the existing signature verification. Ambiguous
+  boot evidence retains the recovery requirement. No branch retries FoD.
+
+- **Original workstation prerequisite** On November 28 a read of
+  C1-ARHIT-N's original records found a v2 `servicing` entry from
+  November 16 for the OpenSSH Server capability. Its operation directory
+  existed and contained zero entries. The Support install result from
+  the same second recorded `support_dependency_recovery_required`.
+  This matches the retained VM491 symptom. Neither receipt records
+  whether Windows rejected process creation.
+
+- **Development fix for a confirmed worker launch failure** Setup wrote
+  `servicing` before starting the Windows capability worker. When Windows
+  rejected `CreateProcess`, subsequent maintenance kept waiting for a
+  worker that had never existed. A Windows Job restriction reproduced
+  error 5. Setup now persists the specific launch error on a new operation.
+  A subsequent install or uninstall can act on that receipt after validating
+  its binding and the empty protected operation directory. A failure after
+  process creation, or a failure to persist the result, retains the hold.
+  VM491's existing receipt contains no launch outcome and remains unresolved.
+
 - **Status** Open. The affected upgrade and original install prerequisites
   need comparison.
+- **Lab evidence** On Windows 10 Pro 19045.6456, VM491's retained .205
+  servicing operation had no worker lock, baseline or completion record.
+  On Windows 11 Pro 26300.9974, VM492's .280 maintenance run returned
+  `support_dependency_changed` after the Microsoft Server FoD was added.
+  The installed OpenSSH client and server then had different file versions.
+  After the signed same-build cumulative update was reapplied and .280
+  ran again, Support 1.1.9 first registered on VM492. An administrator command succeeded
+  there and on the separately enrolled Windows 10 control, VM495.
+  Recovery of the original VM491 card remains open.
+  [Support recovery evidence](../verification/2026-11-28-windows-owner-msi-and-support.md)
 - **Observed** C1-ARHIT-N has acknowledged 3.2.277 and reports fresh WSS and
   active-user telemetry. Windows service lookup for `EndpointSupportAccess`
   returned 1060. Console has no current Support report. The existing
@@ -127,6 +228,36 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   exact remaining prerequisite. Preserve explicit Support access policies.
 
 ### Resumed native ownership can leave an accepted 3.2.205 upgrade on hold
+
+- **Windows device selection** A PostgreSQL regression reproduced a Windows
+  Setup picker error when inventory and the latest authenticated agent
+  reported different platforms. The development picker now uses the latest
+  instance for both platform and Core version, with inventory fallback for
+  legacy instances lacking a platform. Direct assignment rejects a known
+  non-Windows instance even when a previous Windows Observer is still fresh.
+  The same check applies before legacy preparation. If the platform
+  changes by the ordinary handoff, the affected preparation is blocked
+  individually and other devices continue. Existing recovery retains ownership.
+  A November 28 production read found seven Windows and two Linux instances
+  on Core .192. Their inventory platform agreed in all nine cases. Only
+  the Windows devices reported Setup Foundation .192.
+
+- **Production inventory, November 28 at 06:02 Yekaterinburg** Seven
+  nonretired Windows cards had last reported both Core and Foundation
+  3.2.192. Only A1-OHTRUD-S1W had an open, unexpired WSS session seen in
+  the previous three minutes. Independently, the production database
+  retained seven historical .192 to .205 assignments. Six were applied,
+  each with one installed event matching the target MSI hash. The seventh
+  was A2-OOG-N, described below. The inventory check issued no assignments.
+
+- **November 28 provider readback** The original A2-OOG-N assignment
+  ended with `native_failed_target_recovered`, Core/Foundation .205,
+  exit 21 and 182.387 seconds of connected observation. The card has
+  two installed-event acknowledgements, sequence 1 for .192 and
+  sequence 2 for .277. There is no .205 installed event. The exact
+  signed .192 and .205 Setup artifacts contain Observers 1.0.8 and
+  1.0.11 respectively. The historical auxiliary's result cannot serve as
+  acceptance of the later generic recovery code or its event outbox.
 
 - **Status** A2-OOG-N recovered through a signed, assignment-scoped auxiliary.
   General handling of adopted ownership remains open.
@@ -229,6 +360,21 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Offline Windows 10 lab can fail before the source uninstall callback
 
+- **Client lifetime** The PowerShell process that called MSI (PID 3936)
+  was still writing Windows events more than 30 seconds after SCM 7031.
+  The Proxmox task history contains no VM lifecycle operation during that
+  interval. The historical collection script omitted error 1601 and
+  event 1043. The maintained native wrapper already preserves the MSI
+  return value before aborting the compound transaction. What terminated
+  the Windows Installer service remains unknown.
+
+- **Follow-up evidence** VM490 System event 7031 records Windows Installer
+  terminating unexpectedly at 07:54:09.158152 UTC, in the same millisecond
+  that the .205 removal call returned 1601. The original MSI log and
+  Application 1040 bind that call to PowerShell PID 3936. Application 1043
+  followed about 30 seconds later. What terminated the service remains open.
+  [Incident evidence](../verification/2026-11-28-windows-owner-msi-and-support.md)
+
 - **Status** Open on the isolated Windows 10 Enterprise Evaluation 19045.2006
   fixture. Scope of the underlying Windows Installer error is unverified.
 - **Observed** An offline full clone of VM226 `primary205-accepted-offline`
@@ -251,6 +397,13 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   restoration using authentic evidence and keep unresolved outcomes held.
 
 ### Interrupted MSI can leave the source service registered without its service SID
+
+- **November 28 regression** A simulated SID change during the last SCM
+  startup configuration write allowed the source restorer to release the
+  native barriers. Development now rereads all three service SID types
+  after that write. The regression retains both barriers on mismatch
+  and verifies that a retry with the original protected SID record can
+  finish. The original MSI exit remains unknown. The change follows .280.
 
 - **Status** The source recovered on A2-OOG-N. Console closed the original
   3.2.277 assignment as failed at 14:27:10 local and released its slot.
@@ -299,6 +452,14 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### 3.2.277 Console qualification does not retain the verified Windows edition
 
+- **November 28 qualification check** VM495's .280 assignment completed
+  with six samples and zero user sensors. Tests on a disposable PostgreSQL
+  database exercised an otherwise complete qualification with fresh health
+  and a matching Windows source profile. A zero sensor count in the
+  assignment proof caused an authenticated qualification request to return
+  HTTP 409. The assignment stayed applied and no qualification or success
+  audit was written.
+
 - **Status** Coverage gap observed. Its relationship to the MSI exit is
   unverified.
 - **Observed** A2-OOG-N is Windows 10 Pro 22H2, build 19045.6456. Console
@@ -313,3 +474,14 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   source Foundation and base build with different Windows editions. The
   Console should display the profile actually verified when distinguishing
   qualified delivery from a new pilot.
+
+### Cards with identical inventory names look the same in the Full Setup picker
+
+- **Observed** A read-only query found multiple nonretired Windows cards
+  with both the same inventory hostname and the same enrollment display
+  name. Full Setup rendered identical option labels. The UUID below the
+  list became visible only after choosing a card.
+- **Development fix** The options for colliding labels now include their
+  full UUID. Regression coverage includes different letter case, repeated
+  spaces, missing hostnames and selecting the second card. The assignment
+  request carries the UUID of that card.
