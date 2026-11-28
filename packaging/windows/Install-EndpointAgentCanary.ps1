@@ -995,16 +995,36 @@ namespace EndpointInstallerBridge {
         private string taskKind;
         // These references are diagnostic only. Never wait for them or use
         // them to decide whether a native transaction can be finalized.
-        private Task<uint> diagnosticOld,diagnosticEnd,diagnosticAbort;
+        private sealed class OldCallObservation {
+            internal Task<uint> Call;
+            internal DateTimeOffset? ObservedAt;
+        }
+        private OldCallObservation diagnosticOld;
+        private Task<uint> diagnosticEnd,diagnosticAbort;
         private uint? diagnosticEndOwnerWait,diagnosticAbortOwnerWait;
         public int DiagnosticOwnerPid { get { return owner.Identity.Pid; } }
-        public uint? DiagnosticOldResult { get { return ObservedResult(diagnosticOld); } }
+        public uint? DiagnosticOldResult { get { return ObservedResult(diagnosticOld==null ? null : diagnosticOld.Call); } }
+        public DateTimeOffset? DiagnosticOldObservedAt { get {
+            var observation=diagnosticOld;
+            return observation!=null && observation.Call.Status==TaskStatus.RanToCompletion ? observation.ObservedAt : null;
+        } }
         public uint? DiagnosticEndResult { get { return ObservedResult(diagnosticEnd); } }
         public uint? DiagnosticAbortResult { get { return ObservedResult(diagnosticAbort); } }
         public uint? DiagnosticEndOwnerWait { get { return diagnosticEndOwnerWait; } }
         public uint? DiagnosticAbortOwnerWait { get { return diagnosticAbortOwnerWait; } }
         private static uint? ObservedResult(Task<uint> call) {
             return call!=null && call.Status==TaskStatus.RanToCompletion ? (uint?)call.Result : null;
+        }
+        private Task<uint> StartObservedOldCall(Func<uint> nativeCall,Func<DateTimeOffset> utcNow) {
+            var observation=new OldCallObservation();
+            observation.Call=Task.Run(()=>{
+                uint result=nativeCall();
+                try { observation.ObservedAt=utcNow(); }
+                catch (Exception) { } // Diagnostic clock failures cannot replace the native result.
+                return result;
+            });
+            diagnosticOld=observation;
+            return observation.Call;
         }
         private void ObserveEndOwnerWait(uint signal) {
             // Reuse the existing wait. Another wait could reset this event.
@@ -1167,8 +1187,7 @@ namespace EndpointInstallerBridge {
             if(reverse!=null)reverse.BeginRemovalScript();else policy.BeginOldScript();taskKind="old";
             string properties=reverse!=null ? "REMOVE=ALL ENDPOINT_STAGED_REMOVE=1 REBOOT=ReallySuppress ENDPOINT_INSTALLER_SESSION="+reverse.Removal.SessionId :
                 "REMOVE=ALL UPGRADINGPRODUCTCODE="+successor+" REBOOT=ReallySuppress ENDPOINT_INSTALLER_SESSION="+policy.OldPackage.SessionId;
-            task=Task.Run(()=>MsiInstallProductW(oldPath,properties));
-            diagnosticOld=task;
+            task=StartObservedOldCall(()=>MsiInstallProductW(oldPath,properties),()=>DateTimeOffset.UtcNow);
         }
         public void StartNewScript() {
             Ready();if(policy!=null)policy.BeginNewScript();else if(repair!=null)repair.BeginScript();else reverse.BeginRestorationScript();taskKind="new";
@@ -2689,6 +2708,12 @@ function Invoke-CompoundFoundationUpgrade {
                         $oldResult=$driver.DiagnosticOldResult
                         if ($null -ne $oldResult -and $oldResult -ne 0) {
                             $metrics=@{phase='compound-old-api-failure';owner_pid=$driver.DiagnosticOwnerPid;old_msi_result=$oldResult}
+                            try {
+                                $observedAt=$driver.DiagnosticOldObservedAt
+                                if ($observedAt -is [DateTimeOffset] -and $observedAt.Offset -eq [TimeSpan]::Zero) {
+                                    $metrics.old_msi_observed_at=$observedAt.ToString('o',[Globalization.CultureInfo]::InvariantCulture)
+                                }
+                            } catch {}
                             $guidPattern='^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$'
                             if ($NewBridge.Capability.compound.upgrade_id -cmatch $guidPattern) {
                                 $metrics.upgrade_id=$NewBridge.Capability.compound.upgrade_id
@@ -2717,10 +2742,19 @@ function Invoke-CompoundFoundationUpgrade {
         foreach ($bridge in $bridges) { [void]$bridge.Remove('NativeDriver') }
         if ($null -ne $driver) {
             try {
-                $script:InstallerPhaseMetrics.Add(@{phase='compound-native-api';owner_pid=$driver.DiagnosticOwnerPid;
+                $metrics=@{phase='compound-native-api';owner_pid=$driver.DiagnosticOwnerPid;
                     old_msi_result=$driver.DiagnosticOldResult;end_msi_result=$driver.DiagnosticEndResult;
                     end_owner_event_wait=$driver.DiagnosticEndOwnerWait;abort_msi_result=$driver.DiagnosticAbortResult;
-                    abort_owner_event_wait=$driver.DiagnosticAbortOwnerWait})
+                    abort_owner_event_wait=$driver.DiagnosticAbortOwnerWait}
+                if ($null -ne $metrics.old_msi_result) {
+                    try {
+                        $observedAt=$driver.DiagnosticOldObservedAt
+                        if ($observedAt -is [DateTimeOffset] -and $observedAt.Offset -eq [TimeSpan]::Zero) {
+                            $metrics.old_msi_observed_at=$observedAt.ToString('o',[Globalization.CultureInfo]::InvariantCulture)
+                        }
+                    } catch {}
+                }
+                $script:InstallerPhaseMetrics.Add($metrics)
             } catch {}
             if ($driver.HasNativeTransaction -or $null -ne $driver.PendingTask) {
                 Write-Warning 'RECOVERY_REQUIRED: native ownership remains unsettled'
