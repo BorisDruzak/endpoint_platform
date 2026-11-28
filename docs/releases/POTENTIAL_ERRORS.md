@@ -270,6 +270,15 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   each with one installed event matching the target MSI hash. The seventh
   was A2-OOG-N, described below. The inventory check issued no assignments.
 
+- **Terminal reports, November 28** The signed .205 release records a direct
+  .192 qualification on VM126 with `native0_sensor_source_verified`.
+  An offline replay used the seven original production terminal reports and
+  the current provider handler. Two exact deliveries of each report retained
+  its attempt, disposition and timestamps. All 14 deliveries with a changed
+  attempt or changed observation count were refused. No audit row was added.
+  These checks cover redelivery after the provider has committed the outcome.
+  [Signed .205 qualification](windows-3.2.205-production.json)
+
 - **November 28 provider readback** The original A2-OOG-N assignment
   ended with `native_failed_target_recovered`, Core/Foundation .205,
   exit 21 and 182.387 seconds of connected observation. The card has
