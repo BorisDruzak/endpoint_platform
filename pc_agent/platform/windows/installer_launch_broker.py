@@ -62,6 +62,19 @@ def spawn_phase(phase, session):
                             shell=False, close_fds=True, creationflags=0x08000000)
 
 
+def _exited_owner_error(process):
+    """The retained process handle has signalled. Its exit is diagnostic only."""
+    import pywintypes
+    import win32process
+
+    error = ValueError('LAUNCHER_PIPE_OWNER_EXITED')
+    try:
+        error.owner_exit_code = win32process.GetExitCodeProcess(process) & 0xffffffff
+    except pywintypes.error:
+        pass
+    return error
+
+
 class _OwnerBoundTransport(PipeTransport):
     """An idle launch pipe waits for data OR its exact owner's retained handle.
 
@@ -85,13 +98,22 @@ class _OwnerBoundTransport(PipeTransport):
             result = win32event.WaitForMultipleObjects(
                 (operation.hEvent, self.owner.process), False, 4 * 60 * 60 * 1000)
             if result != win32event.WAIT_OBJECT_0:
+                broken_read = None
                 try:
                     win32file.CancelIo(self.handle)
-                    win32file.GetOverlappedResult(self.handle, operation, True)
                 except pywintypes.error:
                     pass
+                else:
+                    try:
+                        win32file.GetOverlappedResult(self.handle, operation, True)
+                    except pywintypes.error as error:
+                        if error.winerror == 109:
+                            broken_read = error
                 if result == win32event.WAIT_OBJECT_0 + 1:
-                    raise ValueError('OWNER_AUTH_FAILED') from ValueError('LAUNCHER_PIPE_OWNER_EXITED')
+                    owner_error = _exited_owner_error(self.owner.process)
+                    if broken_read is not None:
+                        owner_error.__cause__ = broken_read
+                    raise ValueError('OWNER_AUTH_FAILED') from owner_error
                 _fail()
             size = win32file.GetOverlappedResult(self.handle, operation, False)
             self.owner.assert_alive()
@@ -104,7 +126,7 @@ class _OwnerBoundTransport(PipeTransport):
                 except pywintypes.error:
                     status = None
                 if status == win32event.WAIT_OBJECT_0:
-                    raise ValueError('LAUNCHER_PIPE_OWNER_EXITED') from error
+                    raise _exited_owner_error(self.owner.process) from error
                 if status == win32event.WAIT_TIMEOUT:
                     raise ValueError('LAUNCHER_PIPE_OWNER_ALIVE') from error
             raise

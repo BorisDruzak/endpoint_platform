@@ -44,6 +44,10 @@ def _exception_context(error):
     # Diagnostic evidence only. Never serialize arbitrary exception attributes,
     # filenames, identities, security descriptors or compared metadata values.
     try:
+        if code == 'LAUNCHER_PIPE_OWNER_EXITED':
+            exit_code = getattr(error, 'owner_exit_code', None)
+            if type(exit_code) is int and 0 <= exit_code < 2**32:
+                context['owner_exit_code'] = exit_code
         invariant = getattr(error, 'foundation_invariant', None)
         slot = getattr(error, 'foundation_slot_sha256', None)
         if (code == 'PROVENANCE_CONFLICT' and type(invariant) is str
