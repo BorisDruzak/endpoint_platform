@@ -585,8 +585,16 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   followed about 30 seconds later. What terminated the service remains open.
   [Incident evidence](../verification/2026-11-28-windows-owner-msi-and-support.md)
 
-- **Status** Open on the isolated Windows 10 Enterprise Evaluation 19045.2006
-  fixture. Scope of the underlying Windows Installer error is unverified.
+- **Status** Controlled restoration of .205 on VM490 is verified.
+  The signed restoration receipt and the stopped disk agree on the
+  original operation, all six archived journal hashes and the
+  `rolled-back` stage. Offline registry readback found .205 registered,
+  .277 absent and the three product services' startup settings restored.
+  Their SID types remained unrestricted in both disk views.
+  The earlier `switching` hold remains intact
+  in the pre-restoration snapshot. The final outcome of the interrupted
+  MSI transaction and what terminated Windows Installer remain unknown.
+  [Restoration receipt and disk comparison](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#verified-source-restoration-on-vm490)
 - **Observed** An offline full clone of VM226 `primary205-accepted-offline`
   ran the exact published 3.2.277 EXE with its installed 3.2.205 Browser Bridge
   alive. On VM490 the verbose log recorded 1601 at `InstallInitialize` and
