@@ -577,6 +577,14 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### 3.2.277 Console qualification does not retain the verified Windows edition
 
+- **Positive .281 Windows 10 Pro qualification** On VM500, the original
+  signed .280 source and signed .281 target ran with an active desktop.
+  Console persisted `Professional / 19045.6456` with the exact source
+  Core, Foundation and MSI digest after native exit 0, installation ACK 2,
+  and six connected samples with one sensor over 182.084 seconds.
+  VM495's earlier zero-sensor rejection remains the negative case.
+  [Exact qualification and Lab checkpoints](../verification/2026-11-28-windows-3.2.281-lab.md)
+
 - **Signed .281 Lab comparison** Both .280 source cards reached native
   exit 0 and ACK 3. Console qualified the Windows 11 Pro 26300.9974
   profile with one active sensor. Windows 10 Pro 19045.6456 had zero user
