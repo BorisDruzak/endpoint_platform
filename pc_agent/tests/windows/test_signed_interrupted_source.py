@@ -283,3 +283,107 @@ def test_source_recovery_retains_gate_if_sid_is_lost_during_startup_restore(sour
     assert case.sids == expected
     assert not case.child_path.exists()
     assert case.attempt['native_exit'] is None
+
+
+@pytest.mark.parametrize("mode", ["check", "restore"])
+@pytest.mark.parametrize(
+    ("scope_dmi", "reported", "accepted"),
+    [
+        ("clone", ["match"], True),
+        ("clone", ["foreign"], False),
+        ("clone", [], False),
+        ("clone", ["match", "match"], False),
+        ("clone", ["malformed"], False),
+        ("clone", ["zero"], False),
+        ("clone", ["ff"], False),
+        ("clone", ["undelimited"], False),
+        ("clone", ["match", "unavailable"], False),
+        ("clone", None, False),
+        ("zero", ["zero"], False),
+        ("ff", ["ff"], False),
+        ("invalid", ["match"], False),
+        (None, ["match"], False),
+        ("legacy", None, True),
+    ],
+)
+def test_signed_source_scope_enforces_clone_dmi_before_msi(
+    tmp_path, monkeypatch, mode, scope_dmi, reported, accepted,
+):
+    import json
+    import sys
+    from types import ModuleType
+
+    clone = "1244a9b5-1092-41a1-88f4-d3b8b8347035"
+    values = {
+        "match": clone.upper(),
+        "foreign": "7d13eaa2-5797-41aa-aa6e-556e2cfe87bb",
+        "malformed": "unknown",
+        "undelimited": clone.replace("-", ""),
+        "zero": "00000000-0000-0000-0000-000000000000",
+        "ff": "ffffffff-ffff-ffff-ffff-ffffffffffff",
+    }
+    queries = []
+
+    class ComError(Exception):
+        pass
+
+    def query(statement):
+        assert statement == "SELECT UUID FROM Win32_ComputerSystemProduct"
+        queries.append(statement)
+        if reported is None:
+            raise ComError("WMI unavailable")
+        for key in reported:
+            if key == "unavailable":
+                raise ComError("WMI enumeration unavailable")
+            yield SimpleNamespace(UUID=values[key])
+
+    def get_object(moniker):
+        assert moniker == r"winmgmts:\\.\root\cimv2"
+        return SimpleNamespace(ExecQuery=query)
+
+    client = ModuleType("win32com.client")
+    client.GetObject = get_object
+    module = ModuleType("win32com")
+    module.client = client
+    com_types = ModuleType("pywintypes")
+    com_types.com_error = ComError
+    monkeypatch.setitem(sys.modules, "win32com", module)
+    monkeypatch.setitem(sys.modules, "win32com.client", client)
+    monkeypatch.setitem(sys.modules, "pywintypes", com_types)
+
+    scope = {name: str(uuid4()) for name in ("operation", "attempt", "compound")}
+    scope["machine"] = "a" * 64
+    if scope_dmi != "legacy":
+        scope["dmi_uuid"] = clone if scope_dmi == "clone" else values.get(scope_dmi, scope_dmi)
+    (tmp_path / "interrupted-source-scope.json").write_text(json.dumps(scope), encoding="ascii")
+    monkeypatch.setattr(sys, "argv", ["restore-source", mode])
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    monkeypatch.setattr(restore, "has_verified_timestamp", lambda *_: True)
+    monkeypatch.setattr(restore, "_machine", lambda: scope["machine"])
+    monkeypatch.setattr(restore.WindowsUpdatePaths, "production", lambda: tmp_path)
+    identity = SimpleNamespace(value={"sid": "S-1-5-18"}, assert_alive=lambda: None, close=lambda: None)
+    monkeypatch.setattr(restore, "NativeIdentity", lambda *_: identity)
+    entered = []
+
+    @contextmanager
+    def transaction(_):
+        entered.append("mutex")
+        yield
+
+    def fake_restore(paths, actual, owner, *, apply):
+        assert (paths, actual, owner, apply) == (tmp_path, scope, identity, mode == "restore")
+        entered.append("restore")
+        return {}, {"service_states": {}}
+
+    monkeypatch.setattr(restore, "_windows_transaction", transaction)
+    monkeypatch.setattr(restore, "_restore", fake_restore)
+    monkeypatch.setattr(restore, "_start_source", lambda *_: None)
+    if accepted:
+        assert restore.main() == 0
+        assert entered == ["mutex", "restore"]
+        assert bool(queries) is (scope_dmi != "legacy")
+    else:
+        with pytest.raises(ValueError, match="RESTORE_DMI_"):
+            restore.main()
+        assert entered == []

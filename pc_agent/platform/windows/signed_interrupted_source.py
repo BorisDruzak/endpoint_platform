@@ -11,6 +11,7 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import sys
+from uuid import UUID
 
 from endpoint_contracts.runtime_payload import read_json
 from . import compound_upgrade_plan as compound, durable_state as durable
@@ -301,6 +302,40 @@ def _start_source(paths, operation, service_states):
     return recovery.restore_staged_companions(paths, operation)
 
 
+def _canonical_dmi_uuid(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = UUID(value)
+    except ValueError:
+        return None
+    canonical = str(parsed)
+    if canonical != value.lower() or parsed.int in {0, (1 << 128) - 1}:
+        return None
+    return canonical
+
+
+def _verify_dmi_uuid(expected):
+    _require(expected is not None and _canonical_dmi_uuid(expected) == expected, 'RESTORE_DMI_SCOPE_INVALID')
+    try:
+        from pywintypes import com_error
+        from win32com.client import GetObject
+    except ImportError:
+        raise ValueError('RESTORE_DMI_UNAVAILABLE') from None
+
+    try:
+        service = GetObject(r'winmgmts:\\.\root\cimv2')
+        rows = iter(service.ExecQuery('SELECT UUID FROM Win32_ComputerSystemProduct'))
+        row = next(rows, None)
+        actual = _canonical_dmi_uuid(row.UUID) if row is not None else None
+        end = object()
+        ambiguous = next(rows, end) is not end
+    except (com_error, AttributeError, OSError, TypeError, ValueError):
+        raise ValueError('RESTORE_DMI_UNAVAILABLE') from None
+    _require(actual is not None and not ambiguous, 'RESTORE_DMI_UNAVAILABLE')
+    _require(actual == expected, 'RESTORE_DMI_CHANGED')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('mode', choices=('check', 'restore'))
@@ -309,6 +344,8 @@ def main():
              'RESTORE_SIGNED_IMAGE_REQUIRED')
     scope = read_json((Path(sys._MEIPASS) / 'interrupted-source-scope.json').read_bytes(), _LIMIT)
     _require(_machine() == scope['machine'], 'RESTORE_MACHINE_CHANGED')
+    if 'dmi_uuid' in scope:
+        _verify_dmi_uuid(scope['dmi_uuid'])
     for name in ('operation', 'attempt', 'compound'):
         compound._uuid(scope[name])
     paths = WindowsUpdatePaths.production()
