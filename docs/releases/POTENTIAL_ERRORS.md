@@ -172,6 +172,15 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Lost launcher pipe can leave a Windows 11 upgrade without an MSI result
 
+- **Signed .281 on the affected Windows 11 build** On an offline copy of
+  the installed .205 source on Windows 11 Pro 26300.9974, preflight
+  reported `LEGACY_BROWSER_ACTIVE` with a single installed Browser Bridge,
+  then `READY_FOR_SETUP_UPGRADE` after its normal exit. Ordinary quiet
+  Setup with the Bridge running recorded `PREFLIGHT_FAILED` with code 70.
+  This verifies prevention for the observed file-in-use condition. The
+  cause of the original pipe loss remains open.
+  [Windows 11 Bridge trial](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#windows-11-browser-bridge-preflight)
+
 - **Original .277 event format** The signed installer host could report
   the broken read as Win32 109. Its event 1001 did not contain the owner
   exit code or exit timestamp. The PID and time in the event header
