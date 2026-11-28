@@ -66,3 +66,59 @@ if($wrong.connected){throw 'wrong version accepted as connected'}
     script = Path(__file__).parents[2] / 'packaging/windows/EndpointSetupUpdater.ps1'
     result = subprocess.run(['powershell.exe', '-NoProfile', '-File', str(harness), str(script), str(tmp_path)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell observation')
+def test_observation_only_returns_fresh_soak_without_job_or_sample_writes(tmp_path):
+    harness = tmp_path / 'readonly-soak.ps1'
+    harness.write_text(r"""
+param($Script,$Root)
+$ErrorActionPreference='Stop'
+$tokens=$null;$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($Script,[ref]$tokens,[ref]$errors)
+if($errors.Count){throw 'Observer parse failed'}
+$observe=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Observe-InstalledRuntime'},$true)
+Invoke-Expression $observe.Extent.Text
+$script:ProgramData=$Root
+$script:SaveCalls=0;$script:SampleCalls=0;$script:Reads=0;$script:Cpu=0.0
+$script:Created=[DateTime]::UtcNow
+function Get-CimInstance($ClassName){
+ if($ClassName -ceq 'Win32_ComputerSystem'){return @{NumberOfLogicalProcessors=2}}
+ return [pscustomobject]@{Name='EndpointAgent';ProcessId=100}
+}
+function Get-CompanionEvidence{return @()}
+function Get-Process{
+ $script:Cpu+=0.0001
+ return @{Id=101;CPU=$script:Cpu;StartTime=$script:Created}
+}
+function Start-Sleep{Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds 40}
+function Read-BoundedJson{
+ $script:Reads++
+ return @{version='3.2.205';agent_state='running';endpoint_state='connected';observed_at=[DateTimeOffset]::UtcNow.ToString('o')}
+}
+function Get-JobRoot{return $Root}
+function Write-PrivateJson($path,$data){
+ if($path -cne (Join-Path $Root 'observation.json') -or $data.Count -ne ($script:SampleCalls+1)){throw 'unexpected observation sample write'}
+ $script:SampleCalls++
+}
+function Save-Job($job){
+ if($job.soak.samples -ne 6){throw 'saved job has no completed observation'}
+ $script:SaveCalls++
+}
+$cached=@{duration_seconds=200;samples=6;services_stable=$true;companions_stable=$true;connected=$true}
+$job=[pscustomobject]@{soak=$cached;release=@{version='3.2.205'};assignment_id='test'}
+$observed=Observe-InstalledRuntime $job -ObservationOnly
+if($script:SampleCalls -or $script:SaveCalls -or ![object]::ReferenceEquals($job.soak,$cached)){throw 'read-only observation wrote state'}
+if($script:Reads -ne 6 -or $observed.samples -ne 6 -or $observed.sensor_count -ne 1 -or !$observed.connected -or
+   !$observed.services_stable -or !$observed.companions_stable -or
+   $observed.sensor_cpu_percent_max -le 0 -or $observed.sensor_cpu_percent_max -ge 1){throw 'expected a fresh measured soak with fractional CPU'}
+$saved=Observe-InstalledRuntime $job '3.2.205'
+if($script:SampleCalls -ne 6 -or $script:SaveCalls -ne 1 -or $script:Reads -ne 12 -or
+   ![object]::ReferenceEquals($job.soak,$saved)){throw 'ordinary observation no longer persists its samples and result'}
+""", encoding='utf-8')
+    script = Path(__file__).parents[2] / 'packaging/windows/EndpointSetupUpdater.ps1'
+    result = subprocess.run(
+        ['powershell.exe', '-NoProfile', '-File', str(harness), str(script), str(tmp_path)],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

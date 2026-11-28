@@ -1456,10 +1456,10 @@ function Complete-NativeJob($job,[string]$setup){
   $script:Stage='server_acceptance';Send-Progress $job 'applied' $proof 'setup_post_restart_confirmed'
  }
 }
-function Observe-InstalledRuntime($job,[string]$expectedVersion,$companionContext=$null){
+function Observe-InstalledRuntime($job,[string]$expectedVersion,$companionContext=$null,[switch]$ObservationOnly){
  # Source recovery always starts a new observation epoch. A target-version
  # cache from a previous observation cannot stand in for the surviving source.
- if(!$expectedVersion -and $job.soak -and $job.soak.duration_seconds -ge 180 -and $job.soak.samples -ge 6 -and $job.soak.services_stable -and $job.soak.companions_stable -and $job.soak.connected){return $job.soak}
+ if(!$ObservationOnly -and !$expectedVersion -and $job.soak -and $job.soak.duration_seconds -ge 180 -and $job.soak.samples -ge 6 -and $job.soak.services_stable -and $job.soak.companions_stable -and $job.soak.connected){return $job.soak}
  if(!$expectedVersion){$expectedVersion=$job.release.version}
  $strictCompanions=($null -ne $companionContext)
  if($null -eq $companionContext){$companionContext=$job}
@@ -1492,12 +1492,15 @@ function Observe-InstalledRuntime($job,[string]$expectedVersion,$companionContex
   }catch{$companionsStable=$false}
   $status=Read-BoundedJson (Join-Path $script:ProgramData 'Endpoint Platform\Tray\agent-status.json') 65536
   if(!$status -or $status.version -cne $expectedVersion -or $status.agent_state -cne 'running' -or $status.endpoint_state -cne 'connected' -or ([DateTimeOffset]::UtcNow-[DateTimeOffset]::Parse($status.observed_at)).TotalSeconds -gt 90){$connected=$false}
-  $samples+=@{elapsed_seconds=[Math]::Round($elapsed,3);sensor_count=$count;sensor_cpu_percent=[Math]::Round($percent,4);utc=[DateTime]::UtcNow.ToString('o')}
-  Write-PrivateJson (Join-Path (Get-JobRoot $job.assignment_id) 'observation.json') $samples
+  if(!$ObservationOnly){
+   $samples+=@{elapsed_seconds=[Math]::Round($elapsed,3);sensor_count=$count;sensor_cpu_percent=[Math]::Round($percent,4);utc=[DateTime]::UtcNow.ToString('o')}
+   Write-PrivateJson (Join-Path (Get-JobRoot $job.assignment_id) 'observation.json') $samples
+  }
   $previous=$next;$last=$elapsed
  }
- $job.soak=[ordered]@{duration_seconds=[Math]::Round($clock.Elapsed.TotalSeconds,3);samples=6;sensor_count=$count;sensor_cpu_percent_max=[Math]::Round($maximum,4);services_stable=$stable;companions_stable=$companionsStable;connected=$connected};Save-Job $job
- return $job.soak
+ $soak=[ordered]@{duration_seconds=[Math]::Round($clock.Elapsed.TotalSeconds,3);samples=6;sensor_count=$count;sensor_cpu_percent_max=[Math]::Round($maximum,4);services_stable=$stable;companions_stable=$companionsStable;connected=$connected}
+ if(!$ObservationOnly){$job.soak=$soak;Save-Job $job}
+ return $soak
 }
 function Save-ClientStatus([string]$code,$job=$null,[int]$line=0){
  if(!(Test-Path -LiteralPath $script:StateRoot)){return}
