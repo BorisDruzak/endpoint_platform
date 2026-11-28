@@ -336,6 +336,16 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Resumed native ownership can leave an accepted 3.2.205 upgrade on hold
 
+- **Verified on one Lab attempt, VM516/517** After one reboot, the signed
+  Lab recovery tool persisted the original Setup exit 21 and its Windows
+  exit timestamp in the Observer job. The same .205 operation reached
+  accepted sequence 7. The provider committed its installed event once as
+  ACK 2, closed the original assignment as `failed / native_failed_target_recovered`
+  and released the slot. Readback found zero active Setup, preparation and
+  Core slots. The historical provider report remains available alongside
+  the operator audit. This result applies to the separate Lab recovery tool.
+  [Same-attempt evidence](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#one-interrupted-192-to-205-attempt-on-vm516)
+
 - **Separate Lab recovery tool** A timestamped, attempt-bound script now
   verifies the original exit and adoption, delivers an existing exact
   .205 installation event, and requires its ACK before attempting slot
@@ -346,7 +356,7 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   restart at `switching` left .192 installed. Setup wrote its diagnostic
   21 before shutdown, but the Observer retained no outer process exit.
   VM509 retained the slot and only the source .192 installation ACK.
-  The three acceptance conditions still lack a single positive Lab run.
+  Neither of those two attempts met all three acceptance conditions.
   [Fresh attempt](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#one-fresh-192-to-205-attempt-on-vm508)
   [Build and verification](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#standalone-lab-recovery-for-the-205-target)
 
@@ -657,6 +667,14 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   restoration using authentic evidence and keep unresolved outcomes held.
 
 ### Clean .205 Setup can leave a native continuation before first enrollment
+
+- **Development fix** First-install continuation now retains the original
+  installed event before releasing its fence. A crash and retry reproduced
+  the same unbound event exactly once. Normal Setup then resumed the
+  original enrollment after claim approval without another MSI run.
+  Verification covers local fixtures. The historical .205 on VM514 predates
+  this change.
+  [Recovery and enrollment regression](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#first-enrollment-after-a-clean-native-continuation)
 
 - **Observed on VM511** Windows 11 Pro 26300.9974 in Audit Mode ran the
   original signed .205 on a new private Lab provider. Windows Installer
