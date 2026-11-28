@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+from threading import RLock
 import time
 
 from .disk_readiness import MAX_ARTIFACT_BYTES, MAX_EXPANDED_BYTES
@@ -21,6 +22,8 @@ from .disk_readiness import MAX_ARTIFACT_BYTES, MAX_EXPANDED_BYTES
 UPGRADE_CODE = "{D4F3045C-51CF-49D9-AF9C-3AEBF206ED1F}"
 _GUID = re.compile(r"^\{[0-9A-F-]{36}\}$")
 _MAX_ROWS = 10_000
+_INSTALLUILEVEL_NONE = 2
+_MSI_UI_LOCK = RLock()
 
 
 class MsiCostError(OSError):
@@ -109,21 +112,29 @@ class _NativeMsi:
         ole.CoInitializeEx.argtypes, ole.CoInitializeEx.restype = [ctypes.c_void_p, wintypes.DWORD], ctypes.c_long
         ole.CoUninitialize.argtypes, ole.CoUninitialize.restype = [], None
         ole.CoInitializeEx(None, 2)
-        handle = wintypes.UINT()
-        opened = False
         try:
-            open_package = self.api("MsiOpenPackageExW", [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.UINT)])
-            if open_package(str(path), 1, ctypes.byref(handle)):
-                raise MsiCostError()
-            opened = True
-            action = self.api("MsiDoActionW", [wintypes.UINT, wintypes.LPCWSTR])
-            for name in ("CostInitialize", "FileCost", "CostFinalize"):
-                if action(handle.value, name):
-                    raise MsiCostError()
-            yield handle.value
+            # Even a restricted costing handle can display Installer dialogs.
+            # The UI level is process-wide. Keep the existing owner HWND and
+            # serialize the whole session through closing the native handle.
+            with _MSI_UI_LOCK:
+                set_ui = self.api("MsiSetInternalUI", [wintypes.UINT, ctypes.c_void_p])
+                previous_ui = set_ui(_INSTALLUILEVEL_NONE, None)
+                try:
+                    handle = wintypes.UINT()
+                    open_package = self.api("MsiOpenPackageExW", [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.UINT)])
+                    if open_package(str(path), 1, ctypes.byref(handle)):
+                        raise MsiCostError()
+                    try:
+                        action = self.api("MsiDoActionW", [wintypes.UINT, wintypes.LPCWSTR])
+                        for name in ("CostInitialize", "FileCost", "CostFinalize"):
+                            if action(handle.value, name):
+                                raise MsiCostError()
+                        yield handle.value
+                    finally:
+                        self.api("MsiCloseHandle", [wintypes.UINT])(handle.value)
+                finally:
+                    set_ui(previous_ui, None)
         finally:
-            if opened:
-                self.api("MsiCloseHandle", [wintypes.UINT])(handle.value)
             ole.CoUninitialize()
 
     def component(self, product, guid):
