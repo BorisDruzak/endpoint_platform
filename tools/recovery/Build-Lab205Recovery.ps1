@@ -8,7 +8,6 @@ param(
     [ValidateSet('Lab497','Lab508','Lab516')][string]$Environment = 'Lab497'
 )
 $ErrorActionPreference = 'Stop'
-if (!$ObserverSource) { $ObserverSource = Join-Path $PSScriptRoot '../../packaging/windows/EndpointSetupUpdater.ps1' }
 $provided = @('Assignment','Attempt','Operation' | Where-Object { $PSBoundParameters.ContainsKey($_) })
 if (!$provided.Count) {
     if ($Environment -ne 'Lab497') { throw 'LAB_BUILD_SCOPE_REQUIRES_ALL_IDS' }
@@ -24,7 +23,14 @@ foreach ($id in @($Assignment,$Attempt,$Operation)) {
 
 # This builder only copies static definitions from the reviewed Observer source.
 $revision = 'eb4eaf00cd5b16c24edd02e9559ebd6b56e4e05c'
-$source = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $ObserverSource)).Replace("`r`n","`n")
+if ($ObserverSource) {
+    $source = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $ObserverSource)).Replace("`r`n","`n")
+} else {
+    # This ASCII-only historical script may differ from today's Observer.
+    $lines = & git --no-replace-objects -C "$PSScriptRoot/../.." show "${revision}:packaging/windows/EndpointSetupUpdater.ps1"
+    if ($LASTEXITCODE -ne 0) { throw 'LAB_OBSERVER_SOURCE_UNAVAILABLE' }
+    $source = ($lines -join "`n") + "`n"
+}
 $sha = [Security.Cryptography.SHA256]::Create()
 try { $digest = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($source))).Replace('-','').ToLowerInvariant() }
 finally { $sha.Dispose() }

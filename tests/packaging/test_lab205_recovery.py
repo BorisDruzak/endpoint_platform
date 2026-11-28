@@ -113,6 +113,11 @@ def test_build_profiles_seal_the_default_case_and_exact_ack_lineage(tmp_path):
     default, result = build("default")
     assert result.returncode == 0, result.stdout + result.stderr
     assert sha256(default.read_bytes()).hexdigest() == "742df097d7a979af74d1d8d3f1f9eeba5878275cd054448f1a8ebab5476850cd"
+    changed_source = tmp_path / "changed-observer.ps1"
+    changed_source.write_text("# Different source\n", encoding="ascii")
+    mismatched, result = build("mismatched", "-ObserverSource", str(changed_source))
+    assert result.returncode != 0 and not mismatched.exists()
+    assert "LAB_OBSERVER_SOURCE_DIGEST_MISMATCH" in result.stderr
     missing, result = build("missing", "-Environment", "Lab508")
     assert result.returncode != 0 and not missing.exists()
     assert "LAB_BUILD_SCOPE_REQUIRES_ALL_IDS" in result.stderr
