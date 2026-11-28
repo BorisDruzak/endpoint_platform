@@ -12,6 +12,112 @@ from endpoint_contracts.setup_updates import SetupProgressV1
 SCRIPT = Path(__file__).resolve().parents[2] / 'packaging/windows/EndpointSetupUpdater.ps1'
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell5.1 audit correlation')
+@pytest.mark.parametrize('scenario', ['exact', 'zero', 'signed-exit', 'missing-start', 'other-image', 'pid-reuse', 'later-boot',
+                                     'duplicate-exit', 'bad-status', 'stale-start', 'log-cleared',
+                                     'audit-dropped', 'kernel-boundary'])
+def test_exit_recovery_requires_unambiguous_security_process_audit(tmp_path, scenario):
+    harness = tmp_path / 'audit.ps1'
+    harness.write_text(r'''
+param($Script,$Scenario)
+$ErrorActionPreference='Stop';$tokens=$null;$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($Script,[ref]$tokens,[ref]$errors)
+if($errors.Count){throw 'source parse failed'}
+foreach($f in $ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)){
+    Invoke-Expression $f.Extent.Text
+}
+$setup='C:\ProgramData\EndpointPlatformSetupUpdates\jobs\operation\Setup.exe'
+$parent='C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+$created=[DateTimeOffset]'2026-11-28T11:36:05.0000000Z'
+$boot=@{id=4608;record=10;time=$created.AddMinutes(-5);source='Microsoft-Windows-Security-Auditing'}
+$start=@{id=4688;record=20;time=$created.AddMilliseconds(15);path=$setup;parent=$parent;process_id=600;
+    sid='S-1-5-18';logon='0x3e7';source='Microsoft-Windows-Security-Auditing'}
+$exit=@{id=4689;record=22;time=$created.AddSeconds(95);path=$setup;process_id=600;
+    sid='S-1-5-18';logon='0x3e7';status='0x15';source='Microsoft-Windows-Security-Auditing'}
+$records=@($start,$exit)
+$nextBoot=$null
+switch($Scenario){
+    'zero' {$exit.status='0x0'}
+    'signed-exit' {$exit.status='0xc0000005'}
+    'missing-start' {$records=@($exit)}
+    'other-image' {$exit.path='C:\Other\Setup.exe'}
+    'pid-reuse' {$other=$start.Clone();$other.record=21;$other.time=$created.AddSeconds(20);$records=@($start,$other,$exit)}
+    'later-boot' {$other=$boot.Clone();$other.record=21;$other.time=$created.AddSeconds(20);$records=@($start,$other,$exit)}
+    'duplicate-exit' {$other=$exit.Clone();$other.record=23;$records=@($start,$exit,$other)}
+    'bad-status' {$exit.status='21'}
+    'stale-start' {$start.time=$created.AddSeconds(2)}
+    'log-cleared' {$records=@($start,@{id=1102;record=21;time=$created.AddSeconds(20)},$exit)}
+    'audit-dropped' {$records=@($start,@{id=1101;record=21;time=$created.AddSeconds(20)},$exit)}
+    'kernel-boundary' {$nextBoot=$created.AddSeconds(94)}
+}
+$parsed=[pscustomobject]@{Id=4689;RecordId=22;TimeCreated=$created.UtcDateTime;ProviderName=$exit.source}
+$parsed|Add-Member ScriptMethod ToXml {
+    return '<Event><EventData><Data Name="ProcessId">0x258</Data><Data Name="Status">0x15</Data><Data Name="CommandLine">private</Data></EventData></Event>'
+}
+$projection=ConvertFrom-SetupAuditEvent $parsed
+if($projection.process_id -ne 600 -or $projection.status -cne '0x15' -or $projection.ContainsKey('CommandLine')){
+    throw 'unexpected Windows event projection'
+}
+$out=Find-SetupAuditExit 600 $created $setup $parent $boot $records $nextBoot
+if($Scenario -cin @('exact','zero','signed-exit')){
+    $code=@{'exact'=21;'zero'=0;'signed-exit'=-1073741819}[$Scenario]
+    if($out.code -ne $code -or $out.ended -cne $exit.time.UtcDateTime.ToString('o')){throw 'missing real exit'}
+}elseif($null -ne $out){throw 'ambiguous evidence accepted'}
+''', encoding='ascii')
+    result = subprocess.run(
+        ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(harness), str(SCRIPT), scenario],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell5.1 durable observer journal')
+@pytest.mark.parametrize('case', ['restored', 'restored_held', 'same_path_wrong_marker', 'save_error'])
+def test_audited_exit_uses_the_original_launch_marker_and_saves_only_verified_result(tmp_path, case):
+    harness = tmp_path / 'restore-exit.ps1'
+    harness.write_text(r'''
+param($Script,$Root,$Case)
+$ErrorActionPreference='Stop';$tokens=$null;$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($Script,[ref]$tokens,[ref]$errors)
+foreach($f in $ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)){
+    Invoke-Expression $f.Extent.Text
+}
+$script:StateRoot=$Root
+function Assert-AdministrativePath($Path){}
+function Read-AdministrativeRecord($Path){Read-BoundedJson $Path}
+function Assert-SignedFile($Path,$Sha){if($Sha -cne ('a'*64)){throw 'invalid fixture identity'}}
+function Get-SetupAuditTimeline { $script:queries++; return @{boot=@{};records=@()} }
+function Find-SetupAuditExit { return @{code=21;ended='2026-11-28T11:37:40.0000000Z'} }
+if($Case -ceq 'save_error'){function Save-Job($job){throw 'cannot save'}}
+$script:queries=0
+$assignment='c2153a16-af63-41c2-905b-62f751452f31'
+$attempt='4919d033-95fc-434f-8e43-ed0623e9aaba'
+$phase=if($Case -ceq 'restored_held'){'recovery_required'}else{'installing'}
+$job=[pscustomobject]@{assignment_id=$assignment;attempt_id=$attempt;phase=$phase;release=@{sha256=('a'*64)};
+    native_started=$true;native_pid=600;native_created='2026-11-28T11:36:05.0000000Z';native_exit=$null;native_ended=$null}
+$dir=Get-JobRoot $assignment;New-Item -ItemType Directory -Force $dir|Out-Null
+$setup=Join-Path $dir 'Setup.exe'
+[IO.File]::WriteAllText($setup,'inert')
+$marker=@{assignment_id=$assignment;attempt_id=$attempt;sha256=('a'*64);utc='2026-11-28T11:36:03.0000000Z'}
+if($Case -ceq 'same_path_wrong_marker'){$marker.attempt_id=$assignment}
+Write-PrivateJson (Join-Path $dir 'native-started.json') $marker
+$out=Restore-RecordedNativeExit $job $setup
+$saved=Read-BoundedJson (Join-Path $dir 'job.json')
+if($Case -cin @('restored','restored_held')){
+    if(!$out -or $script:queries -ne 1 -or $saved.native_exit -ne 21 -or $saved.native_ended -cne '2026-11-28T11:37:40.0000000Z'){
+        throw 'missing persisted audit result'
+    }
+    if(($saved.native_exit_hold_preserved -ceq $true) -ne ($Case -ceq 'restored_held')){throw 'hold classification changed'}
+}elseif($out -or $saved -or $null -ne $job.native_exit -or $job.native_ended -or
+        ($Case -ceq 'same_path_wrong_marker' -and $script:queries -ne 0)){throw 'invalid result saved'}
+''', encoding='ascii')
+    result = subprocess.run(
+        ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(harness), str(SCRIPT), str(tmp_path), case],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell5.1 file journal')
 @pytest.mark.parametrize('fault', ['ack_loss', 'private_changed', 'native_failed',
                                   'profile_block', 'profile_block_ack_loss', 'profile_block_wrong_attempt',
