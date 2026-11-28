@@ -172,6 +172,12 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Lost launcher pipe can leave a Windows 11 upgrade without an MSI result
 
+- **Launcher replies** In development a failed write on the launch
+  pipe also records the state of its owner. Closing a real Windows pipe
+  produced 232 on write and 109 on read. In both cases the diagnostic
+  retained the original Windows error and the signalled owner's exit time.
+  [Write and read tests](../verification/2026-11-28-windows-109-1601-and-192-to-205.md)
+
 - **Owner exit timing in development** When the retained owner handle
   signals, Setup can now record the Windows process exit timestamp alongside
   the observed exit code and broken read. This distinguishes the time of
@@ -308,6 +314,14 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   observation confirmed advancing UserSensor and activity timestamps
   over 185.726 seconds on the same .205 WSS session.
   [Assignment, ownership and ACK timeline](../verification/2026-11-28-windows-109-1601-and-192-to-205.md)
+
+- **Matched source and terminal snapshots** A read-only comparison verified
+  the original Setup launch marker, recovery owner record and exact grant,
+  completion, capability, capture and selectors. The .205 job last recorded
+  `trial` with no outer exit or end time. Its MSI completion retained the
+  original owner. A terminal report requiring outer exit 21 remains
+  inapplicable to this attempt.
+  [Offline snapshot receipt](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#read-only-verification-of-the-source-and-terminal-snapshots)
 
 - **Lab evidence checked for .281** VM126 supplied the original direct
   .192-to-.205 qualification and has no retained snapshot. VM143 retains
@@ -458,6 +472,12 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Offline Windows 10 lab can fail before the source uninstall callback
 
+- **Signed prevention on the VM490 source profile** On a fresh offline
+  .205 clone of the same Windows build, both .280 and .281 preflights
+  returned `LEGACY_BROWSER_ACTIVE` with only the installed Bridge running.
+  Both returned `READY_FOR_SETUP_UPGRADE` after it exited normally.
+  [Four signed preflight observations](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#signed-preflight-with-a-single-installed-browser-bridge)
+
 - **Matched .277 Lab repeat** On VM499 the retained handle to the Windows
   Installer service process recorded exit `0xC000013A` about 5 ms before
   SCM event 7031. Setup returned 21 and the protected native exit remained
@@ -508,7 +528,15 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   Application event 1043 recorded error 5 while ending the transaction.
   Setup and the watchdog recovery returned 21. The original fence remained
   `msi-starting`. MSI still reported source 3.2.205 installed and target
-  3.2.277 absent. The lab trial stopped before the A2-OOG-N file-in-use event.
+  3.2.277 absent. VM490 also encountered a file in use. During
+  `InstallValidate` Restart Manager identified the installed Browser Bridge
+  (PID 3404). Its service-side shutdown request returned 351 after 30.266
+  seconds. The MSI client returned 1601 another 16 ms later, before the
+  source MSI dispatched `InstallerOwnerEnter`. A2-OOG-N reached source
+  removal status 0 and a deferred-reboot event. VM490 Application
+  records 666 and 679 report Bridge PID 3404 running with a stop error.
+  The cause of the Windows Installer service termination remains open.
+  [Original MSI sequence](../verification/2026-11-28-windows-109-1601-and-192-to-205.md)
   [Windows Installer initialization errors](https://learn.microsoft.com/en-us/windows/win32/msi/initialization-errors)
 - **Evidence** The VM was shut down with its journals intact. The signed
   Setup output, sanitized MSI log observations and recovery task receipt are
