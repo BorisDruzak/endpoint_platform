@@ -331,10 +331,43 @@ def test_unit_suite_blocks_native_operator_servicing_without_an_adapter():
         ops.install((SERVER,))
 
 
+@pytest.mark.parametrize(('saved_boot', 'current', 'server', 'expected'), [
+    ('2026-11-27T00:00:00.0000000Z', {'boot_id': '2026-11-27T00:00:00.0000000Z', 'pending': False},
+     'NotPresent', 'reboot_required'),
+    ('2026-11-27T00:00:00.0000000Z', {'boot_id': '2026-11-27T01:00:00.0000000Z', 'pending': True},
+     'Installed', 'reboot_required'),
+    (None, {'boot_id': '2026-11-27T01:00:00.0000000Z', 'pending': True}, 'Installed', 'reboot_required'),
+    (None, {'boot_id': '2026-11-27T01:00:00.0000000Z', 'pending': False}, 'Installed', 'recovery_required'),
+    ('unknown', {'boot_id': '2026-11-27T01:00:00.0000000Z', 'pending': False}, 'Installed', 'recovery_required'),
+    ('2026-11-27T00:00:00.0000000Z', {'boot_id': '2026-11-27T01:00:00.0000000Z', 'pending': False},
+     'NotPresent', 'recovery_required'),
+    ('2026-11-27T00:00:00.0000000Z', {'boot_id': '2026-11-27T01:00:00.0000000Z', 'pending': 0},
+     'Installed', 'recovery_required'),
+    ('2026-11-27T01:00:00.0000000Z', {'boot_id': '2026-11-27T00:00:00.0000000Z', 'pending': False},
+     'Installed', 'recovery_required'),
+])
+def test_known_reboot_receipt_retains_precise_diagnostic_without_reinstall(saved_boot, current, server, expected):
+    fod = object.__new__(module().WindowsFOD)
+    fod.boot_state = lambda: current
+    previous = {'schema_version': 2, 'state': 'reboot_required', 'capabilities': [SERVER]}
+    if saved_boot is not None:
+        previous['boot_id'] = saved_boot
+    ops = Servicing({CLIENT: 'Installed', SERVER: server}, previous=previous)
+    ops.reboot_state = fod.reboot_state
+
+    with pytest.raises(ValueError, match='^support_dependency_' + expected + '$'):
+        module().ensure_inbox_openssh(ops)
+    assert ops.receipt is previous
+    assert ops.events == ['query']
+
+
 def test_known_reboot_completion_can_revalidate_without_replaying_fod():
     ops = Servicing({CLIENT: 'Installed', SERVER: 'Installed'}, previous={
-        'schema_version': 1, 'state': 'reboot_required', 'capabilities': [SERVER]})
-    ops.reboot_completed = lambda old: True
+        'schema_version': 1, 'state': 'reboot_required', 'capabilities': [SERVER],
+        'boot_id': '2026-11-27T00:00:00.0000000Z'})
+    fod = object.__new__(module().WindowsFOD)
+    fod.boot_state = lambda: {'boot_id': '2026-11-27T01:00:00.0000000Z', 'pending': False}
+    ops.reboot_state = fod.reboot_state
     assert module().ensure_inbox_openssh(ops)['profile'] == module().PROFILE
     assert ops.receipt['state'] == 'complete'
     assert not any(isinstance(e, tuple) and e[0] == 'install' for e in ops.events)

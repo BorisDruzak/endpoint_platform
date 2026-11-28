@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 from copy import deepcopy
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ from endpoint_contracts.runtime_payload import read_json
 PROFILE = 'windows-openssh-fod-v1'
 CAPABILITIES = ('OpenSSH.Client~~~~0.0.1.0', 'OpenSSH.Server~~~~0.0.1.0')
 ROLES = {'ssh': 'ssh.exe', 'sshd': 'sshd.exe', 'keygen': 'ssh-keygen.exe'}
+_BOOT_ID = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7}Z')
 _UNINSTALL_TERMINAL = frozenset({'complete', 'failed', 'reboot_required', 'conflict', 'installed_unverified'})
 
 # Exact local PersistentStore snapshots observed after OpenSSH Server FoD Add.
@@ -112,10 +114,14 @@ def ensure_inbox_openssh(ops, *, unavailable_fallback=None):
         dependencies=ops.verify()
         ops.write_receipt(dict(previous,state='complete'))
         return dependencies
-    if (previous and previous.get('state')=='reboot_required' and not missing
-            and getattr(ops,'reboot_completed',lambda old:False)(previous)):
-        dependencies=ops.verify()
-        ops.write_receipt(dict(previous,state='complete'))
+    if previous and previous.get('state') == 'reboot_required':
+        reboot = ops.reboot_state(previous)
+        if reboot == 'pending':
+            raise ValueError('support_dependency_reboot_required')
+        if reboot != 'completed' or missing:
+            raise ValueError('support_dependency_recovery_required')
+        dependencies = ops.verify()
+        ops.write_receipt(dict(previous, state='complete'))
         return dependencies
     adopting = bool(previous and previous.get('schema_version') == 2 and previous.get('state') == 'servicing')
     if previous and previous.get('state') not in {'complete', 'failed'} and not adopting:
@@ -380,14 +386,29 @@ $pending=(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component B
 @{boot_id=$boot;pending=[bool]$pending}|ConvertTo-Json -Compress
 ''')
 
-    def reboot_completed(self,previous):
-        if not isinstance(previous.get('boot_id'),str):return False
-        current=self.boot_state()
-        if (not current.get('pending') and isinstance(current.get('boot_id'),str)
-                and current['boot_id']!=previous['boot_id']):
-            self._metadata=dict(previous,recovered_boot_id=current['boot_id'])
-            return True
-        return False
+    def reboot_state(self, previous):
+        try:
+            current = self.boot_state()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return 'unknown'
+        if not isinstance(current, dict) or type(current.get('pending')) is not bool:
+            return 'unknown'
+        if current['pending']:
+            return 'pending'
+        before, after = previous.get('boot_id'), current.get('boot_id')
+        if any(not isinstance(boot, str) or not _BOOT_ID.fullmatch(boot) for boot in (before, after)):
+            return 'unknown'
+        try:
+            for boot in (before, after):
+                datetime.fromisoformat(boot)
+        except ValueError:
+            return 'unknown'
+        if before == after:
+            return 'pending'
+        if after < before:
+            return 'unknown'
+        self._metadata = dict(previous, recovered_boot_id=after)
+        return 'completed'
 
     def capabilities(self):
         rows = run_fixed_powershell(r'''
@@ -463,8 +484,7 @@ $out=@();foreach($name in @('OpenSSH.Client~~~~0.0.1.0','OpenSSH.Server~~~~0.0.1
                 or receipt['schema_version'] != 2 or receipt['state'] != 'failed'
                 or type(code) is not int or not 0 < code < 2**32
                 or not isinstance(receipt['boot_id'], str)
-                or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7}Z',
-                                    receipt['boot_id'])
+                or not _BOOT_ID.fullmatch(receipt['boot_id'])
                 or receipt['firewall_reservation_name'] != _STOCK_RULE_ID
                 or receipt['firewall_reservation_description'] !=
                     'Endpoint Support OpenSSH preparation ' + receipt['operation_id']):
