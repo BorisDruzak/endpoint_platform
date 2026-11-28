@@ -387,3 +387,35 @@ def test_signed_source_scope_enforces_clone_dmi_before_msi(
         with pytest.raises(ValueError, match="RESTORE_DMI_"):
             restore.main()
         assert entered == []
+
+
+@pytest.mark.parametrize('record', ['matches', 'differs', 'missing'])
+def test_source_service_sid_pin_gates_real_protected_read(source, monkeypatch, record):
+    case = source
+    plan_dir = case.root / 'upgrades' / case.scope['compound']
+    path = plan_dir / 'source-service-sids.json'
+    plan = restore.compound._read(plan_dir / 'plan.json', secret=True)
+    if record != 'missing':
+        restore.compound._immutable_json(path,
+            {'barrier': restore.compound._barrier(plan), 'services': dict(case.sids)}, secret=True)
+    case.scope['source_service_sids_sha256'] = (
+        sha256(path.read_bytes()).hexdigest() if record == 'matches' else 'f' * 64
+    )
+    sid_reads = []
+    read_bytes = restore.compound._read_bytes
+
+    def tracked_read(leaf, **kwargs):
+        if leaf == path:
+            sid_reads.append(kwargs.get('secret'))
+        return read_bytes(leaf, **kwargs)
+
+    monkeypatch.setattr(restore.compound, '_read_bytes', tracked_read)
+    if record == 'matches':
+        assert invoke(case, apply=True)['source_state'] == 'launchable'
+        assert sid_reads == [True]
+    else:
+        with pytest.raises(ValueError, match='RESTORE_RECORD_CHANGED'):
+            invoke(case, apply=True)
+        assert sid_reads == ([True] if record == 'differs' else [])
+        assert case.child_path.exists() and not case.archive.exists()
+    assert case.attempt['native_exit'] is None

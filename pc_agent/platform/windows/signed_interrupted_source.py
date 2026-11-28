@@ -226,8 +226,15 @@ def _restore(paths, scope, owner, *, apply):
     inputs = recovery._validate_recovery_inputs(paths, original)
     sid_path = plan_root / 'source-service-sids.json'
     expected_sids = None
-    if provenance._present(sid_path):
-        sid_record = compound._read(sid_path, secret=True)
+    sid_present = provenance._present(sid_path)
+    sid_pinned = 'source_service_sids_sha256' in scope
+    _require(not sid_pinned or sid_present, 'RESTORE_RECORD_CHANGED')
+    if sid_present:
+        if sid_pinned:
+            raw = _read_hashed(sid_path, scope['source_service_sids_sha256'], secret=True)
+            sid_record = read_json(raw, _LIMIT)
+        else:
+            sid_record = compound._read(sid_path, secret=True)
         _require(isinstance(sid_record, dict) and set(sid_record) == {'barrier', 'services'}
                  and sid_record['barrier'] == compound._barrier(plan)
                  and isinstance(sid_record['services'], dict)
