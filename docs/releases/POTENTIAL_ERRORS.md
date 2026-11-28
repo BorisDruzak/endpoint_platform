@@ -10,6 +10,11 @@ this file.
 
 ### Stale observer directory can retain native recovery ownership
 
+- **Signed .281 Lab result** Ordinary quiet Setup returned 72 during its first
+  inspection of a protected destination containing the genuine, different
+  signed Observer from .205. The source installation and the directory were
+  preserved. [Exact artifact and Windows 11 receipt](../verification/2026-11-28-windows-3.2.281-lab.md)
+
 - **Ordinary signed Setup, November 28** On a separate disconnected
   Windows 11 Pro 26300.9974 copy with .205 installed, the normal .280
   `--quiet` upgrade encountered foreign write access on the Observer
@@ -60,6 +65,11 @@ this file.
   executes, and no MSI is replayed while its outcome is uncertain.
 
 ### Quiet Setup preflight can display Windows Installer progress
+
+- **Verified on signed .281** On the same Windows 11 Pro .205 source, both
+  window monitors detected two Windows Installer windows during .280 costing.
+  The .281 costing events were present and neither monitor detected a window.
+  Both probes returned ready. [Controlled comparison](../verification/2026-11-28-windows-3.2.281-lab.md)
 
 - **Observed** On the isolated Windows 11 Pro .205 clone, the signed
   `.280 --preflight --quiet` displayed Windows Installer progress.
@@ -162,6 +172,11 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Lost launcher pipe can leave a Windows 11 upgrade without an MSI result
 
+- **Signed .281 diagnostic** The actual frozen installer-host code retained
+  Win32 109 and owner exit 37 in one bounded event during a disposable pipe
+  test. The historical workstation owner exit remains unknown.
+  [Signed component verification](../verification/2026-11-28-windows-3.2.281-lab.md)
+
 - **Development launcher fix** On a real Windows pipe, the retained owner
   handle signalled before the launcher collected an outstanding read. When
   that read returned 109 during cancellation, the old path discarded it.
@@ -206,6 +221,14 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   installation acknowledgements before and after recovery.
 
 ### Recovered Setup can leave the independent Support service unavailable
+
+- **Signed .281 dependency checks** Eleven tests on the actual packaged
+  Support bytecode verified reboot handling and the receipt for a confirmed
+  worker-creation refusal. The two enrolled Lab upgrades started from
+  healthy .280 installations. Both retained their cards, reached ACK 3
+  and passed actual administrator login through independent Support after
+  the upgrade. VM491's original .205 receipt still lacks the worker outcome.
+  [Bound code and exact profiles](../verification/2026-11-28-windows-3.2.281-lab.md)
 
 - **Reboot prerequisite on repeat maintenance** A regression with a
   `reboot_required` Support receipt reproduced a misleading
@@ -260,6 +283,15 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   exact remaining prerequisite. Preserve explicit Support access policies.
 
 ### Resumed native ownership can leave an accepted 3.2.205 upgrade on hold
+
+- **Lab evidence checked for .281** VM126 supplied the original direct
+  .192-to-.205 qualification and has no retained snapshot. VM143 retains
+  a .192 source, VM226 an accepted .205 installation, and VM490 a held
+  .205-to-.277 operation. None of these snapshots supplies the exact
+  .192-to-.205 adopted operation. The .281 pilots started from .280.
+  Seven checks on the frozen .281 lifecycle code verified redelivery and
+  acknowledgement against a temporary journal and simulated sender.
+  [Installation-event evidence and limits](../verification/2026-11-28-windows-3.2.281-lab.md)
 
 - **Windows device selection** A PostgreSQL regression reproduced a Windows
   Setup picker error when inventory and the latest authenticated agent
@@ -401,6 +433,11 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Offline Windows 10 lab can fail before the source uninstall callback
 
+- **Signed .281 wrapper** The shipped wrapper matched the tested Git blob
+  byte for byte. Three substitute-driver cases verified its handling of an
+  old MSI return of 1601. The cause of the VM490 service termination remains
+  open. [Wrapper digest and receipt](../verification/2026-11-28-windows-3.2.281-lab.md)
+
 - **Windows CI coverage** The Linux job skipped the compound wrapper tests
   and the Windows release job omitted their module. Development now selects
   it on Windows. All 20 wrapper scenarios passed locally, including an old
@@ -499,6 +536,12 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   both selector trees through native provenance. [Exact production CI](https://github.com/BorisDruzak/endpoint_platform/actions/runs/45971771103)
 
 ### 3.2.277 Console qualification does not retain the verified Windows edition
+
+- **Signed .281 Lab comparison** Both .280 source cards reached native
+  exit 0 and ACK 3. Console qualified the Windows 11 Pro 26300.9974
+  profile with one active sensor. Windows 10 Pro 19045.6456 had zero user
+  sensors and its qualification request returned HTTP 409.
+  [Assignments and qualification](../verification/2026-11-28-windows-3.2.281-lab.md)
 
 - **November 28 qualification check** VM495's .280 assignment completed
   with six samples and zero user sensors. Tests on a disposable PostgreSQL
