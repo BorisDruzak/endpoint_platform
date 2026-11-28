@@ -401,6 +401,13 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Offline Windows 10 lab can fail before the source uninstall callback
 
+- **Windows CI coverage** The Linux job skipped the compound wrapper tests
+  and the Windows release job omitted their module. Development now selects
+  it on Windows. All 20 wrapper scenarios passed locally, including an old
+  MSI result of 1601 recorded before abort, a prepared continuation and an
+  unavailable diagnostics directory. The tests run the real PowerShell
+  wrapper with a substitute native driver. They do not call MSI.
+
 - **Client lifetime** The PowerShell process that called MSI (PID 3936)
   was still writing Windows events more than 30 seconds after SCM 7031.
   The Proxmox task history contains no VM lifecycle operation during that

@@ -59,6 +59,7 @@ def test_operations_provider_release_workflow_covers_required_gate_surface() -> 
         "-r requirements/build-windows.txt",
         "          pc_agent/tests/windows",
         "tests/deploy/test_keycloak_ad_pilot.py",
+        "tests/packaging/test_compound_wrapper_orchestration.py",
         "tests/packaging/test_installation_notification_stage.py",
         "tests/packaging/test_setup_preflight_process.py",
         "tests/packaging/test_staged_cleanup_retry.py",
