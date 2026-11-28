@@ -6,6 +6,9 @@ the verification needed for a fix. Label hypotheses and keep evidence and
 status current. Keep credentials, private keys and raw user telemetry out of
 this file.
 
+The [Windows 3.2.282 Lab receipt](../verification/2026-11-28-windows-3.2.282-lab.md)
+records the signed candidate, VM coverage and original incident evidence.
+
 ## 2026-11-27 Windows Setup 3.2.277 production wave
 
 ### Stale observer directory can retain native recovery ownership
@@ -172,6 +175,9 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Lost launcher pipe can leave a Windows 11 upgrade without an MSI result
 
+- **3.2.282 Lab** Signed .282 preserved error 109, code 37 and the exact Windows exit time in a controlled broken-pipe test. The historical owner exit on NACH-ARH-SPEC-3 remains unknown.
+  [Candidate evidence](../verification/2026-11-28-windows-3.2.282-lab.md)
+
 - **Signed .281 on the affected Windows 11 build** On an offline copy of
   the installed .205 source on Windows 11 Pro 26300.9974, preflight
   reported `LEGACY_BROWSER_ACTIVE` with a single installed Browser Bridge,
@@ -256,6 +262,9 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Recovered Setup can leave the independent Support service unavailable
 
+- **3.2.282 Lab** The retained VM491 .205 operation still lacks a worker lock, completion or confirmed process-launch outcome. Its missing Support service remains unresolved on the original card.
+  [Candidate evidence](../verification/2026-11-28-windows-3.2.282-lab.md)
+
 - **Signed .281 dependency checks** Eleven tests on the actual packaged
   Support bytecode verified reboot handling and the receipt for a confirmed
   worker-creation refusal. The two enrolled Lab upgrades started from
@@ -317,6 +326,12 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   exact remaining prerequisite. Preserve explicit Support access policies.
 
 ### Installation-event retry can use the wrong calendar in signed .281
+
+- **3.2.282 Lab** Verified on Windows 10 Pro 19045.6456. Both Thai and Saudi
+  .282 minute timers fired without a reboot and delivered one event after a
+  real 503. Ordinary same-MSI repair corrected the incumbent Thai timer and
+  delivered the original event and the distinct repair event once each.
+  [Candidate evidence](../verification/2026-11-28-windows-3.2.282-lab.md)
 
 - **Observed** The signed installer formatted the
   first retry time using the Windows culture of the Setup process. With
@@ -564,6 +579,9 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Offline Windows 10 lab can fail before the source uninstall callback
 
+- **3.2.282 Lab** Three checks passed on the wrapper shipped in .282 for a source MSI 1601. They cover retained worker timing and failure handling. The cause of the original Windows Installer service termination is still open.
+  [Candidate evidence](../verification/2026-11-28-windows-3.2.282-lab.md)
+
 - **Restart Manager affected applications** Both emitting processes on
   VM490 named only the installed Browser Bridge. The client emitted a
   matching start and end. The service-side emitter had no end record in
@@ -668,6 +686,13 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Clean .205 Setup can leave a native continuation before first enrollment
 
+- **3.2.282 Lab** Six checks on the signed candidate passed. VM518 installed
+  .282 and retained one native0 fact for the original transaction. Its normal
+  reboot came after fact creation and a denied enrollment request. The
+  interruption before the fact and the subsequent provider ACK remain
+  unverified on this VM.
+  [Candidate evidence](../verification/2026-11-28-windows-3.2.282-lab.md)
+
 - **Development fix** First-install continuation now retains the original
   installed event before releasing its fence. A crash and retry reproduced
   the same unbound event exactly once. Normal Setup then resumed the
@@ -691,6 +716,16 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   [Clean install receipt](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#clean-205-installation-before-first-enrollment-on-vm511)
 
 ### Interrupted MSI can leave the source service registered without its service SID
+
+- **3.2.282 Lab** On VM526, an isolated full copy of the genuine failed
+  .205 to .279 attempt, a single signed source restoration reinstated
+  all three captured SID types. Independent SCM readback found
+  EndpointAgent and Browser Policy running, with the updater in its
+  original Manual/Stopped state. The native exit remained unknown. The
+  recovered Core connected to its original card for over 180 seconds with
+  the original ACK 1. At that checkpoint the last genuine UserSensor sample
+  still predated the failure.
+  [Candidate evidence](../verification/2026-11-28-windows-3.2.282-lab.md)
 
 - **November 28 regression** A simulated SID change during the last SCM
   startup configuration write allowed the source restorer to release the
