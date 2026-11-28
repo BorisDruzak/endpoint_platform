@@ -450,6 +450,13 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Offline Windows 10 lab can fail before the source uninstall callback
 
+- **Matched .277 Lab repeat** On VM499 the retained handle to the Windows
+  Installer service process recorded exit `0xC000013A` about 5 ms before
+  SCM event 7031. Setup returned 21 and the protected native exit remained
+  unknown. VM490 separately recorded the MSI client return 1601. Neither
+  receipt identifies who initiated the service termination.
+  [Service process and event timeline](../verification/2026-11-28-windows-109-1601-and-192-to-205.md)
+
 - **VM490 test harness** The MSI client returned 1601 about 158 seconds
   after the runner started, before its 480-second wait could expire.
   The Browser Bridge survived Setup exit 21 and
