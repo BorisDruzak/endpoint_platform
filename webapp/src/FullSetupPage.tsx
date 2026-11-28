@@ -112,6 +112,14 @@ export function FullSetupPage({ canWrite, initialDevice = '', revision }: { canW
   const clientAge = state?.client ? now - Date.parse(state.client.last_seen_at) : Infinity
   const fresh = clientAge <= 600_000
   const profileFresh = clientAge >= -30_000 && clientAge <= 150_000
+  const deviceLabelCounts = new Map<string, number>()
+  const deviceOptions = devices.map(item => {
+    const label = deviceLabel(item)
+    const labelKey = label.trim().replace(/\s+/g, ' ').toLowerCase()
+    deviceLabelCounts.set(labelKey, (deviceLabelCounts.get(labelKey) ?? 0) + 1)
+    return { id: item.id, label, labelKey }
+  })
+
   return <section className="panel full-setup-page" aria-label="Обновление полным Setup">
     <h2>Полный Setup Windows</h2><p className="muted">Установка и проверка выполняются автоматически на выбранном устройстве. Существующие учётные данные и регистрация сохраняются.</p>
     <SetupFleetPolicy canWrite={canWrite} releases={releases} devices={devices} revision={revision} renderCanary={(release, qualify, policyBusy, pinTarget) => <>
@@ -128,7 +136,9 @@ export function FullSetupPage({ canWrite, initialDevice = '', revision }: { canW
         setState(null)
       }}>
         <option value="">Выберите Windows-устройство</option>
-        {devices.map(item => <option key={item.id} value={item.id}>{deviceLabel(item)}</option>)}
+        {deviceOptions.map(({ id, label, labelKey }) => <option key={id} value={id}>
+          {(deviceLabelCounts.get(labelKey) ?? 0) > 1 ? label + ' · ' + id : label}
+        </option>)}
         {device && !selectionIsListed && <option value={device}>{selection.label ?? device} · вне результатов поиска</option>}
       </select></label>
       {device && <p className="muted">UUID устройства <code>{device}</code></p>}

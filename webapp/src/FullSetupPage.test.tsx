@@ -143,6 +143,43 @@ it('distinguishes canary computers with the same enrollment name by hostname', a
   expect(screen.getByRole('option', { name: 'OTHER-HOST · Windows AUTO' })).toBeTruthy()
 })
 
+it('shows UUIDs for duplicate device labels and assigns the chosen duplicate', async () => {
+  fixtures()
+  const implementation = vi.mocked(request).getMockImplementation()!
+  const first = '1657e7a9-54ef-4052-b23e-8fea1fa36fa2'
+  const second = 'e59d42bb-97ee-4d5b-af15-55c07ef8439d'
+  const devices = [
+    { id: first, display_name: 'Windows AUTO', hostname: 'SAME-HOST' },
+    { id: second, display_name: 'Windows auto', hostname: 'same-host' },
+    { id: 'unnamed-1', display_name: 'No hostname' },
+    { id: 'unnamed-2', display_name: 'No   hostname', hostname: null },
+    { id: 'unique', display_name: 'Windows AUTO', hostname: 'UNIQUE-HOST' },
+  ]
+  vi.mocked(request).mockImplementation((path, options) => {
+    if (path.includes('/console/devices?')) return Promise.resolve({ data: devices })
+    if (path.endsWith('/devices/' + second)) return Promise.resolve({ client: null, data: [] })
+    return implementation(path, options)
+  })
+  render(<FullSetupPage canWrite revision={0} />)
+
+  expect(await screen.findByRole('option', { name: 'SAME-HOST · Windows AUTO · ' + first })).toBeTruthy()
+  const target = screen.getByRole('option', { name: 'same-host · Windows auto · ' + second }) as HTMLOptionElement
+  expect(screen.getByRole('option', { name: 'No hostname · unnamed-1' })).toBeTruthy()
+  expect(screen.getByRole('option', { name: 'No hostname · unnamed-2' })).toBeTruthy()
+  expect(screen.getByRole('option', { name: 'UNIQUE-HOST · Windows AUTO' })).toBeTruthy()
+
+  fireEvent.change(target.closest('select')!, { target: { value: second } })
+  expect(screen.getByText(second, { selector: 'code' })).toBeTruthy()
+  await screen.findByText('Обновления полным Setup ещё не назначены.')
+  fireEvent.change(screen.getByLabelText('Целевой полный Setup'), { target: { value: 'release' } })
+  fireEvent.change(screen.getByLabelText('Причина'), { target: { value: 'Verified duplicate target' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить полным Setup' }))
+  await waitFor(() => expect(vi.mocked(request)).toHaveBeenCalledWith('/api/admin/setup-updates/assignments',
+    expect.objectContaining({ method: 'POST', body: JSON.stringify({
+      release_id: 'release', device_id: second, reason: 'Verified duplicate target',
+    }) })))
+})
+
 it('shows the retained canary hostname and UUID when search filters it out', async () => {
   fixtures()
   const implementation = vi.mocked(request).getMockImplementation()!
