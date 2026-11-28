@@ -12,12 +12,29 @@ function Assert-Lab205Identity {
     }
 }
 
-function Assert-Lab205Network {
-    $adapter = @(Get-NetAdapter -IncludeHidden | Where-Object Status -eq 'Up')
-    if ($adapter.Count -ne 1 -or $adapter[0].MacAddress -ine $script:Lab205Adapter) {
-        throw 'LAB_NETWORK_UNVERIFIED'
+function Get-Lab205Adapter {
+    $up = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object Status -eq 'Up')
+    $nic = @($up | Where-Object { $_.MacAddress -ieq $script:Lab205Adapter })
+    if ($nic.Count -ne 1) { throw 'LAB_NETWORK_UNVERIFIED' }
+    $others = @($up | Where-Object { $_.MacAddress -ine $script:Lab205Adapter })
+    if ($others.Count) {
+        foreach ($adapter in $others) {
+            if ($adapter.ifIndex -eq $nic[0].ifIndex -or $adapter.Hidden -ne $true -or $adapter.Virtual -ne $true -or $adapter.HardwareInterface -ne $false -or
+                $adapter.MacAddress -or $adapter.InterfaceDescription -cnotin @('WAN Miniport (IP)','WAN Miniport (IPv6)','WAN Miniport (Network Monitor)')) {
+                throw 'LAB_NETWORK_UNVERIFIED'
+            }
+        }
+        $indices = @($others | ForEach-Object { $_.ifIndex })
+        $ipState = @(Get-NetIPAddress -IncludeAllCompartments -ErrorAction Stop) +
+            @(Get-NetRoute -IncludeAllCompartments -ErrorAction Stop) +
+            @(Get-NetIPInterface -IncludeAllCompartments -ErrorAction Stop)
+        if (@($ipState | Where-Object { $_.InterfaceIndex -in $indices }).Count) { throw 'LAB_NETWORK_UNVERIFIED' }
     }
-    $index = $adapter[0].ifIndex
+    return $nic[0]
+}
+
+function Assert-Lab205Network {
+    $index = (Get-Lab205Adapter).ifIndex
     $ips = @(Get-NetIPAddress -InterfaceIndex $index -AddressFamily IPv4)
     if ($ips.Count -ne 1 -or $ips[0].IPAddress -cne '198.19.97.97' -or $ips[0].PrefixLength -ne 24) {
         throw 'LAB_NETWORK_UNVERIFIED'
@@ -177,7 +194,7 @@ function Assert-Lab205ProviderJob($job) {
     }
 }
 
-function Invoke-Lab205Completion($context,$ack) {
+function Invoke-Lab205Completion($context,$ack,[switch]$CollectOnly) {
     $null = Get-Lab205StockTask
     $job = $context.job
     if ($job.phase -cne 'recovery_required' -or $job.report) { throw 'LAB_PROVIDER_BINDING_UNVERIFIED' }
@@ -212,6 +229,14 @@ function Invoke-Lab205Completion($context,$ack) {
             throw 'LAB_PROVIDER_BINDING_UNVERIFIED'
         }
         Assert-Lab205ProviderJob $fresh.job
+        if ($CollectOnly) {
+            return [ordered]@{
+                status='verified'; code='LAB_RECOVERY_PROOF_COLLECTED'
+                assignment_id=$fresh.job.assignment_id; operation_id=$fresh.operation; device_id=$fresh.job.device_id
+                observed_at=[DateTime]::UtcNow.ToString('o'); event_id=$confirmed.event_id
+                report=[ordered]@{attempt_id=$fresh.job.attempt_id;phase='failed';safe_code='native_failed_target_recovered';proof=$proof}
+            }
+        }
         # Only the existing stock task publishes Observer presence. The provider
         # independently enforces the real signed Observer's TLS/WSS/sensor freshness.
         Send-Progress $fresh.job 'failed' $proof 'native_failed_target_recovered'
@@ -236,8 +261,9 @@ function Invoke-Lab205Recovery([string]$mode) {
         Assert-Lab205Network
         $before = Get-Lab205BoundFact $context
         if ($mode -ceq 'Verify') { return @{status='verified';code='LAB_BINDING_VERIFIED';event_status=$before.status} }
-        if ($mode -ceq 'Complete') {
+        if ($mode -cin @('Complete','CollectProof')) {
             if ($before.status -cne 'acknowledged') { throw 'LAB_EVENT_ACK_REQUIRED' }
+            if ($mode -ceq 'CollectProof') { return Invoke-Lab205Completion $context $before -CollectOnly }
             Invoke-Lab205Completion $context $before
             return @{status='confirmed';code='LAB_COMPLETION_SUBMITTED'}
         }

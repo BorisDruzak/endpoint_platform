@@ -66,7 +66,7 @@ $functions = foreach ($name in $names) {
 }
 $head = @'
 [CmdletBinding()]
-param([Parameter(Mandatory)][ValidateSet('CaptureExit','Verify','Deliver','Complete')][string]$Mode)
+param([Parameter(Mandatory)][ValidateSet('CaptureExit','Verify','Deliver','CollectProof','Complete')][string]$Mode)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $script:Publisher='4D4C23389F5FF77BC4EB32044761019EAE8FB776'
@@ -115,7 +115,7 @@ try {
     }
     try{$script:Lab205MutexHeld=$script:Lab205Mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$script:Lab205MutexHeld=$true}
     if(!$script:Lab205MutexHeld){throw 'LAB_OBSERVER_BUSY'}
-    Invoke-Lab205Recovery $Mode | ConvertTo-Json -Compress
+    Invoke-Lab205Recovery $Mode | ConvertTo-Json -Depth 16 -Compress
 } catch {
     $code = $_.Exception.Message
     if ($code -cne 'LAB_OUTER_21_UNVERIFIED' -and $code -cnotmatch '^LAB(?:205)?_[A-Z_]{3,60}$') {

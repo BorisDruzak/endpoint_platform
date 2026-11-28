@@ -14,6 +14,43 @@ ENTRY = ROOT / "tools/recovery/Lab205Recovery.ps1"
 BUILDER = ROOT / "tools/recovery/Build-Lab205Recovery.ps1"
 
 
+@pytest.mark.parametrize("case", ["stock", "address", "route", "ip_interface", "foreign", "second", "shared_index", "other_compartment"])
+def test_lab_network_allows_only_unused_windows_miniports(tmp_path, case):
+    shell = shutil.which("powershell.exe")
+    if shell is None:
+        pytest.skip("Windows PowerShell is required")
+    script = tmp_path / "nic.ps1"
+    script.write_text(r"""
+param($Source,$Case)
+$ErrorActionPreference='Stop'
+. $Source
+$script:Lab205Adapter='BC-24-11-49-6B-49'
+function Get-NetAdapter{
+    param([switch]$IncludeHidden)
+    @{ifIndex=8;Status='Up';MacAddress=$script:Lab205Adapter;Hidden=$false;HardwareInterface=$true;Virtual=$false}
+    foreach($model in @('IP','IPv6','Network Monitor')){
+        @{ifIndex=3;Status='Up';MacAddress='';Hidden=$true;HardwareInterface=$false;Virtual=$true;
+          InterfaceDescription=$(if($Case -eq 'foreign'){'other'}else{"WAN Miniport ($model)"})}
+    }
+    if($Case -in @('second','shared_index')){@{ifIndex=$(if($Case -eq 'shared_index'){8}else{9});Status='Up';MacAddress='other';Hidden=$false;Virtual=$false;HardwareInterface=$true}}
+}
+function Get-NetIPAddress {param([switch]$IncludeAllCompartments)
+if($Case -eq 'address' -or ($Case -eq 'other_compartment' -and $IncludeAllCompartments)){@{InterfaceIndex=3;IPAddress='fe80::1'}}}
+function Get-NetRoute {param([switch]$IncludeAllCompartments)
+if($Case -eq 'stock' -and !$IncludeAllCompartments){throw 'route scope'}
+if($Case -eq 'route'){@{InterfaceIndex=3;DestinationPrefix='10.0.0.0/8'}}}
+function Get-NetIPInterface {param([switch]$IncludeAllCompartments)
+if($Case -eq 'stock' -and !$IncludeAllCompartments){throw 'interface scope'}
+if($Case -eq 'ip_interface'){@{InterfaceIndex=3;Forwarding='Enabled'}}}
+try{$result=Get-Lab205Adapter}catch{$failure=$_.Exception.Message}
+if($Case -eq 'stock'){if($result.ifIndex -ne 8 -or $failure){throw "expected lab NIC: $failure"}}
+elseif($failure -cne 'LAB_NETWORK_UNVERIFIED'){throw "unsafe or unexpected result: $failure"}
+""", encoding="ascii")
+    result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-File", str(script),
+                             str(ENTRY), case], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("case", ["exit21", "other_exit", "absent", "changed", "already_known"])
 def test_capture_only_persists_the_observed_process_outcome(tmp_path, case):
     shell = shutil.which("powershell.exe")
@@ -75,7 +112,7 @@ def test_build_profiles_seal_the_default_case_and_exact_ack_lineage(tmp_path):
 
     default, result = build("default")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert sha256(default.read_bytes()).hexdigest() == "4f917f9fbd2bd68dbb63d2b1361133de5ac2bd5668b42d196d8fb23d369e18e2"
+    assert sha256(default.read_bytes()).hexdigest() == "cb0a52a9338b81000f1f743cea4df2341ab7e517bb83790e9076106fbdf623ae"
     missing, result = build("missing", "-Environment", "Lab508")
     assert result.returncode != 0 and not missing.exists()
     assert "LAB_BUILD_SCOPE_REQUIRES_ALL_IDS" in result.stderr
@@ -273,7 +310,7 @@ foreach($mode in 'Verify','Deliver','Complete'){
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("mutate", ["none", "binding", "ack", "provider"])
+@pytest.mark.parametrize("mutate", ["none", "binding", "ack", "provider", "collect"])
 def test_completion_rechecks_after_stock_tick_without_publishing_hello(tmp_path, mutate):
     shell = shutil.which("powershell.exe")
     if shell is None:
@@ -329,14 +366,18 @@ function Send-Progress($sentJob,$phase,$proof,$code) {
     $sentJob.phase='failed'
 }
 $code=$null
-try { Invoke-Lab205Completion $verified $ack } catch { $code=$_.Exception.Message }
+try { $result=Invoke-Lab205Completion $verified $ack -CollectOnly:($Mutate -eq 'collect') } catch { $code=$_.Exception.Message }
 $expect=switch($Mutate){
     'binding' { 'LAB_JOB_CHANGED_AFTER_SOAK' }
     'ack' { 'LAB_EVENT_IDENTITY_CHANGED' }
     'provider' { 'LAB_PROVIDER_TERMINAL_READBACK_REQUIRED' }
 }
 if($code -cne $expect){throw "unexpected outcome $code, expected $expect"}
-if($Mutate -eq 'none'){
+if($Mutate -eq 'collect'){
+    if ($result.report.proof.soak.samples -ne 6 -or $result.report.phase -cne 'failed' -or
+        $result.report.attempt_id -cne 'attempt' -or $job.phase -cne 'recovery_required' -or
+        !$script:trace.Contains('provider-readback') -or $script:trace.Contains('stock-progress')){throw 'collection mutated or omitted proof'}
+}elseif($Mutate -eq 'none'){
     if(($script:trace -join ',') -cne 'stock-signed-task,soak,stock-tick,identity,network,verify-again,open-stock-transport,provider-readback,stock-progress'){
         throw "bad completion sequence $script:trace"
     }
