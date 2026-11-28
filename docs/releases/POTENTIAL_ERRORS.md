@@ -172,6 +172,11 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Lost launcher pipe can leave a Windows 11 upgrade without an MSI result
 
+- **Original workstation readback** The two retained recovery inspections
+  began after launcher error 109. The rolled-back journal preserves PID
+  11944. Its process exit and the final MSI API result remain unknown.
+  [File timestamps and evidence limits](../verification/2026-11-28-windows-109-1601-and-192-to-205.md)
+
 - **Signed .281 diagnostic** The actual frozen installer-host code retained
   Win32 109 and owner exit 37 in one bounded event during a disposable pipe
   test. The historical workstation owner exit remains unknown.
@@ -283,6 +288,18 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   exact remaining prerequisite. Preserve explicit Support access policies.
 
 ### Resumed native ownership can leave an accepted 3.2.205 upgrade on hold
+
+- **Interrupted .192 to .205 on VM497** After durable MSI exit 0, Windows
+  restarted. The stock recovery task adopted the same operation and
+  reached `accepted` sequence 7. The original native completion grant
+  retained the MSI owner. The outer Setup exit was unknown, and the
+  original assignment remained in `recovery_required / setup_outcome_unknown`.
+  More than 180 seconds after the stage was accepted, the provider still
+  had ACK 1. One invocation of the signed notification-only mode delivered
+  the existing event as ACK 2 on the same card. A separate device-scoped
+  observation confirmed advancing UserSensor and activity timestamps
+  over 185.726 seconds on the same .205 WSS session.
+  [Assignment, ownership and ACK timeline](../verification/2026-11-28-windows-109-1601-and-192-to-205.md)
 
 - **Lab evidence checked for .281** VM126 supplied the original direct
   .192-to-.205 qualification and has no retained snapshot. VM143 retains
@@ -432,6 +449,14 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   release. Retain the hold whenever protected evidence remains incomplete.
 
 ### Offline Windows 10 lab can fail before the source uninstall callback
+
+- **VM490 test harness** The MSI client returned 1601 about 158 seconds
+  after the runner started, before its 480-second wait could expire.
+  The Browser Bridge survived Setup exit 21 and
+  Proxmox began shutdown four minutes after the service stopped. The
+  original runner and watchdog evidence excludes a harness timeout or
+  VM shutdown. The cause of the service termination remains open.
+  [Runner and watchdog evidence](../verification/2026-11-28-windows-109-1601-and-192-to-205.md)
 
 - **Signed .281 wrapper** The shipped wrapper matched the tested Git blob
   byte for byte. Three substitute-driver cases verified its handling of an
