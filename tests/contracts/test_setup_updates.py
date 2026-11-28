@@ -22,7 +22,7 @@ def test_signed_full_setup_manifest_has_its_own_wire_contract(release):
     assert value.artifact_name.endswith('.exe')
 
 
-@pytest.mark.parametrize('client_version', ['1.0.14', '1.0.15'])
+@pytest.mark.parametrize('client_version', ['1.0.14', '1.0.15', '1.0.16'])
 def test_foundation_msi_observation_is_optional_and_bound_to_a_version(client_version):
     legacy = {'client_version': '1.0.13', 'foundation_version': '3.2.205', 'ready': True}
     assert SetupClientHelloV1.model_validate(legacy).foundation_msi_sha256 is None
