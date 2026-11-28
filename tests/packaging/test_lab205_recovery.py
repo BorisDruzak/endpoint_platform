@@ -1,0 +1,260 @@
+"""Lab orchestration without native MSI, a credential, or an external endpoint."""
+
+from pathlib import Path
+import shutil
+import subprocess
+import json
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+ENTRY = ROOT / "tools/recovery/Lab205Recovery.ps1"
+BUILDER = ROOT / "tools/recovery/Build-Lab205Recovery.ps1"
+
+
+def test_signed_entry_preserves_missing_exit_reason_in_public_diagnostic(tmp_path):
+    shell = shutil.which("powershell.exe")
+    if shell is None:
+        pytest.skip("Windows PowerShell is required")
+    output = tmp_path / "recovery.ps1"
+    subprocess.run([shell, "-NoProfile", "-File", str(BUILDER), "-OutputPath", str(output)], check=True)
+    probe = tmp_path / "error_boundary.ps1"
+    probe.write_text(r"""
+param($Artifact, $Reason)
+$tree = [Management.Automation.Language.Parser]::ParseFile($Artifact,[ref]$null,[ref]$null)
+$outer = @($tree.EndBlock.Statements | Where-Object {$_ -is [Management.Automation.Language.TryStatementAst]})
+if ($outer.Count -ne 1 -or $outer[0].CatchClauses.Count -ne 1) { exit 99 }
+$handler = $outer[0].CatchClauses[0].Extent.Text
+& ([scriptblock]::Create('try { throw $Reason } ' + $handler))
+""", encoding="utf-8")
+    for reason, expected in [
+        ("LAB_OUTER_21_UNVERIFIED", "LAB_OUTER_21_UNVERIFIED"),
+        ("unexpected diagnostic text", "LAB_VERIFICATION_UNAVAILABLE"),
+    ]:
+        run = subprocess.run([shell, "-NoProfile", "-File", str(probe), str(output), reason],
+                             capture_output=True, text=True, timeout=20)
+        assert run.returncode == 20
+        assert json.loads(run.stdout) == {"status": "blocked", "code": expected}
+
+
+def test_build_assembles_only_static_allowlisted_observer_functions(tmp_path):
+    shell = shutil.which("powershell.exe")
+    if shell is None:
+        pytest.skip("Windows PowerShell is required")
+    output = tmp_path / "Invoke-Lab497SetupRecovery.ps1"
+    command = [shell, "-NoProfile", "-NonInteractive", "-File", str(BUILDER)]
+    result = subprocess.run([*command, "-OutputPath", str(output)], capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = output.read_text(encoding="utf-8-sig")
+    assert "function Test-RecoveredTargetBinding(" in payload
+    assert "function Observe-InstalledRuntime(" in payload
+    assert "function Get-Lab205ExistingInstallationFact" in payload
+    for forbidden in ("Invoke-NativeSetup", "Install-SetupClient", "Get-SetupArtifact", "Invoke-SetupClient",
+                      "Complete-RecoveredTarget", "Get-ClientHello", "Restore-Companions"):
+        assert f"function {forbidden}" not in payload
+    altered = tmp_path / "modified.ps1"
+    altered.write_text("# altered\n", encoding="utf-8")
+    result = subprocess.run(
+        [*command, "-ObserverSource", str(altered), "-OutputPath", str(output)],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode != 0
+    assert "LAB_OBSERVER_SOURCE_DIGEST_MISMATCH" in result.stderr
+    scoped = tmp_path / "scoped.ps1"
+    result = subprocess.run(
+        [*command, "-OutputPath", str(scoped), "-Assignment", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+         "-Attempt", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "-Operation", "cccccccc-cccc-4ccc-8ccc-cccccccccccc"],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    scope = scoped.read_text(encoding="utf-8-sig")
+    assert "\n$script:Lab205Assignment='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'\n" in scope
+    assert "\n$script:Lab205Attempt='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'\n" in scope
+    assert "\n$script:Lab205Operation='cccccccc-cccc-4ccc-8ccc-cccccccccccc'\n" in scope
+    assert "c2153a16-af63-41c2-905b-62f751452f31" not in scope
+
+
+def test_completion_cannot_publish_hello_as_a_different_observer(tmp_path):
+    shell = shutil.which("powershell.exe")
+    if shell is None:
+        pytest.skip("Windows PowerShell is required")
+    test = tmp_path / "test.ps1"
+    test.write_text(r"""
+param($Source)
+$ErrorActionPreference='Stop'
+. $Source
+$script:StateRoot='fixture';$script:ClientVersion='1.0.15'
+function Read-AdministrativeRecord($path) { return @{client_version='1.0.15'} }
+function Initialize-EndpointClient { throw 'unexpected credential access' }
+try{Invoke-Lab205Completion @{};throw 'expected denial'}
+catch{if($_.Exception.Message -cne 'LAB_INSTALLED_OBSERVER_INCOMPATIBLE'){throw}}
+""", encoding="utf-8")
+    result = subprocess.run(
+        [shell, "-NoProfile", "-NonInteractive", "-File", str(test), str(ENTRY)],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("scenario", [
+    "missing-exit", "pending", "same-ack", "wrong-ack", "already-ack", "retry-after-ack", "still-pending",
+])
+def test_lab_recovery_uses_only_the_bound_fact(tmp_path, scenario):
+    shell = shutil.which("powershell.exe")
+    if shell is None:
+        pytest.skip("Windows PowerShell is required")
+    test = tmp_path / "test.ps1"
+    test.write_text(r"""
+param($Source,$Scenario)
+$ErrorActionPreference='Stop'
+. $Source
+$script:operations=[Collections.Generic.List[string]]::new()
+function Read-Lab205VerifiedJob {
+    $script:operations.Add('job')
+    if($Scenario -eq 'missing-exit'){throw 'LAB_OUTER_21_UNVERIFIED'}
+    return @{job=@{phase='recovery_required'};after=@{};setup='pinned';target=@{}}
+}
+function Assert-Lab205Network { $script:operations.Add('network') }
+function Get-Lab205BoundFact($context) {
+    $script:operations.Add('fact')
+    $id=if($Scenario -eq 'wrong-ack' -and $script:operations.Contains('deliver')){'wrong'}else{'event'}
+    $status=if($Scenario -in @('already-ack','retry-after-ack') -or
+                  ($Scenario -notin @('pending','still-pending') -and $script:operations.Contains('deliver'))){
+        'acknowledged'
+    }else{'pending'}
+    return @{event_id=$id;generation_id='generation';sequence=2;status=$status}
+}
+function Invoke-Lab205Notification($setup) { $script:operations.Add('deliver') }
+function Invoke-Lab205Completion($context) { $script:operations.Add('complete') }
+$mode=if($Scenario -in @('missing-exit','pending','already-ack')){'Complete'}else{'Deliver'}
+$result=$null
+try{$result=Invoke-Lab205Recovery $mode;$code=$result.code}catch{$code=$_.Exception.Message}
+switch($Scenario){
+ 'missing-exit' {$want='LAB_OUTER_21_UNVERIFIED';$trace='job'}
+ 'pending' {$want='LAB_EVENT_ACK_REQUIRED';$trace='job,network,fact'}
+ 'same-ack' {$want='LAB_EVENT_ACKNOWLEDGED';$trace='job,network,fact,deliver,fact'}
+ 'wrong-ack' {$want='LAB_EVENT_IDENTITY_CHANGED';$trace='job,network,fact,deliver,fact'}
+ 'already-ack' {$want='LAB_COMPLETION_SUBMITTED';$trace='job,network,fact,complete'}
+ 'retry-after-ack' {$want='LAB_EVENT_ACKNOWLEDGED';$trace='job,network,fact'}
+ 'still-pending' {$want='LAB_DELIVERY_OUTCOME_PENDING';$trace='job,network,fact,deliver,fact'}
+}
+if($code -cne $want -or ($script:operations -join ',') -cne $trace){throw "unexpected result: $code / $script:operations"}
+""", encoding="utf-8")
+    result = subprocess.run(
+        [shell, "-NoProfile", "-NonInteractive", "-File", str(test), str(ENTRY), scenario],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_missing_original_exit_stops_before_release_and_stage_access(tmp_path):
+    shell = shutil.which("powershell.exe")
+    if shell is None:
+        pytest.skip("Windows PowerShell is required")
+    test = tmp_path / "test.ps1"
+    test.write_text(r"""
+param($Source)
+$ErrorActionPreference='Stop'
+. $Source
+$script:StateRoot='fixture'
+$script:Lab205Assignment='c2153a16-af63-41c2-905b-62f751452f31'
+$script:Lab205Attempt='4919d033-95fc-434f-8e43-ed0623e9aaba'
+$script:Lab205Operation='626f49da-7be0-42fc-b983-8777fe7fe08f'
+function Get-JobRoot($assignment){ return 'fixture' }
+function Assert-AdministrativePath($path){}
+function Read-AdministrativeRecord($path) {
+    if($path -ne 'fixture\job.json'){throw 'unverified exit reached other protected evidence'}
+    return [pscustomobject]@{
+        assignment_id='c2153a16-af63-41c2-905b-62f751452f31'
+        attempt_id='4919d033-95fc-434f-8e43-ed0623e9aaba'
+        device_id='d002b2e1-50fa-427f-bcfd-f687cfe7b3f8'
+        native_started=$true;native_exit=$null;native_ended=$null
+    }
+}
+foreach($mode in 'Verify','Deliver','Complete'){
+    try{Invoke-Lab205Recovery $mode;throw 'expected a blocked result'}
+    catch{if($_.Exception.Message -cne 'LAB_OUTER_21_UNVERIFIED'){throw}}
+}
+""", encoding="utf-8")
+    result = subprocess.run(
+        [shell, "-NoProfile", "-NonInteractive", "-File", str(test), str(ENTRY)],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("mutate", ["none", "binding", "ack", "provider"])
+def test_completion_rechecks_after_stock_tick_without_publishing_hello(tmp_path, mutate):
+    shell = shutil.which("powershell.exe")
+    if shell is None:
+        pytest.skip("Windows PowerShell is required")
+    test = tmp_path / "test.ps1"
+    test.write_text(r"""
+param($Source,$Mutate)
+$ErrorActionPreference='Stop'
+. $Source
+$job=[pscustomobject]@{phase='recovery_required';report=$null;assignment_id='assignment';attempt_id='attempt';
+    device_id='device';release=@{version='3.2.205'};private_before=@{}}
+$verified=@{job=$job;binding='protected';after=@{}}
+$ack=@{status='acknowledged';event_id='event';generation_id='generation';sequence=2}
+$script:trace=[Collections.Generic.List[string]]::new()
+function Get-Lab205StockTask { $script:trace.Add('stock-signed-task') }
+function Get-PrivateSnapshot{}
+function Compare-PrivateSnapshot { return @{credential=$true;identity=$true;origin=$true;ca=$true} }
+function Get-Lab205Companions {return @{context=@{};digest='same'}}
+function Observe-InstalledRuntime { $script:trace.Add('soak'); return @{samples=6} }
+function Test-RecoveredTargetSoak {return $true}
+function Get-SetupCanonicalHash {return 'same-job'}
+function Wait-Lab205StockPresence { $script:trace.Add('stock-tick') }
+function Assert-Lab205Identity { $script:trace.Add('identity') }
+function Assert-Lab205Network { $script:trace.Add('network') }
+function Read-Lab205VerifiedJob {
+    $script:trace.Add('verify-again')
+    $binding=if($Mutate -eq 'binding'){'changed'}else{'protected'}
+    return @{job=$job;binding=$binding;after=@{}}
+}
+function Get-Lab205BoundFact {
+    if($Mutate -eq 'ack'){return @{status='acknowledged';event_id='other';generation_id='generation';sequence=2}}
+    return $ack
+}
+function New-NativeProof {return @{native_verified=$true}}
+function Test-NativeProofHealthy {return $true}
+function Initialize-EndpointClient {
+    $script:DeviceId='device';$script:Origin='https://endpoint.sosnadmin.local'
+    $script:trace.Add('open-stock-transport')
+}
+function Invoke-EndpointJson($method,$path) {
+    if($method -cne 'GET' -or $path -cne '/agent/v1/setup-updates/assignments/assignment/status'){
+        throw 'unexpected HTTP mutation or presence request'
+    }
+    $script:trace.Add('provider-readback')
+    $phase=if($Mutate -eq 'provider'){'failed'}else{'recovery_required'}
+    return @{assignment_id='assignment';attempt_id='attempt';phase=$phase}
+}
+function Send-Progress($sentJob,$phase,$proof,$code) {
+    if ($phase -cne 'failed' -or $code -cne 'native_failed_target_recovered' -or $proof.soak.samples -ne 6){
+        throw 'malformed completion'
+    }
+    $script:trace.Add('stock-progress')
+    $sentJob.phase='failed'
+}
+$code=$null
+try { Invoke-Lab205Completion $verified $ack } catch { $code=$_.Exception.Message }
+$expect=switch($Mutate){
+    'binding' { 'LAB_JOB_CHANGED_AFTER_SOAK' }
+    'ack' { 'LAB_EVENT_IDENTITY_CHANGED' }
+    'provider' { 'LAB_PROVIDER_TERMINAL_READBACK_REQUIRED' }
+}
+if($code -cne $expect){throw "unexpected outcome $code, expected $expect"}
+if($Mutate -eq 'none'){
+    if(($script:trace -join ',') -cne 'stock-signed-task,soak,stock-tick,identity,network,verify-again,open-stock-transport,provider-readback,stock-progress'){
+        throw "bad completion sequence $script:trace"
+    }
+}elseif($script:trace.Contains('stock-progress')){throw 'mismatched evidence was submitted'}
+""", encoding="utf-8")
+    result = subprocess.run(
+        [shell, "-NoProfile", "-NonInteractive", "-File", str(test), str(ENTRY), mutate],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

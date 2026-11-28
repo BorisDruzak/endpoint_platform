@@ -1,0 +1,240 @@
+# Static entry functions for the separately built VM497-only Lab artifact.
+function Assert-Lab205Identity {
+    Assert-System
+    if ((Get-CimInstance Win32_ComputerSystemProduct).UUID -ine '50aade33-9abe-432c-82a7-a9bd9f1abda2') {
+        throw 'LAB_MACHINE_UNVERIFIED'
+    }
+    $identityPath = Join-Path $script:AgentData 'enrollment-identity.json'
+    Assert-PrivateLeaf $identityPath
+    $identity = Read-BoundedJson $identityPath 65536
+    if ($identity.device_id -cne 'd002b2e1-50fa-427f-bcfd-f687cfe7b3f8') {
+        throw 'LAB_DEVICE_UNVERIFIED'
+    }
+}
+
+function Assert-Lab205Network {
+    $adapter = @(Get-NetAdapter -IncludeHidden | Where-Object Status -eq 'Up')
+    if ($adapter.Count -ne 1 -or $adapter[0].MacAddress -ine '02-93-97-00-00-97') {
+        throw 'LAB_NETWORK_UNVERIFIED'
+    }
+    $index = $adapter[0].ifIndex
+    $ips = @(Get-NetIPAddress -InterfaceIndex $index -AddressFamily IPv4)
+    if ($ips.Count -ne 1 -or $ips[0].IPAddress -cne '198.19.97.97' -or $ips[0].PrefixLength -ne 24) {
+        throw 'LAB_NETWORK_UNVERIFIED'
+    }
+    if (@(Get-NetRoute -PolicyStore ActiveStore | Where-Object {
+        $_.DestinationPrefix -in @('0.0.0.0/0','::/0') -or
+        ($_.InterfaceIndex -eq $index -and $_.NextHop -notin @('0.0.0.0','::'))
+    }).Count) { throw 'LAB_NETWORK_UNVERIFIED' }
+    $addresses = @([Net.Dns]::GetHostAddresses('endpoint.sosnadmin.local'))
+    if ($addresses.Count -ne 1 -or $addresses[0].IPAddressToString -cne '198.19.97.1') {
+        throw 'LAB_NETWORK_UNVERIFIED'
+    }
+    $ca = Join-Path $script:AgentData 'endpoint-ca.crt'
+    Assert-PrivateLeaf $ca
+    $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($ca)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $caHash = [BitConverter]::ToString($sha.ComputeHash($cert.RawData)).Replace('-','') }
+    finally { $sha.Dispose(); $cert.Dispose() }
+    if ($caHash -cne '5525ECCF01536B7F0436D96500C663F7A58EDAC463F00F0FB34A59DD8B3250BE') {
+        throw 'LAB_NETWORK_UNVERIFIED'
+    }
+    $origin = Join-Path $script:AgentData 'endpoint-origin'
+    Assert-PrivateLeaf $origin
+    if ((Get-Content -LiteralPath $origin -Raw).Trim() -cne 'https://endpoint.sosnadmin.local') {
+        throw 'LAB_NETWORK_UNVERIFIED'
+    }
+}
+
+function Read-Lab205VerifiedJob {
+    $assignment = $script:Lab205Assignment
+    $attempt = $script:Lab205Attempt
+    $operation = $script:Lab205Operation
+    $setupHash = 'e4acd9c00630b1c468a1b4d8ab1db07134d9160fa07b3cd3036f6c51692bef4a'
+    $root = Get-JobRoot $assignment
+    Assert-AdministrativePath $script:StateRoot
+    Assert-AdministrativePath $root
+    $job = Read-AdministrativeRecord (Join-Path $root 'job.json')
+    if ($job.assignment_id -cne $assignment -or $job.attempt_id -cne $attempt -or
+        $job.device_id -cne 'd002b2e1-50fa-427f-bcfd-f687cfe7b3f8') {
+        throw 'LAB_JOB_BINDING_UNVERIFIED'
+    }
+    if ($job.native_started -isnot [bool] -or !$job.native_started -or
+        ($job.native_exit -isnot [int] -and $job.native_exit -isnot [long]) -or
+        $job.native_exit -ne 21 -or !$job.native_created -or !$job.native_ended) {
+        throw 'LAB_OUTER_21_UNVERIFIED'
+    }
+    $active = Read-AdministrativeRecord (Join-Path $script:StateRoot 'active.json')
+    if ($active.assignment_id -cne $assignment) { throw 'LAB_JOB_BINDING_UNVERIFIED' }
+    $release = $job.release
+    if ($job.before.foundation.version -cne '3.2.192' -or
+        $job.before.foundation.package_sha256 -cne '32d3888e7ee1ddbe15dc262200ac4365ea3279cbd52bab02077d0dde5e6ae1ff' -or
+        $release.schema_version -cne 'windows_setup_release_v1' -or $release.version -cne '3.2.205' -or
+        $release.sha256 -cne $setupHash -or $release.msi_sha256 -cne '689e1d9dc0dcbd0e1943e98f27cfa88cc36fe99dbf9316e58e54d4292a1fc26f' -or
+        $release.source_revision -cne 'f0d1d7cf2f9b59052f35bd0ba0188f8e49cc9649') {
+        throw 'LAB_RELEASE_BINDING_UNVERIFIED'
+    }
+    $stage = Read-AdministrativeRecord (Join-Path $script:InstallerState 'staged-update.json') -PublicState
+    if ($stage.binding.operation_id -cne $operation) { throw 'LAB_NATIVE_COMPLETION_UNVERIFIED' }
+    $grant = Read-AdministrativeRecord (Join-Path $script:InstallerState "transactions/$operation/native-continuation-grant.json")
+    if (!$grant.owner -or (Get-SetupCanonicalHash $grant.owner) -ceq (Get-SetupCanonicalHash $stage.owner)) {
+        throw 'LAB_ADOPTED_OWNER_UNVERIFIED'
+    }
+    $setup = Join-Path $root 'Setup.exe'
+    Assert-AdministrativePath $setup
+    $pin = [IO.File]::Open($setup,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try {
+        Assert-SignedFile $setup $setupHash
+        $after = Read-SetupPreflight $setup
+        if (!(Test-RecoveredTargetBinding $job $after)) { throw 'LAB_NATIVE_COMPLETION_UNVERIFIED' }
+        return @{job=$job;after=$after;setup=$setup;pin=$pin;target=$stage.binding.new_release;operation=$operation;
+            binding=(Get-SetupCanonicalHash @($stage,$grant))}
+    } catch { $pin.Dispose(); throw }
+}
+
+function Get-Lab205BoundFact($context) {
+    Get-Lab205ExistingInstallationFact -InstallerState $script:InstallerState -OperationId $context.operation `
+        -DeviceId $context.job.device_id -Target $context.target
+}
+
+function Invoke-Lab205Notification($setup) {
+    # This exact published Setup handles notification mode before normal Setup arguments.
+    $p = Start-Process -FilePath $setup -ArgumentList '--installation-events-deliver' -WindowStyle Hidden -PassThru
+    try {
+        if (!$p.WaitForExit(30000)) { throw 'LAB_DELIVERY_OUTCOME_PENDING' }
+    } finally { $p.Dispose() }
+}
+
+function Get-Lab205StockTask {
+    $installed = Read-AdministrativeRecord (Join-Path $script:StateRoot 'client.json')
+    $hash = '16ce7040656edbc8e3e62df5af96c4e5b46e92b83e69cd3f32d22e4eb8186ce0'
+    if ($installed.client_version -cne '1.0.11' -or $installed.script_sha256 -ine $hash) {
+        throw 'LAB_INSTALLED_OBSERVER_INCOMPATIBLE'
+    }
+    $file = Join-Path $script:ClientRoot '1.0.11\EndpointSetupUpdater.ps1'
+    Assert-AdministrativePath $file
+    Assert-SignedFile $file $hash
+    $scheduler = New-Object -ComObject Schedule.Service
+    $scheduler.Connect()
+    $task = $scheduler.GetFolder('\').GetTask($script:TaskName)
+    $definition = $task.Definition
+    $action = $definition.Actions.Item(1)
+    $powershell = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'WindowsPowerShell\v1.0\powershell.exe'
+    $arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy AllSigned -File "'+$file+'" -Mode Run'
+    if ($task.Path -cne ('\'+$script:TaskName) -or !$task.Enabled -or
+        $definition.Actions.Count -ne 1 -or $action.Path -ine $powershell -or
+        $action.Arguments -cne $arguments -or $definition.Principal.UserId -notin @('SYSTEM','S-1-5-18') -or
+        $definition.Principal.LogonType -ne 5 -or $definition.Principal.RunLevel -ne 1) {
+        throw 'LAB_INSTALLED_OBSERVER_INCOMPATIBLE'
+    }
+    return $task
+}
+
+function Wait-Lab205StockPresence {
+    $previous = (Get-Lab205StockTask).LastRunTime
+    $script:Lab205Mutex.ReleaseMutex()
+    $script:Lab205MutexHeld = $false
+    $releasedAt = [DateTime]::UtcNow
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($clock.Elapsed.TotalSeconds -lt 95) {
+        Start-Sleep -Seconds 2
+        $task = Get-Lab205StockTask
+        if ($task.LastRunTime -gt $previous -and $task.LastRunTime.ToUniversalTime() -gt $releasedAt -and
+            $task.State -eq 3 -and $task.LastTaskResult -eq 0) { break }
+    }
+    if ($clock.Elapsed.TotalSeconds -ge 95) { throw 'LAB_INSTALLED_OBSERVER_NOT_FRESH' }
+    try { $script:Lab205MutexHeld = $script:Lab205Mutex.WaitOne(10000) }
+    catch [Threading.AbandonedMutexException] { $script:Lab205MutexHeld = $true }
+    if (!$script:Lab205MutexHeld) { throw 'LAB_OBSERVER_BUSY' }
+}
+
+function Get-Lab205Companions($job) {
+    $context = @{assignment_id=$job.assignment_id; native_exit=$job.native_exit
+        release=$job.release; companions=@(Get-CompanionSessions)}
+    if (!$context.companions.Count) { throw 'LAB_COMPANIONS_UNVERIFIED' }
+    foreach ($session in $context.companions) {
+        $expected = if ($session.name -ceq 'EndpointAgentTray.exe') { $job.release.tray_sha256 }
+                    elseif ($session.name -ceq 'EndpointUserSensor.exe') { $job.release.sensor_sha256 }
+        if (!$expected -or $session.sha256 -cne $expected) { throw 'LAB_COMPANIONS_UNVERIFIED' }
+    }
+    $evidence = @(Get-CompanionEvidence $context)
+    if (!@($evidence | Where-Object name -ceq 'EndpointUserSensor.exe').Count) { throw 'LAB_COMPANIONS_UNVERIFIED' }
+    return @{context=$context; digest=(Get-SetupCanonicalHash $evidence)}
+}
+
+function Assert-Lab205ProviderJob($job) {
+    $remote = Invoke-EndpointJson 'GET' ('/agent/v1/setup-updates/assignments/'+$job.assignment_id+'/status')
+    if ($remote.assignment_id -cne $job.assignment_id -or $remote.attempt_id -cne $job.attempt_id) {
+        throw 'LAB_PROVIDER_BINDING_UNVERIFIED'
+    }
+    if ($remote.phase -ceq 'failed') { throw 'LAB_PROVIDER_TERMINAL_READBACK_REQUIRED' }
+    if ($remote.phase -cne 'recovery_required' -or $job.phase -cne 'recovery_required' -or $job.report) {
+        throw 'LAB_PROVIDER_BINDING_UNVERIFIED'
+    }
+}
+
+function Invoke-Lab205Completion($context,$ack) {
+    $null = Get-Lab205StockTask
+    $job = $context.job
+    if ($job.phase -cne 'recovery_required' -or $job.report) { throw 'LAB_PROVIDER_BINDING_UNVERIFIED' }
+    $private = Compare-PrivateSnapshot $job.private_before (Get-PrivateSnapshot)
+    foreach ($role in @($private.credential,$private.identity,$private.origin,$private.ca)) {
+        if ($role -isnot [bool] -or !$role) { throw 'LAB_PRIVATE_CONTINUITY_UNVERIFIED' }
+    }
+    $companions = Get-Lab205Companions $job
+    $soak = Observe-InstalledRuntime $job $job.release.version $companions.context
+    if (!(Test-RecoveredTargetSoak $soak)) { throw 'LAB_SOAK_UNVERIFIED' }
+    $observedJob = Get-SetupCanonicalHash $job
+    Wait-Lab205StockPresence
+
+    Assert-Lab205Identity
+    Assert-Lab205Network
+    $fresh = Read-Lab205VerifiedJob
+    try {
+        if ((Get-SetupCanonicalHash $fresh.job) -cne $observedJob -or $fresh.binding -cne $context.binding) {
+            throw 'LAB_JOB_CHANGED_AFTER_SOAK'
+        }
+        $confirmed = Get-Lab205BoundFact $fresh
+        if ($confirmed.status -cne 'acknowledged' -or $confirmed.event_id -cne $ack.event_id -or
+            $confirmed.generation_id -cne $ack.generation_id -or $confirmed.sequence -ne $ack.sequence) {
+            throw 'LAB_EVENT_IDENTITY_CHANGED'
+        }
+        if ((Get-Lab205Companions $fresh.job).digest -cne $companions.digest) { throw 'LAB_COMPANIONS_UNVERIFIED' }
+        $proof = New-NativeProof $fresh.job $fresh.after 'accepted' $fresh.job.native_exit $true
+        $proof.soak = $soak
+        if (!(Test-NativeProofHealthy $proof)) { throw 'LAB_NATIVE_COMPLETION_UNVERIFIED' }
+        Initialize-EndpointClient
+        if ($script:DeviceId -cne $fresh.job.device_id -or $script:Origin -cne 'https://endpoint.sosnadmin.local') {
+            throw 'LAB_PROVIDER_BINDING_UNVERIFIED'
+        }
+        Assert-Lab205ProviderJob $fresh.job
+        # Only the existing stock task publishes Observer presence. The provider
+        # independently enforces the real signed Observer's TLS/WSS/sensor freshness.
+        Send-Progress $fresh.job 'failed' $proof 'native_failed_target_recovered'
+        if ($fresh.job.phase -cne 'failed' -or $fresh.job.report) { throw 'LAB_COMPLETION_UNCONFIRMED' }
+    } finally { if ($fresh.pin) { $fresh.pin.Dispose() } }
+}
+
+function Invoke-Lab205Recovery([string]$mode) {
+    $context = Read-Lab205VerifiedJob
+    try {
+        Assert-Lab205Network
+        $before = Get-Lab205BoundFact $context
+        if ($mode -ceq 'Verify') { return @{status='verified';code='LAB_BINDING_VERIFIED';event_status=$before.status} }
+        if ($mode -ceq 'Complete') {
+            if ($before.status -cne 'acknowledged') { throw 'LAB_EVENT_ACK_REQUIRED' }
+            Invoke-Lab205Completion $context $before
+            return @{status='confirmed';code='LAB_COMPLETION_SUBMITTED'}
+        }
+        if ($mode -cne 'Deliver') { throw 'LAB_MODE_UNVERIFIED' }
+        if ($before.status -cne 'acknowledged') {
+            if ($before.status -cne 'pending') { throw 'LAB_EVENT_ACK_REQUIRED' }
+            Invoke-Lab205Notification $context.setup
+            $after = Get-Lab205BoundFact $context
+            if ($after.event_id -cne $before.event_id -or $after.generation_id -cne $before.generation_id -or
+                $after.sequence -ne $before.sequence) { throw 'LAB_EVENT_IDENTITY_CHANGED' }
+            if ($after.status -cne 'acknowledged') { throw 'LAB_DELIVERY_OUTCOME_PENDING' }
+        }
+        return @{status='confirmed';code='LAB_EVENT_ACKNOWLEDGED';event_id=$before.event_id}
+    } finally { if ($context.pin) { $context.pin.Dispose() } }
+}
