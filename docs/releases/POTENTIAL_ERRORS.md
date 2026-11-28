@@ -335,7 +335,9 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 - **Matched source and terminal snapshots** A read-only comparison verified
   the original Setup launch marker, recovery owner record and exact grant,
-  completion, capability, capture and selectors. The .205 job last recorded
+  completion, capability, capture and selectors. A subsequent NTFS read
+  confirmed the original protected permissions on the stage and the
+  operation-root completion. The .205 job last recorded
   `trial` with no outer exit or end time. Its MSI completion retained the
   original owner. A terminal report requiring outer exit 21 remains
   inapplicable to this attempt.
@@ -496,6 +498,13 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   release. Retain the hold whenever protected evidence remains incomplete.
 
 ### Offline Windows 10 lab can fail before the source uninstall callback
+
+- **Source MSI diagnostics** The development wrapper records the UTC time
+  its worker observed the source MSI return. This allows comparison with
+  SCM 7031 even if the owner writes the failure receipt later. The change
+  postdates signed .281. The original VM490 result and service event
+  remain independently timestamped in their own logs.
+  [Source MSI return timing](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#timing-of-the-source-msi-return)
 
 - **Signed prevention on the VM490 source profile** On a fresh offline
   .205 clone of the same Windows build, both .280 and .281 preflights
