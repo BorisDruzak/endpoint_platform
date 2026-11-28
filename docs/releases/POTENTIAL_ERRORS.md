@@ -336,6 +336,20 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Resumed native ownership can leave an accepted 3.2.205 upgrade on hold
 
+- **Separate Lab recovery tool** A timestamped, attempt-bound script now
+  verifies the original exit and adoption, delivers an existing exact
+  .205 installation event, and requires its ACK before attempting slot
+  release. On VM497 the signed check refused the original job with
+  `LAB_OUTER_21_UNVERIFIED`. On VM498 an independent read-only query
+  confirmed exactly one committed .205 event and its ACK while the slot
+  remained occupied. On the new independent VM508 attempt an ordinary
+  restart at `switching` left .192 installed. Setup wrote its diagnostic
+  21 before shutdown, but the Observer retained no outer process exit.
+  VM509 retained the slot and only the source .192 installation ACK.
+  The three acceptance conditions still lack a single positive Lab run.
+  [Fresh attempt](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#one-fresh-192-to-205-attempt-on-vm508)
+  [Build and verification](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#standalone-lab-recovery-for-the-205-target)
+
 - **Interrupted .192 to .205 on VM497** After durable MSI exit 0, Windows
   restarted. The stock recovery task adopted the same operation and
   reached `accepted` sequence 7. The original native completion grant
