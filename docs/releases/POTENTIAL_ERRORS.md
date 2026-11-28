@@ -479,6 +479,14 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### A running Browser Bridge can hold the 3.2.277 upgrade during MSI uninstall
 
+- **Interactive signed .280** On an offline copy of a verified .205 on
+  Windows 11 Pro 26300.9974, a single installed Browser Bridge triggered
+  the normal Setup dialog asking the user to close Chrome and Yandex
+  Browser in all sessions and rerun Setup. Clicking OK returned exit 70.
+  The Bridge stayed alive and Windows Installer logged no new event
+  during that ordinary invocation.
+  [Window and process evidence](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#interactive-browser-warning-from-the-signed-280-setup)
+
 - **Status** The original A2-OOG-N assignment closed after verified source
   restoration. A separate assignment of the same published 3.2.277 applied
   at 14:36:52 local with native exit 0.
@@ -570,7 +578,10 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   Installer service process recorded exit `0xC000013A` about 5 ms before
   SCM event 7031. Setup returned 21 and the protected native exit remained
   unknown. VM490 separately recorded the MSI client return 1601. Neither
-  receipt identifies who initiated the service termination.
+  receipt identifies who initiated the service termination. The three
+  explicit process-termination calls in the .277 wrapper target its
+  InstallerHost peer or broker. The MSI transaction abort follows the
+  client failure.
   [Service process and event timeline](../verification/2026-11-28-windows-109-1601-and-192-to-205.md)
 
 - **VM490 test harness** The MSI client returned 1601 about 158 seconds
@@ -644,6 +655,22 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   Correlate the calling process, Windows Installer service and transaction
   ownership across `InstallInitialize` and End. Confirm controlled source
   restoration using authentic evidence and keep unresolved outcomes held.
+
+### Clean .205 Setup can leave a native continuation before first enrollment
+
+- **Observed on VM511** Windows 11 Pro 26300.9974 in Audit Mode ran the
+  original signed .205 on a new private Lab provider. Windows Installer
+  recorded package success and the product was registered. Setup returned
+  21 with `MSI_EVIDENCE_FAILED`, three product services were stopped and
+  the provider had zero devices and zero installation acknowledgements.
+  Windows reported a pending reboot. Its causal role remains unverified.
+- **Recovery on VM514** The stock .205 continuation from the signed
+  cache validated the original operation and returned 0. The native
+  hold cleared and Core .205 was selected. Windows recorded only the
+  MSI transaction settlement check. The provider still had zero devices,
+  requests and installation events. The stock .205 continuation exits
+  before ordinary Setup acquires the first enrollment claim.
+  [Clean install receipt](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#clean-205-installation-before-first-enrollment-on-vm511)
 
 ### Interrupted MSI can leave the source service registered without its service SID
 
