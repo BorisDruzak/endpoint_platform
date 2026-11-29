@@ -6,12 +6,13 @@ the verification needed for a fix. Label hypotheses and keep evidence and
 status current. Keep credentials, private keys and raw user telemetry out of
 this file.
 
-As of the final .287 read-lock checks, 19 of the 20 product acceptance
-criteria have passed. The remaining one is verified recovery of the
-interrupted 109 transaction on VM535. The four historical investigations
-still lack a complete original outcome or cause (16 of 20 closed by that
-measure). The 1601 source-restoration and WSS read-lock criteria and
-their limits are documented under the respective incidents.
+All 20 product acceptance criteria have passed in Lab or their previously
+documented environments. The final check covered recovery after error 109.
+VM535 reconnected on .205 with its original identity and single installation
+event. Its isolated copy VM543 delivered genuine activity under a temporary
+device-only policy. Four historical incidents still lack a complete original
+outcome or cause (16 of 20 closed by that measure).
+[VM535 recovery and VM543 activity evidence](../verification/2026-11-29-vm535-source-recovery.md)
 
 The [Windows 3.2.287 Lab receipt](../verification/2026-11-29-windows-3.2.287-lab.md)
 records the direct .205 upgrade on a VM491 copy with its paired provider.
@@ -233,6 +234,20 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Lost launcher pipe can leave a Windows 11 upgrade without an MSI result
 
+- **VM535 source restoration.** After a byte-verified backup and a
+  normal resume, the signed inspector verified the retained .205 MSI
+  and original protected operation. The bound Lab recovery tool passed
+  its check and restored the source with exit 0. Core and Browser Policy
+  resumed on .205. Both stage records reached sequence 4, all four
+  private identity files matched, and no MSI package was replayed. The
+  paired provider recorded 270 seconds on one WSS session and the single
+  original .205 installation event at ACK1. No activity policy applied on
+  the original provider. VM543, a separate full copy, delivered fresh
+  active-session samples on the same logical card under a device-only
+  policy with browser context and foreground application collection off.
+  The original failed transaction's native result remains unconfirmed.
+  [VM535 recovery receipt](../verification/2026-11-29-vm535-source-recovery.md)
+
 - **Signed .287 regression.** A Windows peer closed its own pipe and
   exited with 37. InstallerHost retained Win32 109, exit 37 and the exact
   Windows exit time. The earlier matched VM535 Setup returned 21 and
@@ -247,7 +262,7 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   generation and its single .205 installation event (ACK1). The .277
   MSI result and source owner exit are still unknown.
 
-- **Recovery evidence on VM535.** The suspended guest's Windows volume
+- **Before the supported resume.** The suspended guest's Windows volume
   is BitLocker encrypted. The read-only offline check could not establish
   whether the protected installer journals advanced after the last sampled
   plan (prepared, sequence 0). For the original workstation, the remote
@@ -259,8 +274,8 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   exited, code 37 and the Windows exit time verified against the retained
   process handle. VM530 repeated the same test on Windows 11 Pro
   26300.9974. The .286 module retained 109, exit 37 and the exact exit
-  time on both operating systems. VM535 retains its unconfirmed native
-  transaction and recovery ownership.
+  time on both operating systems. At that checkpoint VM535 still held
+  recovery ownership. The subsequent signed restoration is recorded above.
 
 - **Controlled 109 during source removal, November 29.** On offline VM535,
   signed .285 Setup ran against the original .205 MSI on Windows 11 Pro
@@ -367,8 +382,8 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   outcome remains unconfirmed.
   [Incident evidence](../verification/2026-11-28-windows-owner-msi-and-support.md)
 
-- **Status** Open. The point where the owner process exited or lost the pipe
-  is unverified.
+- **Status** Recovery after a matched interruption passed in Lab.
+  The historical workstation owner's exit and final MSI result remain open.
 - **Observed** At 11:08:42 local time on NACH-ARH-SPEC-3, Windows 11 Pro 26H2
   build 26300.9974, the 3.2.205 to 3.2.277 upgrade returned
   `MSI_EVIDENCE_FAILED` / exit 21. Application event 1536 reports Win32
