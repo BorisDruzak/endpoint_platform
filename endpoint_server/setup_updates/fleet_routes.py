@@ -31,11 +31,14 @@ class FleetQualificationRequest(BaseModel):
 async def qualify(body: FleetQualificationRequest, request: Request,
                   principal: Annotated[AdminPrincipal, Depends(require_admin_update_scope)]):
     async def operation(session):
+        lab_config = request.app.state.settings.setup_lab_source_witness
         row = await qualify_release(session, body.release_id, body.evidence_assignment_id,
-            actor=principal.user.id, request_id=audit_request_id(request))
+            actor=principal.user.id, request_id=audit_request_id(request),
+            **({'lab_config': lab_config} if lab_config is not None else {}))
         return {'data': {key: getattr(row, key) for key in ('id', 'release_id', 'source_foundation',
             'source_core', 'source_msi_sha256',
-            'evidence_assignment_id', 'qualified_at', 'expires_at', 'windows_edition', 'windows_build')}}
+            'evidence_assignment_id', 'qualified_at', 'expires_at', 'windows_edition', 'windows_build',
+            'evidence_code', 'lab_only')}}
     return await mutate_admin(request, principal, operation)
 
 
@@ -58,7 +61,7 @@ async def fleet_status(request: Request, _: Annotated[AdminPrincipal, Depends(re
             qualified[str(release.id)] = [dict(source_foundation=q.source_foundation,
                 source_core=q.source_core, source_msi_sha256=q.source_msi_sha256,
                 windows_edition=q.windows_edition, windows_build=q.windows_build,
-                qualified_at=q.qualified_at, expires_at=q.expires_at,
+                qualified_at=q.qualified_at, expires_at=q.expires_at, evidence_code=q.evidence_code, lab_only=q.lab_only,
                 evidence_assignment_id=q.evidence_assignment_id) for q in items]
         decisions = []
         if row:

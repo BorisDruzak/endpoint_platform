@@ -166,7 +166,8 @@ async def lock_builds(session):
     return await preparation_builds(session, lock=True)
 
 
-async def request_setup(session, device_id, release_id, reason, *, actor, request_id, now=None, explicit_observer=False):
+async def request_setup(session, device_id, release_id, reason, *, actor, request_id, now=None, explicit_observer=False,
+                        lab_config=None):
     now = now_utc(now)
     from .policy import reserve_fleet_admission
     await reserve_fleet_admission(session, device_id)
@@ -186,6 +187,10 @@ async def request_setup(session, device_id, release_id, reason, *, actor, reques
     if owned:
         raise SetupConflict('device already has an active Setup preparation')
     presence = await session.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == device_id))
+    from .lab_source import lab_target
+    if explicit_observer and lab_target(lab_config, device_id, release):
+        return await assign_setup(session, device_id, release_id, reason, actor=actor, request_id=request_id,
+                                  now=now, lab_config=lab_config)
     if direct_setup_ready(presence, release, now, explicit_observer=explicit_observer):
         return await assign_setup(session, device_id, release_id, reason, actor=actor, request_id=request_id, now=now)
     instance = await session.scalar(select(DeviceInstance).where(DeviceInstance.device_id == device_id)

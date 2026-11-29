@@ -14,6 +14,7 @@ from types import MappingProxyType
 from typing import Mapping, TypeAlias
 from urllib.parse import urlsplit
 from uuid import UUID
+from endpoint_contracts.setup_lab_source import LabSourceConfig
 from endpoint_server.activity.analytics_policy import AnalyticsPolicy
 from endpoint_server.auth.oidc_config import OIDCSettings
 
@@ -175,6 +176,8 @@ class Settings:
     allowed_agent_cidrs: tuple[Network, ...]
     allowed_admin_cidrs: tuple[Network, ...]
     artifact_root: Path
+    setup_lab_source_witness: LabSourceConfig | None = None
+    setup_lab_isolated_provider: bool = False
     trusted_proxy_cidrs: tuple[Network, ...] = ()
     endpoint_operations_api_enabled: bool = False
     endpoint_network_primitives_enabled: bool = False
@@ -223,6 +226,8 @@ class Settings:
         return self.support_gateway_host == host and self.support_gateway_port == 2222 and self.public_base_url == 'https://' + host
 
     def __post_init__(self):
+        if self.setup_lab_source_witness is not None and not self.setup_lab_isolated_provider:
+            raise ValueError("Setup source witness requires an explicitly isolated Lab provider")
         from endpoint_contracts.support_access import canonical_public_key, normalize_windows_support_admin
 
         if type(self.support_windows_staging_gateway_enabled) is not bool:
@@ -387,6 +392,9 @@ class Settings:
 
         return cls(
             database_url=database_url,
+            setup_lab_source_witness=LabSourceConfig.model_validate_json(values["ENDPOINT_SETUP_LAB_SOURCE_WITNESS"])
+                if values.get("ENDPOINT_SETUP_LAB_SOURCE_WITNESS") else None,
+            setup_lab_isolated_provider=values.get("ENDPOINT_SETUP_LAB_ISOLATED_PROVIDER", "").strip().lower() == "true",
             support_gateway_host=values.get('SUPPORT_GATEWAY_HOST','endpoint.sosnadmin.local'),
             support_gateway_port=int(values.get('SUPPORT_GATEWAY_PORT','2222')),
             support_gateway_host_public_key=values.get('SUPPORT_GATEWAY_HOST_PUBLIC_KEY',''),

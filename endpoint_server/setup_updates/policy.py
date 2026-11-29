@@ -20,7 +20,8 @@ from .preparation import (
     bootstrap_observer_absent, direct_setup_ready, legacy_preparation_builds,
     modern_bootstrap_source, ready as setup_client_ready,
 )
-from .service import SetupConflict, fresh_setup_wss, latest_setup_wss, now_utc, utc, require_new_wss
+from .service import SetupConflict, fresh_setup_wss, latest_setup_wss, lock_device, now_utc, utc, require_new_wss
+from .lab_source import LAB_EVIDENCE_CODE, TARGET_OBSERVER, require_lab_qualification
 
 FLEET_LOCK = 735306158
 QUALIFIED_BRIDGE = 'endpoint-windows-core-3.2.163-setup-client'
@@ -80,6 +81,8 @@ def product_release(release):
 
 def valid_qualification(qualification, release, now):
     return bool(qualification and qualification.sha256 == release.sha256
+        and getattr(qualification, 'evidence_code', None) != LAB_EVIDENCE_CODE
+        and not getattr(qualification, 'lab_only', False)
         and qualification.source_core and qualification.source_msi_sha256 and has_windows_profile(qualification)
         and utc(qualification.qualified_at) <= now <= utc(qualification.expires_at))
 
@@ -127,7 +130,7 @@ async def qualifications(session, release_id, *, now):
     return [row for row in await qualification_records(session, release_id) if valid_qualification(row, release, now)]
 
 
-async def qualify_release(session, release_id, evidence_assignment_id, *, actor, request_id, now=None):
+async def qualify_release(session, release_id, evidence_assignment_id, *, actor, request_id, now=None, lab_config=None):
     """Qualify an exact full target and persisted source profile after native proof.
 
     Call through an operator maintenance transaction after native canary acceptance.
@@ -141,8 +144,13 @@ async def qualify_release(session, release_id, evidence_assignment_id, *, actor,
             or job.release_id != release_id or job.status != 'applied' or job.finished_at is None
             or not timedelta(0) <= now - utc(job.finished_at) <= timedelta(days=1)):
         raise SetupConflict('Fresh applied native evidence required')
+    lab = job.lab_source_witness
+    if lab:
+        await lock_device(session, job.device_id)
+        await require_lab_qualification(session, lab_config, job, release, now)
     source_foundation, source_core = version(job.source_foundation_version), version(job.source_core_version)
-    if (job.source_client_version not in PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS or source_foundation is None or source_core is None
+    if ((not lab and job.source_client_version not in PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS)
+            or source_foundation is None or source_core is None
             or not job.source_msi_sha256
             or not (3, 2, 156) <= source_foundation <= version(release.version)
             or source_core > version(release.version)):
@@ -161,7 +169,8 @@ async def qualify_release(session, release_id, evidence_assignment_id, *, actor,
             or not proof.soak.services_stable or not proof.soak.companions_stable or not proof.soak.connected):
         raise SetupConflict('Native and active user sensor qualification required')
     presence = await session.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == job.device_id))
-    if (presence is None or presence.client_version not in PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS or not presence.ready
+    accepted_observers = (TARGET_OBSERVER,) if lab else PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS
+    if (presence is None or presence.client_version not in accepted_observers or not presence.ready
             or presence.foundation_version != release.version or presence.core_version != release.version
             or presence.foundation_msi_sha256 != release.msi_sha256
             or job.started_at is None or utc(presence.last_seen_at) <= utc(job.started_at)
@@ -170,6 +179,12 @@ async def qualify_release(session, release_id, evidence_assignment_id, *, actor,
     if not matches_windows_profile(job, presence):
         raise SetupConflict('Matching Windows edition and full build required before and after native Setup')
     await require_new_wss(session, job, release, now)
+    if lab:
+        instance, connection = await latest_setup_wss(session, job.device_id)
+        if (not fresh_setup_wss(instance, connection, now) or instance.platform != 'windows_amd64'
+                or (instance.launcher_version, instance.agent_version) != (release.version, release.version)
+                or utc(connection.created_at) <= utc(job.started_at)):
+            raise SetupConflict('Fresh target Windows WSS required')
     from endpoint_server.db.models import PolicySensorHealthCurrent
     health = await session.scalar(select(PolicySensorHealthCurrent).where(
         PolicySensorHealthCurrent.device_id == job.device_id))
@@ -177,6 +192,13 @@ async def qualify_release(session, release_id, evidence_assignment_id, *, actor,
             or not -timedelta(seconds=30) <= now-utc(health.received_at) <= timedelta(seconds=150)
             or not -timedelta(seconds=30) <= now-utc(health.user_sensor_last_seen_at) <= timedelta(seconds=150)):
         raise SetupConflict('Fresh active user sensor health required')
+    if lab and (health.observed_at is None
+                or not -timedelta(seconds=30) <= now - utc(health.observed_at) <= timedelta(seconds=150)
+                or utc(health.observed_at) <= utc(job.started_at)
+                or utc(health.received_at) <= utc(job.started_at)
+                or utc(health.user_sensor_last_seen_at) <= utc(job.started_at)
+                or now - utc(job.started_at) < timedelta(seconds=180)):
+        raise SetupConflict('Observed target health and 180 seconds of native soak required')
     prep = await session.scalar(select(SetupPreparation).where(
         SetupPreparation.assignment_id == job.id, SetupPreparation.device_id == job.device_id,
         SetupPreparation.release_id == release_id))
@@ -206,16 +228,18 @@ async def qualify_release(session, release_id, evidence_assignment_id, *, actor,
         SetupFleetQualification.source_core == job.source_core_version,
         SetupFleetQualification.source_msi_sha256 == job.source_msi_sha256,
         SetupFleetQualification.windows_edition == job.windows_edition,
-        SetupFleetQualification.windows_build == job.windows_build).with_for_update())
+        SetupFleetQualification.windows_build == job.windows_build,
+        SetupFleetQualification.lab_only.is_(lab)).with_for_update())
     if row is None:
         row = SetupFleetQualification(id=uuid4(), release_id=release_id, sha256=release.sha256,
             source_foundation=job.source_foundation_version, source_core=job.source_core_version,
             source_msi_sha256=job.source_msi_sha256,
-            windows_edition=job.windows_edition, windows_build=job.windows_build)
+            windows_edition=job.windows_edition, windows_build=job.windows_build, lab_only=lab)
         session.add(row)
     row.evidence_assignment_id = job.id
     row.qualified_at, row.expires_at = now, now + timedelta(days=30)
-    row.qualified_by, row.evidence_code = str(actor), 'native0_sensor_source_verified'
+    row.qualified_by = str(actor)
+    row.evidence_code = LAB_EVIDENCE_CODE if lab else 'native0_sensor_source_verified'
     await session.flush()
     await append_audit_event(session, actor_kind='operator', actor_identifier=str(actor),
         action='setup_updates.fleet_release_qualified', object_kind='setup_fleet_qualification',
@@ -223,7 +247,7 @@ async def qualify_release(session, release_id, evidence_assignment_id, *, actor,
         details={'release_id': str(release_id), 'sha256': release.sha256,
             'source_foundation': row.source_foundation, 'evidence_assignment_id': str(job.id),
             'source_core': row.source_core, 'source_msi_sha256': row.source_msi_sha256,
-            'windows_edition': row.windows_edition, 'windows_build': row.windows_build})
+            'windows_edition': row.windows_edition, 'windows_build': row.windows_build, 'lab_only': row.lab_only})
     return row
 
 

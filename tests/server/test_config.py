@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import os
 import stat
+import json
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -28,6 +30,21 @@ def _environment(tmp_path: Path) -> dict[str, str]:
         "ALLOWED_ADMIN_CIDRS": "192.168.100.0/24",
         "ARTIFACT_ROOT": str(tmp_path / "artifacts"),
     }
+
+
+def test_setup_source_witness_requires_isolated_lab_provider_flag(tmp_path):
+    values = _environment(tmp_path)
+    assert Settings.from_environment(values).setup_lab_source_witness is None
+    device = uuid4()
+    values["ENDPOINT_SETUP_LAB_SOURCE_WITNESS"] = json.dumps(dict(
+        environment_id=str(uuid4()), target_sha256="a" * 64, public_key="b" * 64,
+        devices={str(device): dict(generation_id=str(uuid4()), dmi_uuid=str(uuid4()))},
+    ))
+    with pytest.raises(ValueError, match="isolated Lab provider"):
+        Settings.from_environment(values)
+    values["ENDPOINT_SETUP_LAB_ISOLATED_PROVIDER"] = "true"
+    settings = Settings.from_environment(values)
+    assert device in settings.setup_lab_source_witness.devices
 
 
 def test_per_device_gateway_minimum_is_loaded_without_a_global_floor(tmp_path):

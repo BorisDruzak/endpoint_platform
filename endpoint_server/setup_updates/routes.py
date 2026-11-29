@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from sqlalchemy import select, text
 
+from endpoint_contracts.setup_lab_source import LabSourceRequest, LabSourceSubmission
 from endpoint_contracts.setup_updates import (
     ACTIVE_SETUP_PHASES, SetupReleaseManifestV1, SetupAssignmentRequestV1,
     SetupClientHelloV1, SetupProgressV1, SetupRecommendationV1,
@@ -19,6 +20,7 @@ from endpoint_server.db.models import AdminUser, AdminSession
 from endpoint_server.updates.agent_routes import _authenticate_device, _artifact_path, _revalidate_device_principal
 from .models import SetupRelease, SetupAssignment, SetupClientPresence, SetupPreparation
 from .preparation import request_setup, cancel_preparation
+from .lab_source import issue_challenge, require_native_start, submit_witness
 from .service import (WINDOWS_PROFILE_QUALIFICATION_CHANGED, SetupConflict, register_release, assign_setup, cancel_assignment,
                       record_presence, record_progress, release_manifest, qualified_presence)
 
@@ -33,7 +35,8 @@ def assignment_data(job):
     return {key: getattr(job, key) for key in (
         'id', 'device_id', 'release_id', 'status', 'reason', 'assigned_at', 'updated_at',
         'started_at', 'finished_at', 'safe_code', 'last_report', 'windows_edition', 'windows_build',
-        'source_foundation_version', 'source_core_version', 'source_msi_sha256')}
+        'source_foundation_version', 'source_core_version', 'source_client_version', 'source_msi_sha256',
+        'lab_source_witness')}
 
 
 async def revalidate_admin(request, session, principal):
@@ -106,8 +109,29 @@ async def assign(body: SetupAssignmentRequestV1, request: Request,
     async def operation(session):
         job = await request_setup(session, body.device_id, body.release_id, body.reason,
                                   actor=principal.user.id, request_id=audit_request_id(request),
-                                  explicit_observer=True)
+                                  explicit_observer=True, lab_config=request.app.state.settings.setup_lab_source_witness)
         return {'data': assignment_data(job)}
+    return await mutate_admin(request, principal, operation)
+
+
+@admin_router.post('/devices/{device_id}/lab-source-witness/challenge')
+async def lab_source_challenge(device_id: UUID, body: LabSourceRequest, request: Request,
+                               principal: Annotated[AdminPrincipal, Depends(require_admin_update_scope)]):
+    async def operation(session):
+        data = await issue_challenge(session, request.app.state.settings.setup_lab_source_witness, device_id, body)
+        return {'data': data}
+
+    return await mutate_admin(request, principal, operation)
+
+
+@admin_router.post('/devices/{device_id}/lab-source-witness')
+async def lab_source_witness(device_id: UUID, body: LabSourceSubmission, request: Request,
+                             principal: Annotated[AdminPrincipal, Depends(require_admin_update_scope)]):
+    async def operation(session):
+        data = await submit_witness(session, request.app.state.settings.setup_lab_source_witness, device_id, body,
+                                    actor=principal.user.id, request_id=audit_request_id(request))
+        return {'data': data}
+
     return await mutate_admin(request, principal, operation)
 
 
@@ -150,6 +174,12 @@ async def recommendation(request: Request):
         if row is None:
             return Response(status_code=204)
         job, release = row
+        if job.lab_source_witness and job.started_at is None:
+            try:
+                await require_native_start(session, request.app.state.settings.setup_lab_source_witness,
+                    job, datetime.now(UTC), credential_id=principal.credential.id)
+            except SetupConflict:
+                return Response(status_code=204)
         return SetupRecommendationV1(assignment_id=job.id, device_id=principal.device.id,
                                       release=release_manifest(release))
 
@@ -164,7 +194,13 @@ async def artifact(assignment_id: UUID, request: Request):
                    SetupAssignment.status.in_(['assigned', 'downloading', 'verified'])))).first()
         if row is None:
             raise HTTPException(404, 'Setup operation unavailable')
-        _, release = row
+        job, release = row
+        if job.lab_source_witness:
+            try:
+                await require_native_start(session, request.app.state.settings.setup_lab_source_witness,
+                    job, datetime.now(UTC), credential_id=principal.credential.id)
+            except SetupConflict as error:
+                raise HTTPException(409, 'Setup source attestation required') from error
         path = _artifact_path(request.app.state.settings.artifact_root, release.artifact_name)
         if path is None or path.stat().st_size != release.size:
             raise HTTPException(404, 'Setup artifact unavailable')
@@ -176,7 +212,8 @@ async def progress(assignment_id: UUID, body: SetupProgressV1, request: Request)
     async with request.app.state.session_provider() as session:
         principal = await _authenticate_device(session, request)
         try:
-            job = await record_progress(session, principal.device.id, assignment_id, body)
+            job = await record_progress(session, principal.device.id, assignment_id, body,
+                lab_config=request.app.state.settings.setup_lab_source_witness, credential_id=principal.credential.id)
             await _revalidate_device_principal(session, request, principal)
             await session.commit()
         except SetupConflict as error:

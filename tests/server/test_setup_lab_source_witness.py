@@ -1,0 +1,181 @@
+"""Lab-only signed source evidence never stands in for native acceptance."""
+import json
+from datetime import timedelta
+from uuid import uuid4
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from sqlalchemy import select
+
+from endpoint_server.db.models import DeviceInstance, DeviceSession, DeviceCredential, PolicySensorHealthCurrent
+from endpoint_server.installation_lifecycle.models import InstallationEvent, InstallationState
+from endpoint_server.setup_updates.service import SetupConflict, record_presence, record_progress, utc
+from tests.server.test_setup_update_service import NOW, db, progress, proof, state
+
+
+@pytest.fixture(params=['3.2.205', '3.2.277'])
+async def lab(db, state, request):
+    from endpoint_contracts.setup_lab_source import LabSourceConfig
+    from endpoint_server.setup_updates.models import SetupLabSourceWitness
+
+    device, release, *_ = state
+    source_version = request.param
+    observer = {'3.2.205': '1.0.11', '3.2.277': '1.0.13'}[source_version]
+    release.version = '3.2.287'
+    release.sha256 = 'bf83e5b2ce23c599c7791bc4b71081bc1fc5269f2dfb9ee3d0f8e240803969e2'
+    release.size = 187278536
+    release.msi_sha256 = 'f4c3184c53a3f09637e2b9cc056b95787e1029e01f5343783879c8c204a76a24'
+    release.source_revision = '2dfb0be749b4e3fdc18b7749e1d1b3895963bc12'
+    async with db.bind.begin() as conn:
+        await conn.run_sync(lambda c: InstallationEvent.metadata.create_all(c, tables=[
+            InstallationEvent.__table__, SetupLabSourceWitness.__table__, PolicySensorHealthCurrent.__table__]))
+    key = Ed25519PrivateKey.generate()
+    generation_id, event_id, dmi_uuid = uuid4(), uuid4(), uuid4()
+    credential = DeviceCredential(id=uuid4(), device_id=device.id, credential_identifier='lab-stock',
+        token_digest='a' * 64)
+    db.add(credential)
+    await db.flush()
+    ack = dict(schema_version='endpoint_installation_event_ack_v1', device_id=str(device.id),
+        event_id=str(event_id), generation_id=str(generation_id), sequence=1, state='installed',
+        received_at=NOW.isoformat())
+    source_event = InstallationEvent(id=event_id, device_id=device.id, generation_id=generation_id,
+        source_credential_id=credential.id, sequence=1, action='installed', occurred_at=NOW, received_at=NOW,
+        payload=dict(schema_version='endpoint_installation_event_v1', device_id=str(device.id),
+            event_id=str(event_id), generation_id=str(generation_id), sequence=1, previous_event_id=None,
+            action='installed', occurred_at=NOW.isoformat(), native=dict(version=source_version,
+                product_code='{87654321-1234-1234-1234-1234567890AB}', msi_sha256='1'*64,
+                source_revision='b'*40, exit_code=0),
+            cleanup=dict(support='complete', browser='complete')), acknowledgement=ack)
+    db.add(source_event)
+    db.add(InstallationState(id=uuid4(), device_id=device.id, generation_id=generation_id,
+        event_id=event_id, sequence=1, state='installed', received_at=NOW))
+    instance = DeviceInstance(id=uuid4(), device_id=device.id, instance_identifier='lab-stock',
+        platform='windows_amd64', agent_version=source_version, launcher_version=source_version, last_seen_at=NOW)
+    db.add(instance)
+    await db.flush()
+    db.add(DeviceSession(id=uuid4(), device_id=device.id, device_instance_id=instance.id,
+        session_identifier='gateway-lab', expires_at=NOW + timedelta(minutes=5), last_seen_at=NOW))
+    await record_presence(db, device.id, dict(client_version=observer, ready=True,
+        foundation_version=source_version, core_version=source_version), now=NOW)
+    config = LabSourceConfig(environment_id=uuid4(), target_sha256=release.sha256,
+        public_key=key.public_key().public_bytes_raw().hex(),
+        devices={device.id: dict(generation_id=generation_id, dmi_uuid=dmi_uuid)})
+    return device, release, config, key, source_event, source_version, observer
+
+
+async def post_install(db, device, release, source_event, job, attempt, fault):
+    finished = NOW + timedelta(minutes=4)
+    target_event_id = uuid4()
+    if fault != 'missing_ack':
+        target_native = dict(source_event.payload['native'], version=release.version,
+            source_revision=release.source_revision, msi_sha256=release.msi_sha256,
+            product_code='{F5C295CF-2C9D-4CD5-8C52-73DD84946FC2}')
+        event_fields = dict(event_id=str(target_event_id), sequence=2, previous_event_id=str(source_event.id),
+            occurred_at=finished.isoformat(), native=target_native)
+        ack_fields = dict(event_id=str(target_event_id), sequence=2, received_at=finished.isoformat())
+        db.add(InstallationEvent(id=target_event_id, device_id=device.id, generation_id=source_event.generation_id,
+            sequence=2, previous_event_id=source_event.id, source_credential_id=source_event.source_credential_id,
+            action='installed', occurred_at=finished, received_at=finished,
+            payload=dict(source_event.payload, **event_fields), acknowledgement=dict(source_event.acknowledgement, **ack_fields)))
+        projection = await db.scalar(select(InstallationState).where(InstallationState.device_id == device.id))
+        projection.event_id, projection.sequence, projection.received_at = target_event_id, 2, finished
+    conn = await db.scalar(select(DeviceSession).where(DeviceSession.device_id == device.id))
+    conn.closed_at = finished
+    instance = await db.get(DeviceInstance, conn.device_instance_id)
+    instance.agent_version = instance.launcher_version = release.version
+    instance.last_seen_at = finished
+    db.add(DeviceSession(id=uuid4(), device_id=device.id, device_instance_id=instance.id,
+        session_identifier='gateway-lab-target', created_at=finished, expires_at=finished + timedelta(minutes=5),
+        last_seen_at=finished))
+    await record_presence(db, device.id, dict(client_version='1.0.15' if fault == 'observer' else '1.0.16',
+        ready=True, foundation_version=release.version, core_version=release.version,
+        foundation_msi_sha256=release.msi_sha256, windows_edition='EnterpriseS',
+        windows_build='19045.1111' if fault == 'profile' else '19045.6456'), now=finished)
+    db.add(PolicySensorHealthCurrent(id=uuid4(), device_id=device.id, observation_id=uuid4(),
+        policy_id=uuid4(), policy_version=1, observed_at=finished, received_at=finished,
+        activity_listener_state='READY', user_sensor_last_seen_at=NOW if fault == 'sensor' else finished,
+        security_spool_state='READY', usb_source_state='READY', print_source_state='READY'))
+    native_proof = dict(proof(), foundation_version=release.version, core_version=release.version,
+                        source_revision=release.source_revision, msi_sha256=release.msi_sha256)
+    await record_progress(db, device.id, job.id, progress('verifying', attempt), now=finished)
+    await record_progress(db, device.id, job.id, progress('applied', attempt, native_proof), now=finished)
+    return finished
+
+
+@pytest.mark.parametrize('fault', [
+    None, 'unsigned', 'dmi', 'stale', 'replay', 'no_config', 'no_second', 'wrong_msi',
+    'other_credential', 'missing_ack', 'observer', 'profile', 'sensor',
+])
+async def test_lab_source_witness_is_bound_to_the_pending_assignment(db, lab, fault):
+    from endpoint_contracts.setup_lab_source import LabSourceRequest, LabSourceSubmission
+    from endpoint_server.setup_updates.lab_source import issue_challenge, submit_witness
+    from endpoint_server.setup_updates.preparation import request_setup
+    from endpoint_server.setup_updates.policy import qualifications, qualify_release
+
+    device, release, config, key, source_event, source_version, observer = lab
+    async def issue(assignment_id=None, now=NOW):
+        return await issue_challenge(db, config, device.id,
+            LabSourceRequest(release_id=release.id, assignment_id=assignment_id), now=now)
+
+    def submission(challenge, now=NOW, **changes):
+        evidence = dict(**challenge, schema_version='windows_setup_lab_source_v1',
+            collected_at=int(now.timestamp()), foundation_version=source_version, core_version=source_version,
+            observer_version=observer, foundation_msi_sha256='1'*64,
+            windows_edition='EnterpriseS', windows_build='19045.6456')
+        evidence.update(changes)
+        signature = key.sign(json.dumps(evidence, sort_keys=True, separators=(',', ':')).encode('ascii')).hex()
+        return LabSourceSubmission(evidence=evidence, signature='0'*128 if fault == 'unsigned' else signature)
+
+    challenge = await issue()
+    changes = {'dmi_uuid': str(uuid4())} if fault == 'dmi' else {}
+    if fault == 'wrong_msi':
+        changes['foundation_msi_sha256'] = '2'*64
+    evidence = submission(challenge, **changes)
+    async def submit(item, now=NOW):
+        return await submit_witness(db, None if fault == 'no_config' else config, device.id, item,
+            actor='test-admin', request_id='lab', now=now)
+
+    if fault in ('unsigned', 'dmi', 'stale', 'no_config', 'wrong_msi'):
+        with pytest.raises(SetupConflict):
+            await submit(evidence, NOW + timedelta(minutes=5) if fault == 'stale' else NOW)
+        return
+    assert await submit(evidence) == await submit(evidence)
+    if fault == 'replay':
+        with pytest.raises(SetupConflict):
+            await submit(submission(challenge, windows_build='19045.1234'))
+        return
+
+    job = await request_setup(db, device.id, release.id, 'Lab native witness',
+        actor='test-admin', request_id='assign', now=NOW, explicit_observer=True, lab_config=config)
+    assert job.source_client_version == observer
+    assert (job.source_msi_sha256, job.windows_edition, job.windows_build) == ('1'*64, 'EnterpriseS', '19045.6456')
+    attempt = uuid4()
+    start = NOW + timedelta(seconds=5)
+    if fault != 'no_second':
+        second = await issue(job.id, now=start)
+        await submit(submission(second, now=start), now=start)
+    for phase in ('downloading', 'verified'):
+        await record_progress(db, device.id, job.id, progress(phase, attempt), now=start, lab_config=config)
+    if fault in ('no_second', 'other_credential'):
+        with pytest.raises(SetupConflict):
+            await record_progress(db, device.id, job.id, progress('installing', attempt), now=start, lab_config=config,
+                                  credential_id=uuid4())
+        assert job.status == 'verified' and job.started_at is None
+        return
+    report = progress('installing', attempt)
+    await record_progress(db, device.id, job.id, report, now=start, lab_config=config,
+                          credential_id=source_event.source_credential_id)
+    assert job.status == 'installing' and job.started_at == start
+    assert await record_progress(db, device.id, job.id, report, now=start + timedelta(minutes=3)) is job
+    assert utc(job.started_at) == start
+    finished = await post_install(db, device, release, source_event, job, attempt, fault)
+    qualify_args = dict(actor='test-admin', request_id='qualify', now=finished, lab_config=config)
+    if fault is not None:
+        with pytest.raises(SetupConflict):
+            await qualify_release(db, release.id, job.id, **qualify_args)
+        return
+    qualified = await qualify_release(db, release.id, job.id, **qualify_args)
+    assert qualified.evidence_code == 'lab_native0_sensor_source_verified'
+    assert qualified.lab_only
+    assert qualified.evidence_assignment_id == job.id
+    assert await qualifications(db, release.id, now=finished) == []

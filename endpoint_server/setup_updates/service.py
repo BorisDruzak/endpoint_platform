@@ -132,7 +132,8 @@ async def setup_platform_unsupported(session, device_id):
     return platform is not None and platform != 'windows_amd64'
 
 
-async def assign_setup(session, device_id, release_id, reason, *, actor, request_id, now=None, assignment_id=None):
+async def assign_setup(session, device_id, release_id, reason, *, actor, request_id, now=None, assignment_id=None,
+                       lab_config=None):
     now = now_utc(now)
     await lock_device(session, device_id)
     from endpoint_server.installation_lifecycle.service import removed
@@ -160,15 +161,23 @@ async def assign_setup(session, device_id, release_id, reason, *, actor, request
     if active or core_active or prep_active:
         raise SetupConflict('device already has an active update')
     profiled = presence.client_version in PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS
+    if lab_config is not None:
+        from .lab_source import live_witness
+        source_witness, evidence = await live_witness(session, lab_config, release, device_id, None, 'assignment', now)
+    else:
+        source_witness = evidence = None
     job = SetupAssignment(id=assignment_id or uuid4(), device_id=device_id, release_id=release_id, status='assigned',
         reason=reason, assigned_at=now, updated_at=now,
         source_foundation_version=presence.foundation_version,
         source_core_version=presence.core_version, source_client_version=presence.client_version,
-        source_msi_sha256=presence.foundation_msi_sha256 if profiled else None,
-        windows_edition=presence.windows_edition if profiled else None,
-        windows_build=presence.windows_build if profiled else None)
+        source_msi_sha256=evidence.foundation_msi_sha256 if evidence else presence.foundation_msi_sha256 if profiled else None,
+        windows_edition=evidence.windows_edition if evidence else presence.windows_edition if profiled else None,
+        windows_build=evidence.windows_build if evidence else presence.windows_build if profiled else None,
+        lab_source_witness=source_witness is not None)
     session.add(job)
     await session.flush()
+    if source_witness:
+        source_witness.assignment_id, source_witness.used_at = job.id, now
     await audit(session, job, 'assigned', actor, request_id, now)
     return job
 
@@ -358,7 +367,8 @@ def fresh_setup_wss(instance, connection, now):
                     for value in (instance.last_seen_at, connection.last_seen_at)))
 
 
-async def record_progress(session, device_id, assignment_id, report, *, now=None):
+async def record_progress(session, device_id, assignment_id, report, *, now=None, lab_config=None,
+                          credential_id=None):
     report = SetupProgressV1.model_validate(report.model_dump() if isinstance(report, SetupProgressV1) else report)
     job = await locked_assignment(session, assignment_id, device_id)
     now = now_utc(now)
@@ -378,7 +388,16 @@ async def record_progress(session, device_id, assignment_id, report, *, now=None
         except ValueError as error:
             raise SetupConflict('Setup progress transition refused') from error
     first_start = report.phase == 'installing' and job.status == 'verified'
-    if first_start or (ordinary_start and job.status == 'installing'):
+    if job.lab_source_witness:
+        if first_start:
+            from .lab_source import require_native_start
+            if not ordinary_start:
+                raise SetupConflict('Standard Lab native start required')
+            witness = await require_native_start(session, lab_config, job, now, credential_id=credential_id)
+            witness.used_at = now
+        # Same-attempt retries retain the admission while the native outcome
+        # may be unknown. A stale witness never dismisses recovery ownership.
+    elif first_start or (ordinary_start and job.status == 'installing'):
         automatic = await session.scalar(select(SetupFleetDecision.id).where(
             SetupFleetDecision.job_id == job.id, SetupFleetDecision.device_id == device_id,
             SetupFleetDecision.release_id == job.release_id))

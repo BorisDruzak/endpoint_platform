@@ -60,6 +60,7 @@ class SetupAssignment(OwnershipRecord, Base):
     source_client_version: Mapped[str | None] = mapped_column(String(32))
     windows_edition: Mapped[str | None] = mapped_column(String(64))
     windows_build: Mapped[str | None] = mapped_column(String(19))
+    lab_source_witness: Mapped[bool] = mapped_column(Boolean, default=False, server_default='false')
 
 
 class SetupPreparation(OwnershipRecord, Base):
@@ -80,11 +81,25 @@ class SetupPreparation(OwnershipRecord, Base):
     safe_code: Mapped[str | None] = mapped_column(String(128))
 
 
+class SetupLabSourceWitness(OwnershipRecord, Base):
+    """One-use Lab challenge with retained signed evidence and consumption time."""
+    __tablename__ = 'setup_lab_source_witnesses'
+    device_id: Mapped[UUID] = mapped_column(ForeignKey('devices.id'), index=True)
+    release_id: Mapped[UUID] = mapped_column(ForeignKey('setup_update_releases.id'))
+    assignment_id: Mapped[UUID | None] = mapped_column(ForeignKey('setup_update_assignments.id'), index=True)
+    phase: Mapped[str] = mapped_column(String(16))
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    challenge: Mapped[dict] = mapped_column(JSON)
+    evidence: Mapped[dict | None] = mapped_column(JSON)
+    signature: Mapped[str | None] = mapped_column(String(128))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class SetupFleetQualification(OwnershipRecord, Base):
     """An exact artifact/source proof; enrollment publication alone is insufficient."""
     __tablename__ = 'setup_fleet_qualifications'
     __table_args__ = (UniqueConstraint('release_id', 'sha256', 'source_foundation', 'source_core', 'source_msi_sha256',
-        'windows_edition', 'windows_build', name='uq_setup_fleet_qualification_profile'),)
+        'windows_edition', 'windows_build', 'lab_only', name='uq_setup_fleet_qualification_profile'),)
     release_id: Mapped[UUID] = mapped_column(ForeignKey('setup_update_releases.id'))
     sha256: Mapped[str] = mapped_column(String(64))
     source_foundation: Mapped[str] = mapped_column(String(64))
@@ -97,6 +112,7 @@ class SetupFleetQualification(OwnershipRecord, Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     qualified_by: Mapped[str] = mapped_column(String(128))
     evidence_code: Mapped[str] = mapped_column(String(128))
+    lab_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default='false')
 
 
 class SetupFleetPolicy(OwnershipRecord, Base):
