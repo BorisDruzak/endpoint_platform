@@ -419,15 +419,70 @@ def test_lost_caller_adopts_only_durable_v2_completion_without_add_replay():
     assert not any(isinstance(e,tuple) and e[0]=='install' for e in ops.events)
 
 
+def test_adopted_completion_after_restart_finishes_on_first_maintenance():
+    previous = {'schema_version': 2, 'state': 'servicing', 'capabilities': [SERVER],
+                'boot_id': '2026-11-27T00:00:00.0000000Z'}
+    ops = DurableServicing({CLIENT: 'Installed', SERVER: 'Installed'}, previous=previous)
+    ops.completion = {'completed': True, 'restart_needed': True, 'boundary_preserved': True}
+    fod = object.__new__(module().WindowsFOD)
+    fod.boot_state = lambda: {'boot_id': '2026-11-27T01:00:00.0000000Z', 'pending': False}
+    ops.reboot_state = fod.reboot_state
+
+    assert module().ensure_inbox_openssh(ops)['profile'] == module().PROFILE
+    assert ops.events == ['query', 'adopt', ('receipt', 'reboot_required'), 'verify', ('receipt', 'complete')]
+
+
+def test_adopted_reboot_retries_signature_verification_without_another_install():
+    previous = {'schema_version': 2, 'state': 'servicing', 'capabilities': [SERVER],
+                'boot_id': '2026-11-27T00:00:00.0000000Z'}
+    ops = DurableServicing({CLIENT: 'Installed', SERVER: 'Installed'}, previous=previous)
+    ops.completion = {'completed': True, 'restart_needed': True, 'boundary_preserved': True}
+    ops.reboot_state = lambda receipt: 'completed'
+
+    def unavailable():
+        raise ValueError('support_dependency_signature_invalid')
+
+    verify = ops.verify
+    ops.verify = unavailable
+    with pytest.raises(ValueError, match='^support_dependency_signature_invalid$'):
+        module().ensure_inbox_openssh(ops)
+    assert ops.receipt == dict(previous, state='reboot_required')
+    ops.verify = verify
+    assert module().ensure_inbox_openssh(ops)['profile'] == module().PROFILE
+    assert ops.events == ['query', 'adopt', ('receipt', 'reboot_required'),
+                          'query', 'adopt', 'verify', ('receipt', 'complete')]
+
+
+@pytest.mark.parametrize('prior_state', ['servicing', 'reboot_required'])
+def test_partial_fod_completion_cannot_be_settled_by_a_later_boot(prior_state):
+    previous = {'schema_version': 2, 'state': prior_state, 'capabilities': [CLIENT, SERVER],
+                'boot_id': '2026-11-27T00:00:00.0000000Z'}
+    ops = DurableServicing({CLIENT: 'Installed', SERVER: 'Installed'}, previous=previous)
+    ops.completion = {'completed': False, 'restart_needed': True, 'boundary_preserved': True}
+    fod = object.__new__(module().WindowsFOD)
+    fod.boot_state = lambda: {'boot_id': '2026-11-27T01:00:00.0000000Z', 'pending': False}
+    ops.reboot_state = fod.reboot_state
+
+    for _ in range(2):
+        with pytest.raises(ValueError, match='^support_dependency_recovery_required$'):
+            module().ensure_inbox_openssh(ops)
+    assert ops.receipt == previous
+    assert ops.events == ['query', 'adopt', 'query', 'adopt']
+
+
 @pytest.mark.parametrize('outcome,state,error', [
     ({'completed':False,'restart_needed':False,'boundary_preserved':True}, 'failed','install_failed'),
     ({'completed':True,'restart_needed':True,'boundary_preserved':True}, 'reboot_required','reboot_required'),
     ({'completed':True,'restart_needed':False,'boundary_preserved':False}, 'conflict','firewall_conflict'),
 ])
 def test_adopted_proof_keeps_original_result_classification(outcome,state,error):
+    boot = '2026-11-27T00:00:00.0000000Z'
     ops=DurableServicing({CLIENT:'Installed',SERVER:'Installed'}, previous={
-        'schema_version':2,'state':'servicing','capabilities':[SERVER]})
+        'schema_version':2,'state':'servicing','capabilities':[SERVER],'boot_id':boot})
     ops.completion=outcome
+    fod = object.__new__(module().WindowsFOD)
+    fod.boot_state = lambda: {'boot_id': boot, 'pending': False}
+    ops.reboot_state = fod.reboot_state
     with pytest.raises(ValueError,match='support_dependency_'+error):module().ensure_inbox_openssh(ops)
     assert ops.receipt['state']==state
     assert 'verify' not in ops.events

@@ -101,6 +101,22 @@ class _WorkerNotCreated(Exception):
         self.winerror = winerror
 
 
+def _verify_after_reboot(ops, receipt, missing, *, completion=None):
+    reboot = ops.reboot_state(receipt)
+    if reboot == 'pending':
+        raise ValueError('support_dependency_reboot_required')
+    if reboot != 'completed' or missing:
+        raise ValueError('support_dependency_recovery_required')
+    if receipt['schema_version'] == 2:
+        if completion is None:
+            completion = ops.completed_operation(receipt)
+        if completion != {'completed': True, 'restart_needed': True, 'boundary_preserved': True}:
+            raise ValueError('support_dependency_recovery_required')
+    dependencies = ops.verify()
+    ops.write_receipt(dict(receipt, state='complete'))
+    return dependencies
+
+
 def ensure_inbox_openssh(ops, *, unavailable_fallback=None):
     capabilities = ops.capabilities()
     if capabilities == {} and unavailable_fallback is not None:
@@ -115,14 +131,7 @@ def ensure_inbox_openssh(ops, *, unavailable_fallback=None):
         ops.write_receipt(dict(previous,state='complete'))
         return dependencies
     if previous and previous.get('state') == 'reboot_required':
-        reboot = ops.reboot_state(previous)
-        if reboot == 'pending':
-            raise ValueError('support_dependency_reboot_required')
-        if reboot != 'completed' or missing:
-            raise ValueError('support_dependency_recovery_required')
-        dependencies = ops.verify()
-        ops.write_receipt(dict(previous, state='complete'))
-        return dependencies
+        return _verify_after_reboot(ops, previous, missing)
     adopting = bool(previous and previous.get('schema_version') == 2 and previous.get('state') == 'servicing')
     if previous and previous.get('state') not in {'complete', 'failed'} and not adopting:
         # File presence cannot settle a killed DISM/TrustedInstaller operation.
@@ -154,13 +163,20 @@ def ensure_inbox_openssh(ops, *, unavailable_fallback=None):
     if not result['boundary_preserved']:
         state, error = 'conflict', 'support_dependency_firewall_conflict'
     elif result['restart_needed']:
+        if not result['completed']:
+            # Servicing can request a reboot before a later capability fails.
+            # Retain the original operation and its partial result for recovery.
+            raise ValueError('support_dependency_recovery_required')
         state, error = 'reboot_required', 'support_dependency_reboot_required'
     elif not result['completed']:
         state, error = 'failed', 'support_dependency_install_failed'
     else:
         state, error = 'complete', None
     if error:
-        ops.write_receipt(dict(receipt, state=state))
+        receipt = dict(receipt, state=state)
+        ops.write_receipt(receipt)
+        if adopting and state == 'reboot_required':
+            return _verify_after_reboot(ops, receipt, missing, completion=result)
         raise ValueError(error)
     receipt=dict(receipt,state='installed_unverified')
     ops.write_receipt(receipt) # Known servicing completion is not lost on verifier failure.
