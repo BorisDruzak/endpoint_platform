@@ -232,6 +232,7 @@ def _reuse_windows_evidence(cases, planning, target, preview, reviewed, environm
     _observed_at(reviewed, now)
     active = {row["qualification_id"]: row for row in _array(planning, "windows_qualifications")
               if row["release_id"] == preview["release_id"] and row["sha256"] == target["sha256"]
+              and row.get("evidence_code") == "native0_sensor_source_verified" and row.get("lab_only") is False
               and datetime.fromisoformat(row["qualified_at"]) <= now <= datetime.fromisoformat(row["expires_at"])}
     reviewed_ids = set()
     by_profile = {}

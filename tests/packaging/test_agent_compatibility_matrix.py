@@ -233,6 +233,7 @@ def test_reuse_requires_current_provider_proof_and_the_exact_reviewed_profile(tm
         "source_foundation": "3.2.205", "source_core": "3.2.205", "source_setup_client": "1.0.14", "sha256": SHA,
         "source_msi_sha256": row["native"]["msi_sha256"],
         "windows_edition": "EnterpriseSEval", "windows_build": "26100.1742",
+        "evidence_code": "native0_sensor_source_verified", "lab_only": False,
         "qualified_at": (now - timedelta(days=1)).isoformat(), "expires_at": (now + timedelta(days=29)).isoformat(),
     }
     planning["windows_qualifications"] = [qualification]
@@ -276,6 +277,9 @@ def test_reuse_requires_current_provider_proof_and_the_exact_reviewed_profile(tm
         "receipt_sha256": lab["receipt_sha256"], "expires_at": qualification["expires_at"],
     }
     assert sum(case["category"] == "REQUIRED" for case in cases) == 3
+    for provenance in ({"lab_only": True}, {"evidence_code": "lab_native0_sensor_source_verified"},
+                       {"evidence_code": None}, {"lab_only": None}):
+        assert all("satisfied_by" not in case for case in matrix(live={**qualification, **provenance}))
     assert all("satisfied_by" not in case for case in matrix(evidence={**lab, "target_sha256": "f" * 64}))
     assert all("satisfied_by" not in case for case in matrix(evidence={**lab, "environment_sha256": "f" * 64}))
     for alternate in ({"source_msi_sha256": None}, {"source_msi_sha256": "f" * 64}, {"source_core": "3.2.204"}):

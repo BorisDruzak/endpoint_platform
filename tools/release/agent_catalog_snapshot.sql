@@ -223,12 +223,15 @@ SELECT jsonb_build_object(
                 'windows_edition', to_jsonb(q)->>'windows_edition', 'windows_build', to_jsonb(q)->>'windows_build',
                 'source_core', to_jsonb(q)->>'source_core', 'source_msi_sha256', to_jsonb(q)->>'source_msi_sha256',
                 'source_setup_client', j.source_client_version,
+                'evidence_code', q.evidence_code, 'lab_only', coalesce((to_jsonb(q)->>'lab_only')::boolean, false),
                 'evidence_assignment_id', q.evidence_assignment_id, 'qualified_at', q.qualified_at,
                 'expires_at', q.expires_at) ORDER BY q.id)
             FROM setup_fleet_qualifications q
             JOIN setup_update_releases r ON r.id = q.release_id AND r.sha256 = q.sha256
             JOIN setup_update_assignments j ON j.id = q.evidence_assignment_id AND j.release_id = r.id
             WHERE j.status = 'applied' AND j.source_foundation_version = q.source_foundation
+              AND q.evidence_code = 'native0_sensor_source_verified'
+              AND NOT coalesce((to_jsonb(q)->>'lab_only')::boolean, false)
               AND j.source_core_version = (to_jsonb(q)->>'source_core')
               AND (to_jsonb(j)->>'source_msi_sha256') = (to_jsonb(q)->>'source_msi_sha256')
               AND (to_jsonb(j)->>'windows_edition') = (to_jsonb(q)->>'windows_edition')
