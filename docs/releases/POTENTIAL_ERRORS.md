@@ -6,6 +6,11 @@ the verification needed for a fix. Label hypotheses and keep evidence and
 status current. Keep credentials, private keys and raw user telemetry out of
 this file.
 
+The [3.2.283 operator SSH receipt](../verification/2026-11-29-windows-3.2.283-support-login.md)
+records successful remote administrator commands through Support Access on
+Windows 10 Pro 19045.6456 and Windows 11 Pro 26300.9974. Both temporary
+grants were disabled and both disconnections were verified.
+
 The [Windows 3.2.283 Lab receipt](../verification/2026-11-29-windows-3.2.283-lab.md)
 records the follow-up fixes and tests on the signed Windows artifacts.
 
@@ -183,6 +188,12 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Lost launcher pipe can leave a Windows 11 upgrade without an MSI result
 
+- **Original 109, November 29** On NACH-ARH-SPEC-3 the owner process
+  emitted a Restart Manager event 461 ms before error 109. Two other
+  processes emitted the later MSI transaction-end and pipe-error records.
+  The original owner exit and native result remain unknown.
+  [Event timeline](../verification/2026-11-29-windows-3.2.283-support-login.md#follow-up-on-the-five-historical-issues)
+
 - **3.2.283 Lab** Setup now records errors returned by cancellation of a
   pending owner-pipe read separately from the read result. The original
   NACH-ARH-SPEC-3 owner exit remains unknown.
@@ -274,6 +285,15 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   installation acknowledgements before and after recovery.
 
 ### Recovered Setup can leave the independent Support service unavailable
+
+- **3.2.283 operator SSH, November 29** On Windows 10 VM495 and Windows 11
+  VM530 the operator ran a real administrator command through the product
+  tunnel with the gateway and device host keys pinned. Each command exited 0.
+  Both installed Support 1.1.10 executables matched the signed .283 payload.
+  Each card subsequently reported disconnected and the gateway exported zero
+  leases. In the separate original VM491 incident, retained PowerShell logs
+  on the preserved copy contained no worker marker. The worker outcome is
+  still unknown. [Operator results and worker evidence](../verification/2026-11-29-windows-3.2.283-support-login.md)
 
 - **3.2.283 Lab** Support 1.1.10 recognizes a completed worker operation across
   a verified reboot and keeps a partially completed operation pending. The
@@ -602,6 +622,13 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Offline Windows 10 lab can fail before the source uninstall callback
 
+- **Original 1601, November 29** Eight additional Windows event channels
+  on the preserved VM490 snapshot contained zero events in the failure
+  window. Sixteen of 20 ETL traces could be decoded. No MSI or Browser
+  Bridge process emitted the records found in the two seconds around the
+  failure. The service termination is confirmed. Its initiator remains
+  unknown. [Snapshot evidence](../verification/2026-11-29-windows-3.2.283-support-login.md#follow-up-on-the-five-historical-issues)
+
 - **3.2.283 Lab** Three substitute-driver checks passed. In the ordinary
   and prepared cases the wrapper persisted MSI 1601 before abort. When the
   metrics directory was unavailable, the original failure was still reported.
@@ -714,6 +741,14 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   restoration using authentic evidence and keep unresolved outcomes held.
 
 ### Clean .205 Setup can leave a native continuation before first enrollment
+
+- **Reproduced on .283, fixed in DEVELOP** A process exit immediately
+  before the initial installation journal write left the signed .283
+  implementation unable to retry. The corrected continuation can finish
+  the original transaction's empty journal and retain one event for
+  enrollment. The separate-process regression passed on NTFS. The signed
+  clean-VM interruption, actual enrollment and single provider ACK are
+  still outstanding. [Reproduction and fix](../verification/2026-11-29-windows-3.2.283-support-login.md#first-installation-journal-initialization-in-develop)
 
 - **3.2.283 Lab** Provisioning now recovers from a transient NTFS sharing
   violation while flushing the directory after binding the original
@@ -869,6 +904,13 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   request carries the UUID of that card.
 
 ### Core can lose WSS while Support and Setup Observer keep reporting
+
+- **3.2.283 loopback WSS, November 29** Three real TLS/SQLite cases on
+  the shipped Core modules each produced one acknowledged result.
+  Both outbox read collisions kept the session. Handshake recovery
+  succeeded when the test reopened the connection after contention.
+  The original incidents still lack a recorded operation and SQLite result
+  sufficient to establish this cause. [Transport evidence](../verification/2026-11-29-windows-3.2.283-support-login.md#follow-up-on-the-five-historical-issues)
 
 - **3.2.283 Lab** On test120 and VM126 the Core service stopped while the
   independent components kept reporting. VM126 recorded a SQLite error.
