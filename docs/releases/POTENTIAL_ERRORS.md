@@ -1171,6 +1171,19 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   the restored VM549 realm. Its existing administrator is enabled.
   The .205 and .277 transitions both remain unqualified.
 
+- **Local workstation check, November 29 at 18:14 UTC.** On ADMIN-2
+  (Windows IoT Enterprise LTSC 26100.9974, EditionID `IoTEnterpriseS`),
+  the exact signed .287 Setup ran `--preflight --quiet` and exited 0 with
+  `READY_FOR_SETUP_UPGRADE`. Native verification identified installed
+  Core/Foundation .188, with no pending update. One interactive desktop
+  and one UserSensor process were present. The EXE and MSI hashes matched
+  the frozen release; both Authenticode signatures and timestamps verified.
+  Readback after preflight confirmed .188 and a running EndpointAgent.
+  This covers local .188 preflight only. At 18:14 UTC the two Lab sources
+  still had zero .287 assignments and qualifications. The public local
+  receipt `local-admin2-287-preflight.json` has SHA-256
+  `8a6be5a151b4f5723b4f446631a888ae6859ee0cebe3ca29f31f835c10ff12ff`.
+
 - **Positive .281 Windows 10 Pro qualification** On VM500, the original
   signed .280 source and signed .281 target ran with an active desktop.
   Console persisted `Professional / 19045.6456` with the exact source
