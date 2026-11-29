@@ -306,16 +306,19 @@ class RuntimeLifecycle:
                     )
                     await self._dependencies.after_gateway_hello(gateway_hello)
                     await self._dependencies.after_server_handshake(self._settings)
-                    connected_tasks = self._dependencies.create_connected_tasks(
-                        self._settings, credential, transport
-                    )
+                    # Defer session workers until command journal recovery succeeds.
+                    def connected_tasks() -> Iterable[Awaitable[None]]:
+                        yield from self._dependencies.create_connected_tasks(
+                            self._settings, credential, transport
+                        )
+
                     await _await_with_services(_run_connected(
                         transport,
                         executor,
                         hello,
                         gateway_hello,
                         self._dependencies.heartbeat_sleep,
-                        connected_tasks=connected_tasks,
+                        connected_tasks=connected_tasks(),
                         completion_sink=completion_sink,
                         policy_handler=self._dependencies.policy_handler,
                         security_ack_handler=self._dependencies.security_ack_handler,
@@ -557,7 +560,12 @@ async def _run_connected(
     if journal is not None and COMMAND_JOURNAL_FEATURE in hello.protocol_features and (
         COMMAND_JOURNAL_FEATURE in gateway_hello.protocol_features
     ):
-        await journal.recover_interrupted(now=datetime.now(UTC))
+        try:
+            await journal.recover_interrupted(now=datetime.now(UTC))
+        except sqlite3.OperationalError as error:
+            if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
+                raise
+            raise GatewayRetryableError("command journal recovery could not be persisted") from error
         command_state = ConnectedCommands(journal, transport, hello.device_id)
     tasks = {
         asyncio.create_task(_command_loop(transport, executor, commands, completion_sink, command_state)),
@@ -582,10 +590,10 @@ async def _run_connected(
             )
         ),
     }
-    if command_state is not None:
-        tasks.add(asyncio.create_task(command_state.deliver_forever()))
-    tasks.update(asyncio.ensure_future(task) for task in connected_tasks)
     try:
+        if command_state is not None:
+            tasks.add(asyncio.create_task(command_state.deliver_forever()))
+        tasks.update(asyncio.ensure_future(task) for task in connected_tasks)
         done, _pending = await asyncio.wait(
             tasks,
             return_when=asyncio.FIRST_COMPLETED,

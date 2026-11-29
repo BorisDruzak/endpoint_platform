@@ -509,9 +509,11 @@ async def test_connected_commands_replay_without_execution_and_require_exact_ack
 
 
 @pytest.mark.asyncio
-async def test_connected_loop_recovers_unacknowledged_result_at_handshake(tmp_path):
+@pytest.mark.parametrize("busy_first", [False, True])
+async def test_connected_loop_recovers_unacknowledged_result_at_handshake(tmp_path, busy_first):
+    from contextlib import closing
     from endpoint_contracts.gateway_ws import COMMAND_JOURNAL_FEATURE, ResultAckV1
-    from pc_agent.runtime.lifecycle import _run_connected
+    from pc_agent.runtime.lifecycle import GatewayRetryableError, _run_connected
     from pc_agent.transport.protocol import compatibility_agent_hello
 
     path = tmp_path / "storage.db"
@@ -541,15 +543,34 @@ async def test_connected_loop_recovers_unacknowledged_result_at_handshake(tmp_pa
         "device_id": command.device_id, "protocol_features": features,
     })
     gateway = SimpleNamespace(protocol_features=features, heartbeat_interval_seconds=60)
-    task = asyncio.create_task(_run_connected(
-        transport, SimpleNamespace(execute=execute), hello, gateway, asyncio.sleep, journal=journal,
-    ))
+    factory_calls = []
+
+    def connected_tasks():
+        factory_calls.append(True)
+        yield from ()
+
+    def connect():
+        return _run_connected(
+            transport, SimpleNamespace(execute=execute), hello, gateway, asyncio.sleep,
+            connected_tasks=connected_tasks(), journal=journal,
+        )
+
+    if busy_first:
+        with closing(sqlite3.connect(path)) as locker:
+            locker.execute("BEGIN IMMEDIATE")
+            with pytest.raises(GatewayRetryableError, match="command journal recovery could not be persisted") as error:
+                await asyncio.wait_for(connect(), 4)
+            assert error.value.__cause__.sqlite_errorcode == sqlite3.SQLITE_BUSY
+        assert sent == []
+        assert factory_calls == []
+    task = asyncio.create_task(connect())
     try:
         async with asyncio.timeout(3):
             while not sent or await journal.pending(command.device_id):
                 if task.done():
                     task.result()
                 await asyncio.sleep(0.01)
+        assert factory_calls == [True]
         assert [result.message for result in sent] == ["AGENT_COMMAND_OUTCOME_UNKNOWN"]
         assert await journal.begin(command, now=datetime.now(UTC)) == "completed"
     finally:
@@ -806,3 +827,36 @@ async def test_connected_result_ack_sqlite_busy_reconnects_without_reexecuting(t
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+@pytest.mark.asyncio
+async def test_connected_factory_failure_cleans_up_protocol_and_companion_tasks():
+    from pc_agent.runtime.lifecycle import _run_connected
+    from pc_agent.transport.protocol import compatibility_agent_hello
+
+    disconnected = []
+    blocked = asyncio.Event()
+
+    async def after_disconnect():
+        disconnected.append(True)
+
+    def failing_factory():
+        yield blocked.wait()
+        raise RuntimeError("companion factory unavailable")
+
+    transport = SimpleNamespace(receive=blocked.wait)
+    gateway = SimpleNamespace(protocol_features=[], heartbeat_interval_seconds=60)
+    before = asyncio.all_tasks()
+    try:
+        with pytest.raises(RuntimeError, match="companion factory unavailable"):
+            await _run_connected(
+                transport, SimpleNamespace(), compatibility_agent_hello(), gateway, asyncio.sleep,
+                connected_tasks=failing_factory(), after_server_disconnected=after_disconnect,
+            )
+        assert disconnected == [True]
+        assert not asyncio.all_tasks() - before
+    finally:
+        leaked = asyncio.all_tasks() - before
+        for task in leaked:
+            task.cancel()
+        await asyncio.gather(*leaked, return_exceptions=True)
