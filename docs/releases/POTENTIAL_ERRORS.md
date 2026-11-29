@@ -6,6 +6,20 @@ the verification needed for a fix. Label hypotheses and keep evidence and
 status current. Keep credentials, private keys and raw user telemetry out of
 this file.
 
+The [Windows 3.2.285 Lab receipt](../verification/2026-11-29-windows-3.2.285-lab.md)
+records 63 checks on components extracted from the signed EXE and MSI,
+including buffered owner exit diagnostics for 109, worker timing for 1601,
+OpenSSH recovery handling and automatic Core reconnect on a busy command
+journal. Ordinary signed Setup returned 0 on Windows 10 Pro 19045.6456
+and Windows 11 Pro 26300.9974. q279 accepted one installation event on
+each original card at ACK5 and ACK6 respectively. The four original
+cause or recovery criteria remain open (16 of 20 closed).
+
+One additional qualification observation concerns the Windows Foundation
+`change_time` test. It timed out on workstation CPython 3.14.3 and passed
+on release CPython 3.12.16. This remains a test for a future interpreter
+upgrade, outside the original 20 incidents.
+
 The [Windows 3.2.284 Lab receipt](../verification/2026-11-29-windows-3.2.284-lab.md)
 records the signed first-installation journal fix, a real interrupted
 installation on Windows 10 and a normal update on Windows 11. This closes
@@ -195,6 +209,19 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Lost launcher pipe can leave a Windows 11 upgrade without an MSI result
 
+- **November 29, original WER and owner diagnostics.** On NACH-ARH-SPEC-3
+  all 53 retained WER archive reports had readable event timestamps. The
+  queue was empty. The only two reports in 05:58:42–06:23:42 UTC on
+  November 27 were crashes of `tvnserver.exe`, before the 06:08:42
+  launcher error. The owner's last known event is still 461 ms before
+  the error. Its exit and the final MSI API return remain unknown. Outer
+  Setup recorded 21.
+  In a separate real Windows pipe test a buffered read and the exact owner
+  process were both signalled. Setup correctly refused the data but lost
+  the owner exit details. The fix retains the observed exit code and
+  Windows exit timestamp with the rejection. A successful buffered read
+  contributes no broken-pipe error to that record.
+
 - **Original 109, November 29** On NACH-ARH-SPEC-3 the owner process
   emitted a Restart Manager event 461 ms before error 109. Two other
   processes emitted the later MSI transaction-end and pipe-error records.
@@ -292,6 +319,18 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   installation acknowledgements before and after recovery.
 
 ### Recovered Setup can leave the independent Support service unavailable
+
+- **November 29, original .205 worker boundary.** On the stopped VM526
+  copy of VM491, the protected receipt requested only OpenSSH Server.
+  NTFS recorded creation of its operation directory at 13:05:40.012750 UTC.
+  At 13:05:40.809690 UTC Setup recorded `support_dependency_recovery_required`.
+  Of 265,277 validated change-journal records, 2,065 covered the incident
+  window. No retained record named the operation directory as its parent,
+  including creation or deletion of `worker.lock`. The .205 worker opens
+  that file before recording a baseline or calling `Add-WindowsCapability`.
+  Prefetch showed two earlier DISM host runs and no attributable worker
+  invocation. The surviving evidence cannot distinguish rejected process
+  creation from an early child exit. The original operation remains on hold.
 
 - **Clean Windows 10, .284** The interrupted-first-install trial on
   VM531 recovered Core and delivered its event, but optional Support
@@ -634,6 +673,17 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Offline Windows 10 lab can fail before the source uninstall callback
 
+- **November 29, original 1601 and worker timing.** The source MSI was
+  executing by the 07:53:35.267 UTC `InstallerOwnerPreflight` dispatch,
+  about 33.891 seconds before the source-removal MSI client returned 1601.
+  Event 1040 at 07:53:35.017 records the outer transaction. The VM shutdown at 07:58:10
+  followed the service failure at 07:54:09.158. These times do not reveal
+  which process stopped Windows Installer. The wrapper now records the
+  source MSI worker's entry UTC, return UTC and monotonic elapsed time
+  in the existing pre-abort and final diagnostics. A backward wall-clock
+  step and a delayed reader preserve the observed code 1601 and duration.
+  Incomplete and faulted calls supply no completed interval.
+
 - **Original 1601, November 29** Eight additional Windows event channels
   on the preserved VM490 snapshot contained zero events in the failure
   window. Sixteen of 20 ETL traces could be decoded. No MSI or Browser
@@ -937,6 +987,27 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   request carries the UUID of that card.
 
 ### Core can lose WSS while Support and Setup Observer keep reporting
+
+- **November 29, original Core stops.** On test120 (.245), two original
+  WSS closures were followed by a Core child exit 1 and SCM 7024 within
+  1.068 s and 0.544 s. Both Application events point to the launcher's
+  generic child-exit check. On VM126 (.277), Application 93833 recorded
+  a SQLite `OperationalError` in the connected session 357 ms before
+  the provider recorded disconnection. Core exited 1 and SCM recorded
+  7024 a further 111 ms later. During the gap Support wrote 792 events.
+  The recorded aiosqlite frame is its generic worker dispatch. Neither
+  the SQL operation nor the SQLite result code is available.
+- **Reproduced journal-write failure.** Six writes on the connected
+  command path could propagate `SQLITE_BUSY` as an unhandled Core error.
+  They now use the existing reconnect path. Twelve tests held independent
+  SQLite locks at transaction entry and commit. Two TLS loopback scenarios
+  compared the .284 Core modules against the corrected code. A blocked
+  start commit led to zero executions. A blocked result commit after one
+  execution produced the durable unknown-outcome result. On reconnection
+  the fixture received one result and its matching ACK cleared the outbox.
+  Two further checks ran the signed .285 lifecycle through its own
+  reconnect loop and confirmed one automatic reconnect in each case.
+  This mechanism is reproduced independently of the two historical stops.
 
 - **3.2.283 loopback WSS, November 29** Three real TLS/SQLite cases on
   the shipped Core modules each produced one acknowledged result.
