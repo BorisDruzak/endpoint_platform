@@ -6,6 +6,13 @@ the verification needed for a fix. Label hypotheses and keep evidence and
 status current. Keep credentials, private keys and raw user telemetry out of
 this file.
 
+The [Windows 3.2.284 Lab receipt](../verification/2026-11-29-windows-3.2.284-lab.md)
+records the signed first-installation journal fix, a real interrupted
+installation on Windows 10 and a normal update on Windows 11. This closes
+the interrupted-first-install criterion, bringing the original 20 items
+to 16 closed (80%). The original owner exit for 109, service-termination
+cause for 1601, VM491 worker outcome and field WSS causes remain open.
+
 The [3.2.283 operator SSH receipt](../verification/2026-11-29-windows-3.2.283-support-login.md)
 records successful remote administrator commands through Support Access on
 Windows 10 Pro 19045.6456 and Windows 11 Pro 26300.9974. Both temporary
@@ -285,6 +292,11 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   installation acknowledgements before and after recovery.
 
 ### Recovered Setup can leave the independent Support service unavailable
+
+- **Clean Windows 10, .284** The interrupted-first-install trial on
+  VM531 recovered Core and delivered its event, but optional Support
+  reported `support_dependency_install_failed`. This does not establish
+  the original VM491 worker outcome. [VM531 terminal receipt](../verification/2026-11-29-windows-3.2.284-lab.md#interrupted-first-installation-on-windows-10-pro)
 
 - **3.2.283 operator SSH, November 29** On Windows 10 VM495 and Windows 11
   VM530 the operator ran a real administrator command through the product
@@ -742,13 +754,21 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Clean .205 Setup can leave a native continuation before first enrollment
 
+- **Signed .284, Windows 10 Pro** VM531 lost power after successful MSI
+  installation and before its first journal or enrollment existed. The
+  original protected grant survived. Cached .284 Setup recovered the
+  same native transaction offline. Following manual enrollment the
+  provider accepted its installed event as ACK 1. Windows 11 VM530
+  completed the ordinary .283 to .284 upgrade with ACK 5.
+  [Power-cut and update receipts](../verification/2026-11-29-windows-3.2.284-lab.md)
+
 - **Reproduced on .283, fixed in DEVELOP** A process exit immediately
   before the initial installation journal write left the signed .283
   implementation unable to retry. The corrected continuation can finish
   the original transaction's empty journal and retain one event for
   enrollment. The separate-process regression passed on NTFS. The signed
-  clean-VM interruption, actual enrollment and single provider ACK are
-  still outstanding. [Reproduction and fix](../verification/2026-11-29-windows-3.2.283-support-login.md#first-installation-journal-initialization-in-develop)
+  clean-VM interruption, actual enrollment and single provider ACK were
+  subsequently verified on .284. [Reproduction and fix](../verification/2026-11-29-windows-3.2.283-support-login.md#first-installation-journal-initialization-in-develop)
 
 - **3.2.283 Lab** Provisioning now recovers from a transient NTFS sharing
   violation while flushing the directory after binding the original
@@ -785,6 +805,19 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   requests and installation events. The stock .205 continuation exits
   before ordinary Setup acquires the first enrollment claim.
   [Clean install receipt](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#clean-205-installation-before-first-enrollment-on-vm511)
+
+### Ordinary Windows enrollment can submit an incomplete hardware fingerprint
+
+- **Observed on .284** Two requests from the same VM had different
+  request-domain fingerprint digests. On the shipped Setup and Provisioner
+  modules a timed-out Windows Management Instrumentation query produced a
+  partial fingerprint. The original denials have no captured HTTP response.
+- **Fixed in DEVELOP** Each Windows enrollment component now independently
+  retries transient WMI failures and defers enrollment if it cannot complete
+  the query. Successful empty hardware values keep their existing encoding.
+  A regression supplies a fresh authorized claim after a failed probe and
+  confirms one acknowledgement for the original installation event.
+  [Reproduction and verification](../verification/2026-11-29-windows-3.2.284-lab.md)
 
 ### Interrupted MSI can leave the source service registered without its service SID
 
