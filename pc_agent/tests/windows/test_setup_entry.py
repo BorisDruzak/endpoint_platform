@@ -386,7 +386,7 @@ def test_setup_entry_installs_embedded_msi_before_enrollment(
     assert observed_config[0].endpoint_origin == "https://endpoint.sosnadmin.local"
 
 
-@pytest.mark.parametrize('approved', [True, False])
+@pytest.mark.parametrize('approved', [True, False, None])
 def test_completed_native_install_resumes_original_enrollment_without_msi(tmp_path, monkeypatch, approved):
     _write_public_payload(tmp_path)
     transaction = 'd5839dc6-fcf7-41f6-8603-5aca9dce1186'
@@ -400,7 +400,14 @@ def test_completed_native_install_resumes_original_enrollment_without_msi(tmp_pa
     monkeypatch.setattr(setup_entry, '_require_setup_disk', lambda _: pytest.fail('resume must not cost MSI'))
     monkeypatch.setattr(setup_entry, '_install_embedded_msi', lambda _: pytest.fail('resume must not replay MSI'))
     fingerprint = 'sha256:' + 'b' * 64
-    monkeypatch.setattr(setup_entry, '_derive_hardware_fingerprint', lambda _: fingerprint)
+
+    def derive(probe):
+        assert probe is setup_entry.collect_windows_inventory_fingerprint
+        if approved is None:
+            raise RuntimeError("fixture CIM subprocess exhausted")
+        return fingerprint
+
+    monkeypatch.setattr(setup_entry, '_derive_hardware_fingerprint', derive)
     request = '33333333-3333-4333-8333-333333333333'
     captured = {}
     calls = []
@@ -430,6 +437,12 @@ def test_completed_native_install_resumes_original_enrollment_without_msi(tmp_pa
             executable, captured['installation_id'], 'ic_fixture', transaction)
         calls.append('provision')
     monkeypatch.setattr(setup_entry, '_run_provisioner', provision)
+    if approved is None:
+        assert setup_entry.main(['--quiet']) == setup_entry.EXIT_PROVISIONING_FAILED
+        result = json.loads((tmp_path / 'diagnostics' / 'install-result.json').read_bytes())
+        assert result['detail'] == 'PROVISIONER_ENROLLMENTTEMPORARYFAILURE'
+        assert calls == []
+        return
     assert setup_entry.main(['--quiet']) == (0 if approved else setup_entry.EXIT_ENROLLMENT_DENIED)
     assert calls == (['request', 'claim', 'provision', 'verified'] if approved else ['request'])
 

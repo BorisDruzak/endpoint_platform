@@ -23,12 +23,10 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from endpoint_contracts import AgentEnrollmentRequestV1
-from pc_agent.core.device_fingerprint import (
-    collect_device_fingerprint,
-    collect_windows_inventory_fingerprint,
-)
+from pc_agent.core.device_fingerprint import collect_windows_inventory_fingerprint
 from pc_agent.device_credential import read_device_credential
 from pc_agent.enrollment_bootstrap import (
+    EnrollmentTemporaryFailure,
     HttpsEnrollmentTransport,
     _derive_hardware_fingerprint,
 )
@@ -203,12 +201,16 @@ class HttpsWindowsEnrollmentClient:
         self, *, claim: str, endpoint_origin: str, ca_file: Path
     ) -> EnrollmentDelivery:
         inventory = self._installation_id.startswith(INVENTORY_PREFIX)
+        try:
+            fingerprint = _derive_hardware_fingerprint(collect_windows_inventory_fingerprint)
+        except RuntimeError as error:
+            if inventory:
+                raise
+            raise EnrollmentTemporaryFailure() from error
         request = AgentEnrollmentRequestV1(
             schema_version="agent_enrollment_request_v1",
             platform="windows",
-            hardware_fingerprint=_derive_hardware_fingerprint(
-                collect_windows_inventory_fingerprint if inventory else collect_device_fingerprint
-            ),
+            hardware_fingerprint=fingerprint,
             installation_id=self._installation_id,
             delivery_nonce=secrets.token_urlsafe(32),
             requested_at=datetime.now(UTC),

@@ -20,10 +20,7 @@ from typing import Any, Callable, Literal
 
 from ctypes import wintypes
 
-from pc_agent.core.device_fingerprint import (
-    collect_device_fingerprint,
-    collect_windows_inventory_fingerprint,
-)
+from pc_agent.core.device_fingerprint import collect_windows_inventory_fingerprint
 from pc_agent.device_credential import read_device_credential
 from pc_agent.enrollment_bootstrap import _derive_hardware_fingerprint
 from pc_agent.enrollment_identity import (
@@ -1898,13 +1895,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         options = {'native_transaction_id': native_transaction} if native_transaction is not None else {}
         _run_provisioner(installed, config, _data_root(), installation_id, claim, **options)
 
+    def probe_enrollment_fingerprint() -> str:
+        try:
+            return _derive_hardware_fingerprint(collect_windows_inventory_fingerprint)
+        except RuntimeError as error:
+            if assignment is not None:
+                raise
+            raise SetupProvisionError(
+                "Windows enrollment fingerprint unavailable",
+                detail="PROVISIONER_ENROLLMENTTEMPORARYFAILURE",
+            ) from error
+
     setup = UniversalWindowsSetup(
         config,
         transport=transport,
         provision_claim=run_provisioner,
-        fingerprint_probe=lambda: _derive_hardware_fingerprint(
-            collect_windows_inventory_fingerprint if assignment is not None else collect_device_fingerprint
-        ),
+        fingerprint_probe=probe_enrollment_fingerprint,
         inventory_probe=_inventory,
         clock=lambda: datetime.now(UTC),
     )
