@@ -276,8 +276,10 @@ def test_worker_runtime_closes_detached_handle_when_crt_adoption_fails(native_pr
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='real overlapped Windows pipe and owner handle')
-@pytest.mark.parametrize('owner_loss, pipe_breaks', [(False, False), (True, False), (True, True)])
-def test_launch_transport_reads_or_cancels_on_exact_owner_exit(monkeypatch, owner_loss, pipe_breaks):
+@pytest.mark.parametrize('owner_loss, pipe_breaks, buffered_read', [
+    (False, False, False), (True, False, False), (True, True, False), (True, False, True),
+])
+def test_launch_transport_reads_or_cancels_on_exact_owner_exit(monkeypatch, owner_loss, pipe_breaks, buffered_read):
     import json
     import struct
     import subprocess
@@ -289,17 +291,18 @@ def test_launch_transport_reads_or_cancels_on_exact_owner_exit(monkeypatch, owne
     import win32pipe
     name = 'EndpointLaunchTest-' + uuid.uuid4().hex
     server = win32pipe.CreateNamedPipe('\\\\.\\pipe\\' + name, 3, 0, 1, 65536, 65536, 0, None)
-    connected, release = threading.Event(), threading.Event()
+    connected, written, release = threading.Event(), threading.Event(), threading.Event()
     failures = []
     def serve():
         try:
             win32pipe.ConnectNamedPipe(server, None)
             connected.set()
-            if owner_loss:
+            if owner_loss and not buffered_read:
                 release.wait(10)
             else:
                 data = json.dumps({'ready': True}).encode('ascii')
                 win32file.WriteFile(server, struct.pack('<I', len(data)) + data)
+                written.set()
                 release.wait(10)
         except BaseException as error:
             failures.append(type(error).__name__)
@@ -310,8 +313,14 @@ def test_launch_transport_reads_or_cancels_on_exact_owner_exit(monkeypatch, owne
     worker.start()
     try:
         transport = broker._OwnerBoundTransport(name)
-        transport.owner = SimpleNamespace(process=process, assert_alive=lambda: None)
+        transport.owner = SimpleNamespace(process=process)
+        transport.owner.assert_alive = lambda: broker.NativeIdentity.assert_alive(transport.owner)
         assert connected.wait(5)
+        if buffered_read:
+            # Both the prefilled read and the exact process exit will be
+            # signalled. Windows selects the first handle, the read event.
+            assert written.wait(5)
+            assert owner.wait(timeout=5) == 0
         if pipe_breaks:
             read_file = win32file.ReadFile
             cancel_io = win32file.CancelIo
@@ -335,7 +344,9 @@ def test_launch_transport_reads_or_cancels_on_exact_owner_exit(monkeypatch, owne
             with pytest.raises(ValueError, match='OWNER_AUTH_FAILED') as caught:
                 transport.receive()
             owner_error = caught.value.__cause__
+            assert owner_error is not None
             assert owner_error.owner_exit_code == 0
+            assert owner_error.owner_exit_filetime > 0
             if pipe_breaks:
                 assert owner_error.__cause__.winerror == 109
             else:

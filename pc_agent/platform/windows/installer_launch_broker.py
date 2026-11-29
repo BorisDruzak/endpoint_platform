@@ -160,7 +160,15 @@ class _OwnerBoundTransport(PipeTransport):
                     raise ValueError('OWNER_AUTH_FAILED') from owner_error
                 _fail()
             size = win32file.GetOverlappedResult(self.handle, operation, False)
-            self.owner.assert_alive()
+            try:
+                self.owner.assert_alive()
+            except ValueError as error:
+                # A completed read can win the wait even when the owner also
+                # signalled. Keep rejecting buffered data from that owner.
+                owner_error = self._pipe_owner_error()
+                if owner_error is not None and str(owner_error) == 'LAUNCHER_PIPE_OWNER_EXITED':
+                    raise error from owner_error
+                raise
             if size <= 0: _fail()
             return bytes(buffer[:size])
         except pywintypes.error as error:
