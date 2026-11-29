@@ -6,6 +6,9 @@ the verification needed for a fix. Label hypotheses and keep evidence and
 status current. Keep credentials, private keys and raw user telemetry out of
 this file.
 
+The [Windows 3.2.283 Lab receipt](../verification/2026-11-29-windows-3.2.283-lab.md)
+records the follow-up fixes and tests on the signed Windows artifacts.
+
 The [Windows 3.2.282 Lab receipt](../verification/2026-11-28-windows-3.2.282-lab.md)
 records the signed candidate, VM coverage and original incident evidence.
 
@@ -141,6 +144,11 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Older production base can fail before running Windows release tests
 
+- **3.2.283 Lab** A separate build-report defect labeled the Support 1.1.9 file
+  in .282 as version 1.0.0. The new binding manifest takes the version from
+  the packaged executable.
+  [Verification receipt](../verification/2026-11-29-windows-3.2.283-lab.md)
+
 - **Status** Corrected in the production hotfix CI.
 - **Observed** The Windows gate tried to create the repository's existing
   `artifacts` directory and exited before test execution. Main already has
@@ -174,6 +182,11 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   breakaway refusal before any servicing call. [Failed run](https://github.com/BorisDruzak/endpoint_platform/actions/runs/45949078148)
 
 ### Lost launcher pipe can leave a Windows 11 upgrade without an MSI result
+
+- **3.2.283 Lab** Setup now records errors returned by cancellation of a
+  pending owner-pipe read separately from the read result. The original
+  NACH-ARH-SPEC-3 owner exit remains unknown.
+  [Verification receipt](../verification/2026-11-29-windows-3.2.283-lab.md)
 
 - **3.2.282 Lab** Signed .282 preserved error 109, code 37 and the exact Windows exit time in a controlled broken-pipe test. The historical owner exit on NACH-ARH-SPEC-3 remains unknown.
   [Candidate evidence](../verification/2026-11-28-windows-3.2.282-lab.md)
@@ -261,6 +274,16 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   installation acknowledgements before and after recovery.
 
 ### Recovered Setup can leave the independent Support service unavailable
+
+- **3.2.283 Lab** Support 1.1.10 recognizes a completed worker operation across
+  a verified reboot and keeps a partially completed operation pending. The
+  original VM491 servicing journal contains no matching completion. VM520
+  retained its separate unresolved servicing hold. On Windows 10 VM495, the
+  running 1.1.9 service updated to 1.1.10 and sent two independent reports.
+  On Windows 11 VM528, adding the applicable Microsoft OpenSSH feature,
+  aligning its signed files and running .283 maintenance restored a fresh
+  independent 1.1.10 report on the same card.
+  [Verification receipt](../verification/2026-11-29-windows-3.2.283-lab.md)
 
 - **3.2.282 Lab** The retained VM491 .205 operation still lacks a worker lock, completion or confirmed process-launch outcome. Its missing Support service remains unresolved on the original card.
   [Candidate evidence](../verification/2026-11-28-windows-3.2.282-lab.md)
@@ -579,6 +602,12 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Offline Windows 10 lab can fail before the source uninstall callback
 
+- **3.2.283 Lab** Three substitute-driver checks passed. In the ordinary
+  and prepared cases the wrapper persisted MSI 1601 before abort. When the
+  metrics directory was unavailable, the original failure was still reported.
+  Attribution of the original VM490 service termination remains open.
+  [Verification receipt](../verification/2026-11-29-windows-3.2.283-lab.md)
+
 - **3.2.282 Lab** Three checks passed on the wrapper shipped in .282 for a source MSI 1601. They cover retained worker timing and failure handling. The cause of the original Windows Installer service termination is still open.
   [Candidate evidence](../verification/2026-11-28-windows-3.2.282-lab.md)
 
@@ -685,6 +714,13 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   restoration using authentic evidence and keep unresolved outcomes held.
 
 ### Clean .205 Setup can leave a native continuation before first enrollment
+
+- **3.2.283 Lab** Provisioning now recovers from a transient NTFS sharing
+  violation while flushing the directory after binding the original
+  installation event. A lost-ACK regression verifies a single provider row. A
+  real interrupted first installation before event creation still needs
+  acceptance.
+  [Verification receipt](../verification/2026-11-29-windows-3.2.283-lab.md)
 
 - **3.2.282 Lab** Six checks on the signed candidate passed. VM518 installed
   .282 and retained one native0 fact for the original transaction. Its normal
@@ -831,3 +867,14 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   full UUID. Regression coverage includes different letter case, repeated
   spaces, missing hostnames and selecting the second card. The assignment
   request carries the UUID of that card.
+
+### Core can lose WSS while Support and Setup Observer keep reporting
+
+- **3.2.283 Lab** On test120 and VM126 the Core service stopped while the
+  independent components kept reporting. VM126 recorded a SQLite error.
+  Neither field record identifies the operation that failed. In the separate
+  reproduced case, a busy SQLite journal interrupted command recovery during
+  the handshake. The signed .283 Core reconnects and delivers the durable
+  result after the lock clears, without running the command again. Attribution
+  of the two field incidents remains open.
+  [Verification receipt](../verification/2026-11-29-windows-3.2.283-lab.md)
