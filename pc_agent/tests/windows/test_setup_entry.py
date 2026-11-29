@@ -434,6 +434,134 @@ def test_completed_native_install_resumes_original_enrollment_without_msi(tmp_pa
     assert calls == (['request', 'claim', 'provision', 'verified'] if approved else ['request'])
 
 
+def test_resumed_enrollment_sends_native_transaction_through_provisioner_cli_and_keeps_ack(tmp_path, monkeypatch):
+    from asyncio import Runner
+    from contextlib import redirect_stderr, redirect_stdout
+    from datetime import UTC, datetime
+    from io import StringIO
+    from subprocess import CompletedProcess
+    import sys
+
+    import certifi
+    from sqlalchemy import func, select
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from endpoint_contracts.installation_lifecycle import InstallationEventV1
+    from endpoint_server.db.base import Base
+    from endpoint_server.installation_lifecycle.models import InstallationEvent
+    from endpoint_server.installation_lifecycle.service import accept_event
+    from pc_agent.platform.windows import installation_lifecycle, installation_notification, provision
+    from pc_agent.tests.windows.test_provisioning_contract import _Acl, _Service
+    from tests.contracts.test_installation_lifecycle import event_data
+    from tests.server.test_installation_lifecycle import seed
+
+    _write_public_payload(tmp_path)
+    (tmp_path / 'endpoint-ca.crt').write_bytes(Path(certifi.where()).read_bytes())
+    data = tmp_path / 'agent-data'
+    transaction = 'd5839dc6-fcf7-41f6-8603-5aca9dce1186'
+    native = event_data()['native']
+    box = installation_lifecycle.NativeLifecycleOutbox(tmp_path / 'installation-events')
+    monkeypatch.setattr(installation_lifecycle, '_assert_private', lambda _: None)
+    monkeypatch.setattr(installation_lifecycle, '_protect_private', lambda _: None)
+    monkeypatch.setattr(installation_lifecycle.installer_fence, 'assert_state_security', lambda *a, **k: None)
+    monkeypatch.setattr(installation_lifecycle, 'outbox_for', lambda _: box)
+    box.record(transaction_id=transaction, action='installed', device_id=None, native=native,
+               cleanup={'support': 'complete', 'browser': 'complete'}, occurred_at=datetime.now(UTC))
+
+    engine = create_async_engine('sqlite+aiosqlite:///:memory:')
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def init_provider():
+        names = ('devices', 'device_credentials', 'windows_setup_releases', 'audit_events',
+                 'installation_events', 'installation_states', 'support_access')
+        async with engine.begin() as conn:
+            await conn.run_sync(lambda db: Base.metadata.create_all(db, tables=[Base.metadata.tables[n] for n in names]))
+        async with sessions.begin() as session:
+            return await seed(session)
+
+    async def post_event(event):
+        async with sessions.begin() as session:
+            ack = await accept_event(session, principal, InstallationEventV1.model_validate(event), request_id='fixture')
+            return ack.model_dump(mode='json')
+
+    async def provider_event_count():
+        async with sessions() as session:
+            return await session.scalar(select(func.count()).select_from(InstallationEvent))
+
+    sent = []
+    provisioner_calls = []
+    request_id = '33333333-3333-4333-8333-333333333333'
+
+    class Transport:
+        def create_request(self, _body):
+            return {'request_id': request_id, 'status': 'auto_approved'}
+
+        def request_claim(self, _request, _proof):
+            return {'claim': 'ic_fixture'}
+
+        def request_verification(self, _request, _capability):
+            return {'status': 'completed'}
+
+    class Enrollment:
+        def enroll(self, *, claim, **_kwargs):
+            assert claim == 'ic_fixture'
+            provisioner_calls.append('enroll')
+            return provision.EnrollmentDelivery(principal.device.id, 't' * 43)
+
+    def send(event):
+        sent.append(event)
+        ack = runner.run(post_event(event))
+        if len(sent) == 1:
+            raise OSError('fixture lost the response after provider commit')
+        return ack
+
+    real_provisioner = provision.WindowsProvisioner
+    real_launch = setup_entry._run_provisioner
+
+    def launch(*args, **kwargs):
+        def invoke(argv, **options):
+            assert argv[-2:] == ['--native-transaction-id', transaction]
+            assert options['input'] == 'ic_fixture\n'
+            assert 'ic_fixture' not in argv
+            output, errors = StringIO(), StringIO()
+            with monkeypatch.context() as child, redirect_stdout(output), redirect_stderr(errors):
+                child.setattr(sys, 'stdin', StringIO(options['input']))
+                result = provision.main(argv[1:])
+            return CompletedProcess(argv, result, output.getvalue(), errors.getvalue())
+
+        return real_launch(*args, run=invoke, **kwargs)
+
+    monkeypatch.setattr(setup_entry, '_resource_root', lambda: tmp_path)
+    monkeypatch.setattr(setup_entry, '_data_root', lambda: data)
+    monkeypatch.setattr(setup_entry, '_installed_provisioner', lambda: tmp_path / 'provision.exe')
+    monkeypatch.setattr(setup_entry, '_resume_unenrolled_installation', lambda *_: box.awaiting_enrollment()['transaction_id'])
+    monkeypatch.setattr(setup_entry, '_install_embedded_msi', lambda _: pytest.fail('MSI replay'))
+    monkeypatch.setattr(setup_entry, '_derive_hardware_fingerprint', lambda _: 'sha256:' + 'b' * 64)
+    monkeypatch.setattr(setup_entry, '_is_interactive_windows_session', lambda: False)
+    monkeypatch.setattr(setup_entry, '_wait_for_agent_service_running', lambda: True)
+    monkeypatch.setattr(setup_entry, 'HttpsSetupTransport', lambda *a, **k: Transport())
+    monkeypatch.setattr(setup_entry, '_run_provisioner', launch)
+    monkeypatch.setattr(provision, 'WindowsProvisioner', lambda request, **kw: real_provisioner(
+        request, enrollment=Enrollment(), acl=_Acl(provisioner_calls), service=_Service(provisioner_calls),
+        support_installer=lambda: {'installed': True}, **kw))
+    monkeypatch.setattr(installation_notification, 'sync_enrolled_installation',
+                        lambda _: box.deliver(str(principal.device.id), send))
+
+    with Runner() as runner:
+        try:
+            principal = runner.run(init_provider())
+            device = str(principal.device.id)
+            assert setup_entry.main(['--quiet']) == 0
+            assert provisioner_calls.count('enroll') == 1
+            assert runner.run(provider_event_count()) == 1
+            assert len(box.pending(device)) == 1
+            assert box.deliver(device, send) == 'delivered'
+            assert len(sent) == 2 and sent[0] == sent[1]
+            assert not box.pending(device)
+            assert runner.run(provider_event_count()) == 1
+        finally:
+            runner.run(engine.dispose())
+
+
 def test_resume_without_installer_state_leaves_first_install_eligible(tmp_path, monkeypatch):
     from contextlib import nullcontext
     from pc_agent.platform.windows.installer_fence import state_root

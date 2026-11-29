@@ -13,6 +13,7 @@ import secrets
 import ssl
 import sys
 import tempfile
+import time
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -318,7 +319,20 @@ class WindowsProvisioner:
             ):
                 raise RuntimeError("permanent enrollment credential proof failed")
             if native_outbox is not None:
-                native_outbox.bind_installation(transaction, str(device_id))
+                try:
+                    native_outbox.bind_installation(transaction, str(device_id))
+                except OSError as error:
+                    # The journal rename can be visible before a sharing violation
+                    # prevents flushing its directory. Confirm the same binding
+                    # under the lock and finish the durability barrier exactly once.
+                    if (getattr(error, 'winerror', None) not in {32, 33}
+                            or error.filename != str(native_outbox.root.absolute())):
+                        raise
+                    from .durable_state import flush_directory
+
+                    time.sleep(0.05)
+                    native_outbox.bind_installation(transaction, str(device_id))
+                    flush_directory(native_outbox.root)
         try:
             from .installation_notification import sync_enrolled_installation
             if sync_enrolled_installation(data_root) not in {'delivered', 'not_applicable'}:

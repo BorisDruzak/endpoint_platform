@@ -166,6 +166,82 @@ def test_resumed_provisioning_binds_only_original_transaction_under_lock(tmp_pat
         assert events.index('gateway.enroll') < events.index('bind') < events.index('sync')
 
 
+@pytest.mark.parametrize('obstruction', ['transient', 'persistent', 'access-denied'])
+def test_resumed_provisioning_retries_only_busy_outbox_directory_flush(tmp_path, monkeypatch, obstruction):
+    from contextlib import contextmanager
+    from dataclasses import replace
+    import os
+    from datetime import UTC, datetime
+
+    if os.name != 'nt':
+        pytest.skip('requires a real Windows directory share')
+    import win32con
+    import win32file
+    from pc_agent.platform.windows import durable_state, installation_lifecycle, installation_notification, provision
+
+    transaction = 'd5839dc6-fcf7-41f6-8603-5aca9dce1186'
+    device = str(_DEVICE_ID)
+    request = replace(_request(tmp_path), native_transaction_id=transaction)
+    box = installation_lifecycle.NativeLifecycleOutbox(tmp_path / 'installation-events')
+    monkeypatch.setattr(installation_lifecycle, '_assert_private', lambda _: None)
+    monkeypatch.setattr(installation_lifecycle, '_protect_private', lambda _: None)
+    monkeypatch.setattr(installation_lifecycle.installer_fence, 'assert_state_security', lambda _: None)
+    monkeypatch.setattr(installation_lifecycle, 'outbox_for', lambda _: box)
+    box.record(transaction_id=transaction, action='installed', device_id=None,
+               native={'version': '3.2.205', 'product_code': '{44A74469-6221-459A-8946-8CCA6F214127}',
+                       'source_revision': 'a' * 40, 'msi_sha256': 'b' * 64, 'exit_code': 0},
+               cleanup={'support': 'complete', 'browser': 'complete'}, occurred_at=datetime.now(UTC))
+    events = []
+    attempts = []
+    held = False
+
+    @contextmanager
+    def lock():
+        nonlocal held
+        held = True
+        try:
+            yield
+        finally:
+            held = False
+
+    real_flush = durable_state.flush_directory
+
+    def flush(path):
+        if path != box.root:
+            return real_flush(path)
+        assert held and (request.data_root / 'enrollment-identity.json').is_file()
+        attempts.append(box.pending(device))
+        if obstruction == 'access-denied':
+            raise PermissionError(0, 'fixture denied', str(path), 5)
+        if obstruction == 'transient' and len(attempts) == 2:
+            return real_flush(path)
+        handle = win32file.CreateFile(str(path), win32con.GENERIC_READ,
+                                      win32con.FILE_SHARE_READ | win32con.FILE_SHARE_DELETE, None,
+                                      win32con.OPEN_EXISTING, win32con.FILE_FLAG_BACKUP_SEMANTICS, None)
+        try:
+            real_flush(path)
+        finally:
+            handle.Close()
+
+    monkeypatch.setattr(durable_state, 'flush_directory', flush)
+    monkeypatch.setattr(installation_notification, 'sync_enrolled_installation', lambda _: 'delivered')
+    provisioner = provision.WindowsProvisioner(request, enrollment=_Enrollment(events),
+        service=_Service(events), acl=_Acl(events), mutation_scope=lock, support_installer=lambda: {})
+
+    if obstruction == 'transient':
+        assert provisioner.provision_from_stdin(io.StringIO(_CLAIM)).device_id == _DEVICE_ID
+        assert events.count('service.start') == 1
+    else:
+        with pytest.raises(PermissionError) as error:
+            provisioner.provision_from_stdin(io.StringIO(_CLAIM))
+        assert error.value.winerror == (5 if obstruction == 'access-denied' else 32)
+        assert 'service.start' not in events
+    assert events.count('gateway.enroll') == 1
+    assert len(attempts) == (1 if obstruction == 'access-denied' else 2)
+    assert all(len(attempt) == 1 for attempt in attempts)
+    assert all(attempt == attempts[0] for attempt in attempts)
+
+
 def test_provisioning_rejects_non_certificate_ca_content(tmp_path: Path) -> None:
     """A readable arbitrary file must not bypass TLS trust validation."""
     request = _request(tmp_path)
