@@ -195,7 +195,7 @@ def _record_clean_native_installation(paths, cap, grant, expected, data_request)
     if (original['selected'] is not None or original['previous'] is not None or original['recovery']
             or original['uninstall_finalization'] or any(key in original for key in ('compound', 'staged_rollback', 'recovery_parent'))):
         return
-    loaded = outbox_for(paths)._load()
+    loaded = outbox_for(paths)._load(transaction_id=transaction)
     if loaded is not None and any(fact['transaction_id'] != transaction for fact in loaded[1]['facts']):
         return  # An existing lifecycle is not an interrupted first installation.
     if record_native_finish(paths, original, expected) is None:

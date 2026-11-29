@@ -8,6 +8,7 @@ No sender thread, service, retry timer, or copied device credential is created.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import os
 from pathlib import Path
 import re
 import stat
@@ -27,6 +28,29 @@ def _assert_private(path):
 
 def _protect_private(path):
     installer_fence.protect_state(path, secret=True)
+
+
+def _create_private_directory(path):
+    durable_state.installer_mutation_checkpoint()
+    if os.name != 'nt':
+        path.mkdir(mode=0o700)
+        return
+    import pywintypes
+    import win32file
+    import win32security
+
+    attributes = pywintypes.SECURITY_ATTRIBUTES()
+    attributes.SECURITY_DESCRIPTOR = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+        'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)', 1)
+    win32file.CreateDirectory(str(path), attributes)
+
+
+def _present(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def _uuid(value):
@@ -113,8 +137,9 @@ class NativeLifecycleOutbox:
     """Atomic journal with immutable transaction IDs and independently checked ack.
 
     All facts are retained, including delivered ones: deletion of a cursor cannot
-    restart the server stream. An existing directory with missing/corrupt files
-    fails closed. A full administrative wipe cannot be repaired from a hostname.
+    restart the server stream. Incomplete state is resumable only during the
+    first initialization, with a protected sentinel for the original transaction.
+    A full administrative wipe cannot be repaired from a hostname.
     """
     def __init__(self, root: Path):
         self.root = root
@@ -124,29 +149,71 @@ class NativeLifecycleOutbox:
         durable_state.write_json_atomic(self.root/name, value, trusted_root=self.root,
             max_bytes=_MAX_BYTES, protect=_protect_private)
 
-    def _load(self, *, create=False):
+    def _write_sentinel(self, path, value):
+        durable_state.write_json_atomic(path, value, trusted_root=self.root.parent,
+            max_bytes=4096, protect=_protect_private)
+
+    def _initialize(self, sentinel, bootstrap, transaction_id):
+        # No fact may be written while the external sentinel is initializing.
+        # Its existing v1 representation is the publication barrier.
+        installer_fence.assert_state_security(self.root.parent)
+        marker = _fields(bootstrap, 'schema_version anchor_id transaction_id')
+        if transaction_id is None or _uuid(marker['transaction_id']) != transaction_id:
+            raise ValueError('INSTALLATION_STATE_INVALID')
+        anchor = {'schema_version': 1, 'anchor_id': _uuid(marker['anchor_id'])}
+        empty = {'schema_version': 1, 'facts': []}
+        durable_state.flush_directory(self.root.parent)
+        if not _present(self.root):
+            _create_private_directory(self.root)
+        reject_reparse_ancestors(self.root)
+        _assert_private(self.root)
+        children = {child.name: child for child in self.root.iterdir()}
+        for name, path in children.items():
+            if name in {'anchor.json', 'journal.json'}:
+                continue
+            # An interrupted atomic write may leave a nonauthoritative temp.
+            reject_reparse_ancestors(path)
+            details = path.lstat()
+            if (re.fullmatch(r'\.(?:anchor|journal)\.json\.[0-9a-f]{32}\.tmp', name) is None
+                    or not stat.S_ISREG(details.st_mode) or details.st_nlink != 1):
+                raise ValueError('INSTALLATION_STATE_INVALID')
+        if 'journal.json' in children and 'anchor.json' not in children:
+            raise ValueError('INSTALLATION_STATE_INVALID')
+        for name, expected in (('anchor.json', anchor), ('journal.json', empty)):
+            if name in children:
+                existing = _read(children[name])
+                if existing != expected or type(existing['schema_version']) is not int:
+                    raise ValueError('INSTALLATION_STATE_INVALID')
+            else:
+                self._write(name, expected)
+        durable_state.flush_directory(self.root)
+        self._write_sentinel(sentinel, anchor)
+        return anchor
+
+    def _load(self, *, transaction_id=None, create=False):
         reject_reparse_ancestors(self.root.parent)
         sentinel = self.root.parent/'installation-events-anchor.json'
-        if not self.root.exists():
-            if sentinel.exists():
+        if not _present(sentinel):
+            if _present(self.root):
                 raise ValueError('INSTALLATION_STATE_INVALID')
             if not create:
                 return None
-            # Parent is installer-state, already established by native prepare.
             installer_fence.assert_state_security(self.root.parent)
-            self.root.mkdir()
-            _protect_private(self.root)
-            anchor = {'schema_version':1, 'anchor_id':str(uuid4())}
-            durable_state.write_json_atomic(sentinel, anchor, trusted_root=self.root.parent,
-                max_bytes=4096, protect=_protect_private)
-            self._write('anchor.json', anchor)
-            self._write('journal.json', {'schema_version':1, 'facts':[]})
-            durable_state.flush_directory(self.root.parent)
+            self._write_sentinel(sentinel, {'schema_version': 2, 'anchor_id': str(uuid4()),
+                                            'transaction_id': transaction_id})
+        try:
+            published = _read(sentinel)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+            raise ValueError('INSTALLATION_STATE_INVALID') from error
+        if isinstance(published, dict) and type(published.get('schema_version')) is int and published['schema_version'] == 2:
+            published = self._initialize(sentinel, published, transaction_id)
+        if not _present(self.root):
+            raise ValueError('INSTALLATION_STATE_INVALID')
         reject_reparse_ancestors(self.root)
         _assert_private(self.root)
         try:
             anchor, state = _read(self.root/'anchor.json'), _read(self.root/'journal.json')
-            if _read(sentinel) != anchor:
+            if published != anchor:
                 raise ValueError()
             if set(anchor) != {'schema_version','anchor_id'} or anchor['schema_version'] != 1:
                 raise ValueError()
@@ -205,7 +272,6 @@ class NativeLifecycleOutbox:
         return ack
 
     def record(self, *, transaction_id, action, device_id, native, cleanup, occurred_at):
-        anchor, state = self._load(create=True)
         _uuid(transaction_id)
         if device_id is not None:
             _uuid(device_id)
@@ -213,10 +279,16 @@ class NativeLifecycleOutbox:
         cleanup = _cleanup(cleanup)
         if action not in {'installed','removed'} or occurred_at.utcoffset() is None:
             raise ValueError('INSTALLATION_STATE_INVALID')
+        anchor, state = self._load(transaction_id=transaction_id, create=True)
+        if not state['facts']:
+            # The final sentinel can be visible after a failed parent flush.
+            # Make that transition durable before admitting the first fact.
+            durable_state.flush_directory(self.root.parent)
         for fact in state['facts']:
             if fact['transaction_id'] == transaction_id:
                 if any(fact[k] != value for k,value in (('action',action),('native',native),('device_id',device_id))):
                     raise ValueError('INSTALLATION_NATIVE_CONFLICT')
+                durable_state.flush_directory(self.root)
                 return fact['event']
         if len(state['facts']) >= 4096:
             raise ValueError('INSTALLATION_STATE_FULL')
@@ -366,12 +438,14 @@ def record_native_finish(paths, capability, expected, *, support_cleanup=None):
     durable_state.installer_mutation_checkpoint(required=True)
     box = outbox_for(paths)
     # Retries preserve the original cleanup facts and occurrence timestamp.
-    loaded = box._load()
+    loaded = box._load(transaction_id=capability['transaction_id'])
     if loaded:
         prior = next((f for f in loaded[1]['facts'] if f['transaction_id']==capability['transaction_id']),None)
         if prior:
             if prior['action'] != action or prior['native']['msi_sha256'] != expected.package.sha256:
                 raise ValueError('INSTALLATION_NATIVE_CONFLICT')
+            # The record may be visible after an interrupted directory flush.
+            durable_state.flush_directory(box.root)
             return prior
     browser = relinquish_browser_policy() if action=='removed' else {'browser':'not_applicable','families':{}}
     try:

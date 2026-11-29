@@ -1181,7 +1181,7 @@ def test_exact_new_owner_recovers_native_boundaries_without_msi(reserved_native,
     assert not paths.pending_path.exists()
 
 
-@pytest.mark.parametrize('case', ['clean', 'maintenance', 'removed-history', 'changed-capability'])
+@pytest.mark.parametrize('case', ['clean', 'bootstrap-interrupted', 'maintenance', 'removed-history', 'changed-capability'])
 def test_clean_continuation_records_unbound_original_fact_before_retiring_fence(reserved_native, monkeypatch, case):
     from pc_agent.platform.windows import (
         compound_upgrade_plan, durable_state, installation_lifecycle, installer_data_security,
@@ -1246,7 +1246,22 @@ def test_clean_continuation_records_unbound_original_fact_before_retiring_fence(
             c.recover_native_continuation(client, paths)
         assert c.fence.read_fence(paths) == before and box.awaiting_enrollment() is None
         return
-    if case != 'clean':
+    if case == 'bootstrap-interrupted':
+        write = installation_lifecycle.NativeLifecycleOutbox._write
+
+        def interrupt_before_journal(self, name, value):
+            if name == 'journal.json':
+                raise OSError('first journal interrupted')
+            return write(self, name, value)
+
+        with monkeypatch.context() as interruption:
+            interruption.setattr(installation_lifecycle.NativeLifecycleOutbox, '_write', interrupt_before_journal)
+            with pytest.raises(OSError, match='first journal interrupted'):
+                c.recover_native_continuation(client, paths)
+        sentinel = box.root.parent / 'installation-events-anchor.json'
+        assert json.loads(sentinel.read_bytes())['transaction_id'] == original['transaction_id']
+        assert not (box.root / 'journal.json').exists()
+    elif case != 'clean':
         prior = box._load()
         assert c.recover_native_continuation(client, paths)['observer'] == 'provisioned'
         assert box._load() == prior

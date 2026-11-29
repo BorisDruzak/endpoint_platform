@@ -1,11 +1,14 @@
 """Native facts survive removal, retry in order, and never borrow presence authority."""
 import importlib
 import json
+import os
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
+
+from pc_agent.tests.windows.test_installer_fence import native_protected_root
 
 DEVICE = '11111111-1111-4111-8111-111111111111'
 TX1 = '22222222-2222-4222-8222-222222222222'
@@ -81,13 +84,15 @@ def test_wrong_ack_never_advances_cursor(outbox, field, value):
     assert len(attempts)==1
 
 
-@pytest.mark.parametrize('defect', ['missing-journal', 'missing-anchor', 'corrupt', 'sequence-gap'])
+@pytest.mark.parametrize('defect', ['missing-journal', 'missing-anchor', 'missing-sentinel', 'corrupt', 'sequence-gap'])
 def test_existing_stream_is_never_silently_reinitialized(outbox, defect):
     add(outbox)
     if defect == 'missing-journal':
         (outbox.root/'journal.json').unlink()
     elif defect == 'missing-anchor':
         (outbox.root/'anchor.json').unlink()
+    elif defect == 'missing-sentinel':
+        (outbox.root.parent/'installation-events-anchor.json').unlink()
     elif defect == 'corrupt':
         (outbox.root/'journal.json').write_text('{}')
     else:
@@ -105,6 +110,139 @@ def test_fresh_install_binds_only_after_durable_enrollment(outbox):
     assert outbox.pending(DEVICE)[0]['action']=='installed'
     with pytest.raises(ValueError):
         outbox.bind_installation(TX1, TX2)
+
+
+def test_interrupted_first_journal_retries_original_fact_and_ack(outbox, monkeypatch):
+    write = outbox._write
+
+    def interrupted(name, value):
+        if name == 'journal.json':
+            raise OSError('initial journal publication interrupted')
+        write(name, value)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(outbox, '_write', interrupted)
+        with pytest.raises(OSError, match='initial journal publication interrupted'):
+            add(outbox, action='installed', device=None)
+
+    recovered = module().NativeLifecycleOutbox(outbox.root)
+    assert add(recovered, action='installed', device=None) is None
+    assert add(recovered, action='installed', device=None) is None
+    recovered.bind_installation(TX1, DEVICE)
+    event, = recovered.pending(DEVICE)
+    assert event['sequence'] == 1 and event['previous_event_id'] is None
+    assert recovered.deliver(DEVICE, ack) == 'delivered'
+    assert recovered.deliver(DEVICE, lambda _: pytest.fail('duplicate after ack')) == 'delivered'
+
+
+@pytest.mark.parametrize('cut', ['marker-flush', 'private-root', 'inner-anchor', 'empty-journal', 'final-sentinel-flush'])
+def test_first_journal_recovers_every_visible_initialization_boundary(outbox, monkeypatch, cut):
+    m = module()
+    sentinel = outbox.root.parent/'installation-events-anchor.json'
+    create = m._create_private_directory
+    write = outbox._write
+    flush = m.durable_state.flush_directory
+
+    def create_then_interrupt(path):
+        create(path)
+        if cut == 'private-root':
+            raise OSError('interrupted')
+
+    def write_then_interrupt(name, payload):
+        write(name, payload)
+        if (cut, name) in {('inner-anchor', 'anchor.json'), ('empty-journal', 'journal.json')}:
+            raise OSError('interrupted')
+
+    def flush_or_interrupt(path):
+        if path == sentinel.parent and sentinel.is_file():
+            version = json.loads(sentinel.read_bytes())['schema_version']
+            if (cut, version) in {('marker-flush', 2), ('final-sentinel-flush', 1)}:
+                raise OSError('interrupted')
+        flush(path)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(m, '_create_private_directory', create_then_interrupt)
+        scoped.setattr(outbox, '_write', write_then_interrupt)
+        scoped.setattr(m.durable_state, 'flush_directory', flush_or_interrupt)
+        with pytest.raises(OSError, match='interrupted'):
+            add(outbox, action='installed', device=None)
+    initializing = json.loads(sentinel.read_bytes())
+    fresh = m.NativeLifecycleOutbox(outbox.root)
+    if initializing['schema_version'] == 2:
+        with pytest.raises(ValueError, match='INSTALLATION_STATE_INVALID'):
+            fresh.pending(DEVICE)
+        with pytest.raises(ValueError, match='INSTALLATION_STATE_INVALID'):
+            add(fresh, TX2, action='installed', device=None)
+        assert json.loads(sentinel.read_bytes()) == initializing
+    add(fresh, action='installed', device=None)
+    assert json.loads(sentinel.read_bytes()) == {'schema_version': 1, 'anchor_id': initializing['anchor_id']}
+    fresh.bind_installation(TX1, DEVICE)
+    assert fresh.deliver(DEVICE, ack) == 'delivered'
+    assert len(json.loads((outbox.root/'journal.json').read_bytes())['facts']) == 1
+
+
+def test_legacy_empty_outbox_without_bootstrap_proof_is_refused(outbox):
+    outbox.root.mkdir()
+    with pytest.raises(ValueError, match='INSTALLATION_STATE_INVALID'):
+        add(outbox, action='installed', device=None)
+    assert list(outbox.root.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='verify the actual NTFS creation-time security descriptor')
+def test_first_bootstrap_directory_is_private_immediately_after_creation(native_protected_root, monkeypatch):
+    m = module()
+    parent = native_protected_root/'installer-state'
+    parent.mkdir()
+    m.installer_fence.protect_state(parent)
+    box = m.NativeLifecycleOutbox(parent/'installation-events')
+    create = m._create_private_directory
+
+    def interrupt(path):
+        create(path)
+        raise OSError('after directory creation')
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(m, '_create_private_directory', interrupt)
+        with pytest.raises(OSError, match='after directory creation'):
+            add(box, action='installed', device=None)
+    m.installer_fence.assert_state_security(box.root, secret=True)
+    assert list(box.root.iterdir()) == []
+    assert add(m.NativeLifecycleOutbox(box.root), action='installed', device=None) is None
+
+
+@pytest.mark.parametrize('damage', [
+    'foreign-entry', 'different-anchor', 'nonempty-journal', 'boolean-anchor', 'boolean-journal',
+])
+def test_first_bootstrap_never_repairs_unexpected_published_state(outbox, monkeypatch, damage):
+    m = module()
+    # Interrupt immediately before replacing the protected marker, without relying
+    # on the visible state of the replacement itself.
+    write_sentinel = outbox._write_sentinel
+
+    def interrupt(path, record):
+        if record['schema_version'] == 1:
+            raise OSError('interrupted')
+        write_sentinel(path, record)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(outbox, '_write_sentinel', interrupt)
+        with pytest.raises(OSError, match='interrupted'):
+            add(outbox, action='installed', device=None)
+    if damage == 'foreign-entry':
+        (outbox.root/'unrelated.json').write_text('{}')
+    elif damage == 'different-anchor':
+        (outbox.root/'anchor.json').write_text(json.dumps({'schema_version': 1, 'anchor_id': TX2}))
+    elif damage in ('boolean-anchor', 'boolean-journal'):
+        path = outbox.root / (damage.removeprefix('boolean-') + '.json')
+        state = json.loads(path.read_bytes())
+        state['schema_version'] = True
+        path.write_text(json.dumps(state))
+    else:
+        (outbox.root/'journal.json').write_text(json.dumps({'schema_version': 1, 'facts': [{}]}))
+    before = {p.name: p.read_bytes() for p in outbox.root.iterdir()}
+    with pytest.raises(ValueError, match='INSTALLATION_STATE_INVALID'):
+        add(m.NativeLifecycleOutbox(outbox.root), action='installed', device=None)
+    assert {p.name: p.read_bytes() for p in outbox.root.iterdir()} == before
 
 
 def test_unidentified_removal_cannot_borrow_new_enrollment(outbox):
@@ -178,8 +316,9 @@ def test_committed_upgrade_new_child_emits_installed_only():
 
 
 @pytest.mark.parametrize('device_id', (None, DEVICE), ids=('fresh', 'enrolled'))
+@pytest.mark.parametrize('interrupted', (None, 'bootstrap', 'first-fact-barrier'))
 def test_recovered_native_install_retains_one_fact_from_the_original_transaction(
-    outbox, monkeypatch, tmp_path, device_id,
+    outbox, monkeypatch, tmp_path, device_id, interrupted,
 ):
     lifecycle = module()
     from pc_agent.platform.windows.update_paths import WindowsUpdatePaths
@@ -198,6 +337,32 @@ def test_recovered_native_install_retains_one_fact_from_the_original_transaction
     owner = {'operation': 'install', 'transaction_id': TX1, 'recovery': True}
 
     with lifecycle.durable_state.installer_mutation_checkpoints(lambda: None):
+        if interrupted == 'bootstrap':
+            write = outbox._write
+
+            def interrupt(name, value):
+                if name == 'journal.json':
+                    raise OSError('initial journal publication interrupted')
+                write(name, value)
+
+            with monkeypatch.context() as scoped:
+                scoped.setattr(outbox, '_write', interrupt)
+                with pytest.raises(OSError, match='initial journal publication interrupted'):
+                    lifecycle.record_native_finish(paths, owner, expected)
+        if interrupted == 'first-fact-barrier':
+            flush = lifecycle.durable_state.flush_directory
+
+            def fail_visible_fact_barrier(path):
+                journal = outbox.root/'journal.json'
+                if path == outbox.root and journal.exists() and json.loads(journal.read_bytes())['facts']:
+                    raise OSError('first fact durability still unavailable')
+                flush(path)
+
+            with monkeypatch.context() as scoped:
+                scoped.setattr(lifecycle.durable_state, 'flush_directory', fail_visible_fact_barrier)
+                for _ in range(2):
+                    with pytest.raises(OSError, match='first fact durability still unavailable'):
+                        lifecycle.record_native_finish(paths, owner, expected)
         lifecycle.record_native_finish(paths, owner, expected)
         lifecycle.record_native_finish(paths, owner, expected)
 
