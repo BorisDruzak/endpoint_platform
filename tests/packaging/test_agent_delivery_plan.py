@@ -121,6 +121,7 @@ def test_windows_operator_inputs_do_not_classify_neighboring_files(source):
     for path in (
         'pc_agent/platform/windows/signed_interrupted_source.py',
         'tools/canary/Collect-WindowsAgentPreflight.ps1',
+        'tools/canary/verify_installed_windows_agent.py',
         'tools/support/Resolve-AdoptedSetupHold.ps1',
         'tools/recovery/Build-Lab205Recovery.ps1',
         'tools/recovery/Build-Lab516TerminalSync.ps1',
@@ -137,7 +138,8 @@ def test_windows_operator_inputs_do_not_classify_neighboring_files(source):
     assert reviewed['state'] == 'planned'
     assert reviewed['artifacts'] == []
     unknown = ['pc_agent/platform/windows/unknown_recovery.py',
-               'tools/canary/UnknownPreflight.ps1', 'tools/support/UnknownHold.ps1']
+               'tools/canary/UnknownPreflight.ps1',
+               'tools/canary/unknown_verifier.py', 'tools/support/UnknownHold.ps1']
     for path in unknown:
         write(root, path, '# No known owner\n')
     result = plan(source, commit(root))

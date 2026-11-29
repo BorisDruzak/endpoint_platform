@@ -54,6 +54,7 @@ PACKAGED_INPUTS = {
 WINDOWS_OPERATOR_INPUTS = (
     'pc_agent/platform/windows/signed_interrupted_source.py',
     'tools/canary/Collect-WindowsAgentPreflight.ps1',
+    'tools/canary/verify_installed_windows_agent.py',
     'tools/support/Resolve-AdoptedSetupHold.ps1',
     'tools/recovery/Build-Lab205Recovery.ps1',
     'tools/recovery/Build-Lab516TerminalSync.ps1',
