@@ -19,6 +19,9 @@ from .installer_transaction_bridge import PHASES, NativeIdentity, PipeTransport,
 from .update_paths import WindowsUpdatePaths
 from endpoint_contracts.runtime_payload import reject_reparse_ancestors
 
+# Windows can close a terminating process's pipes before signalling its handle.
+_PIPE_CLOSE_EXIT_WAIT_MS = 500
+
 OWNER_PHASES = PHASES - {'msi-preflight', 'msi-enter', 'msi-complete', 'recover-enter',
                         'foundation-config', 'uninstall-finalize-preflight',
                         'uninstall-finalize-enter', 'uninstall-finalize-complete'}
@@ -103,13 +106,13 @@ class _OwnerBoundTransport(PipeTransport):
     """
     owner = None
 
-    def _pipe_owner_error(self):
+    def _pipe_owner_error(self, *, wait_ms=0):
         import pywintypes
         import win32event
         if self.owner is None:
             return None
         try:
-            status = win32event.WaitForSingleObject(self.owner.process, 0)
+            status = win32event.WaitForSingleObject(self.owner.process, wait_ms)
         except pywintypes.error:
             return None
         if status == win32event.WAIT_OBJECT_0:
@@ -126,7 +129,7 @@ class _OwnerBoundTransport(PipeTransport):
             except pywintypes.error as error:
                 # A closed reader can report ERROR_NO_DATA on WriteFile.
                 if error.winerror in (109, 232):
-                    owner_error = self._pipe_owner_error()
+                    owner_error = self._pipe_owner_error(wait_ms=_PIPE_CLOSE_EXIT_WAIT_MS)
                     if owner_error is not None:
                         raise owner_error from error
                 raise
@@ -173,7 +176,7 @@ class _OwnerBoundTransport(PipeTransport):
             return bytes(buffer[:size])
         except pywintypes.error as error:
             if error.winerror == 109:  # ERROR_BROKEN_PIPE, regardless of which read completed first.
-                owner_error = self._pipe_owner_error()
+                owner_error = self._pipe_owner_error(wait_ms=_PIPE_CLOSE_EXIT_WAIT_MS)
                 if owner_error is not None:
                     raise owner_error from error
             raise

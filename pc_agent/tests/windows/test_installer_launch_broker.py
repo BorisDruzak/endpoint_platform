@@ -365,6 +365,59 @@ def test_launch_transport_reads_or_cancels_on_exact_owner_exit(monkeypatch, owne
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows retained owner handle')
+@pytest.mark.parametrize('writing, code', [(False, 109), (True, 232)])
+def test_broken_pipe_records_owner_that_finishes_immediately_after_disconnect(monkeypatch, writing, code):
+    import subprocess
+    import pywintypes
+    import win32api
+    import win32con
+    import win32event
+    import win32file
+    from pc_agent.platform.windows.installer_phase_diagnostics import _exception_context
+
+    # A normal child still has some cleanup to do after its peer sees EOF.
+    child_code = "import sys; print('ready',flush=True); sys.stdin.readline(); sys.exit(37)"
+    with subprocess.Popen([sys.executable, '-c', child_code], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as child:
+        assert child.stdout.readline().strip() == 'ready'
+        handle = win32api.OpenProcess(
+            win32con.SYNCHRONIZE | win32con.PROCESS_QUERY_INFORMATION, False, child.pid,
+        )
+        try:
+            transport = object.__new__(broker._OwnerBoundTransport)
+            transport.handle = object()
+            transport.owner = SimpleNamespace(process=handle)
+
+            real_wait = win32event.WaitForSingleObject
+
+            def observe_exit(process, timeout):
+                assert process == handle
+                before = real_wait(process, 0)
+                assert before == win32event.WAIT_TIMEOUT
+                child.stdin.write('\n')
+                child.stdin.flush()
+                assert 0 <= timeout <= 500
+                return real_wait(process, timeout) if timeout else before
+
+            def disconnected(*args, **kwargs):
+                raise pywintypes.error(code, 'WriteFile' if writing else 'ReadFile', '')
+
+            monkeypatch.setattr(win32event, 'WaitForSingleObject', observe_exit)
+            if writing:
+                monkeypatch.setattr(broker.PipeTransport, '_io', disconnected)
+            else:
+                monkeypatch.setattr(win32file, 'ReadFile', disconnected)
+            with pytest.raises(ValueError, match='LAUNCHER_PIPE_OWNER_EXITED') as caught:
+                transport._io(b'reply' if writing else 64, writing=writing)
+            context = _exception_context(caught.value)
+            assert context['owner_exit_code'] == 37
+            assert int(context['owner_exit_filetime']) > 0
+            assert caught.value.__cause__.winerror == code
+        finally:
+            handle.Close()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows retained owner handle')
 @pytest.mark.parametrize('alive', [False, True])
 def test_broken_launcher_pipe_records_owner_state_and_original_winerror(monkeypatch, alive):
     import pywintypes
