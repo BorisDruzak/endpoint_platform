@@ -6,11 +6,21 @@ the verification needed for a fix. Label hypotheses and keep evidence and
 status current. Keep credentials, private keys and raw user telemetry out of
 this file.
 
+The [Windows 3.2.287 Lab receipt](../verification/2026-11-29-windows-3.2.287-lab.md)
+records the direct .205 upgrade on a VM491 copy with its paired provider.
+Setup now records the missing worker lock on the original logical card.
+This meets the documented alternative of recording the exact remaining
+prerequisite. Counting that acceptance brings the product checks to
+17 of 20. The original worker's outcome and SSH on that card remain
+unresolved. The earlier 16-of-20 count covers full historical outcomes.
+A real SSH login on the separately enrolled clean Lab copy (VM539) is
+recorded below.
+
 The [Windows 3.2.286 incident receipt](../verification/2026-11-29-windows-3.2.286-lab.md) records
 the matched 109 and 1601 failures, the signed 109 diagnostic correction,
 a same-card Support maintenance attempt and installed Core recovery during
-a real SQLite lock. The existing count of 16 closed out of 20 uses the
-original incident criteria. Both Pro guests accepted signed .286 with native 0 and exactly one new
+a real SQLite lock. At .286, 16 of 20 were closed under the historical
+incident criteria. Both Pro guests accepted signed .286 with native 0 and exactly one new
 installation event (ACK6 and ACK7). The four entries below identify the verified
 mitigations and the evidence still missing for the historical incidents.
 
@@ -217,6 +227,13 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Lost launcher pipe can leave a Windows 11 upgrade without an MSI result
 
+- **Signed .287 regression.** A Windows peer closed its own pipe and
+  exited with 37. InstallerHost retained Win32 109, exit 37 and the exact
+  Windows exit time. The earlier matched VM535 Setup returned 21 and
+  kept the native transaction under recovery ownership. Its final MSI
+  result and the original workstation owner's exit remain unknown.
+  [Signed candidate regressions](../verification/2026-11-29-windows-3.2.287-lab.md#109-1601-and-wss-regressions-on-the-signed-candidate)
+
 - **Original workstation after recovery.** On NACH-ARH-SPEC-3, the same
   device and agent instance returned to .205 WSS at 10:56:27 UTC on
   November 27. User activity resumed 11 seconds later. The November 29
@@ -364,6 +381,17 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Recovered Setup can leave the independent Support service unavailable
 
+- **Direct .205 to signed .287 on the VM491 card.** On VM542, an
+  independent copy of the enrolled .205 snapshot, ordinary Setup
+  returned 0. The private provider received exactly one .287 installation
+  event at ACK2. A fresh Support result kept the original error and
+  identified `worker_lock_missing`. The original servicing record and
+  the four private identity files were preserved. On VM540, the same
+  diagnosis followed a .285 to .287 upgrade. Neither database copy had a Support row
+  for the original logical card. The protected record does not establish
+  whether the previous worker completed. Same-card SSH remains open.
+  [Direct and chained trials](../verification/2026-11-29-windows-3.2.287-lab.md#historical-openssh-operation-on-the-original-logical-card)
+
 - **Native OpenSSH logs for the original operation.** The archived DISM
   and CBS logs on two VM491 copies show the pre-install OpenSSH queries
   at 13:05:35-37 UTC on November 27. They contain no Add operation or
@@ -468,8 +496,9 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   process creation, or a failure to persist the result, retains the hold.
   VM491's existing receipt contains no launch outcome and remains unresolved.
 
-- **Status** Open. The affected upgrade and original install prerequisites
-  need comparison.
+- **Status** The precise-prerequisite acceptance passed on the VM491
+  source. Restoring SSH on that card still requires authoritative evidence
+  for the unfinished .205 servicing operation.
 - **Lab evidence** On Windows 10 Pro 19045.6456, VM491's retained .205
   servicing operation had no worker lock, baseline or completion record.
   On Windows 11 Pro 26300.9974, VM492's .280 maintenance run returned
@@ -746,6 +775,14 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   release. Retain the hold whenever protected evidence remains incomplete.
 
 ### Offline Windows 10 lab can fail before the source uninstall callback
+
+- **Signed .287 regression.** Twelve fixture checks verified the .205
+  Browser Bridge image path and ordinary and preflight Setup admission.
+  On the same VM533 baseline, .277 produced native 1601 and the .285
+  guard returned 70 before MSI. VM490 has verified source
+  restoration. The retained audit records do not identify what terminated
+  Windows Installer.
+  [Signed candidate regressions](../verification/2026-11-29-windows-3.2.287-lab.md#109-1601-and-wss-regressions-on-the-signed-candidate)
 
 - **Service termination attribution.** On both preserved VM490 and VM533
   disks the last Defender Operational and Code Integrity records predate
@@ -1084,6 +1121,14 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   request carries the UUID of that card.
 
 ### Core can lose WSS while Support and Setup Observer keep reporting
+
+- **Signed .287 regression.** Four TLS 1.3 loopback checks reproduced
+  SQLite contention during command start and result commit. Automatic
+  reconnection and redelivery produced one acknowledged result per
+  scenario. No command ran twice. The field logs on VM126 and test120 do
+  not identify the SQL operation or prove that contention caused either
+  outage.
+  [Signed candidate regressions](../verification/2026-11-29-windows-3.2.287-lab.md#109-1601-and-wss-regressions-on-the-signed-candidate)
 
 - **Ordinary WSS return on signed .286, Windows 11.** On VM530 the
   Console accepted one health collection while the network link was down.
