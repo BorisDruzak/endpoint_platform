@@ -217,6 +217,19 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Lost launcher pipe can leave a Windows 11 upgrade without an MSI result
 
+- **Original workstation after recovery.** On NACH-ARH-SPEC-3, the same
+  device and agent instance returned to .205 WSS at 10:56:27 UTC on
+  November 27. User activity resumed 11 seconds later. The November 29
+  readback confirmed live WSS, advancing activity, the original
+  generation and its single .205 installation event (ACK1). The .277
+  MSI result and source owner exit are still unknown.
+
+- **Recovery evidence on VM535.** The suspended guest's Windows volume
+  is BitLocker encrypted. The read-only offline check could not establish
+  whether the protected installer journals advanced after the last sampled
+  plan (prepared, sequence 0). For the original workstation, the remote
+  Windows Event Log endpoint was unavailable on November 29.
+
 - **Signed .286 diagnostic on VM495.** Two unprivileged test peers
   voluntarily closed their own pipe and exited 37. At the same Win32
   error 109, the .285 module reported alive. The .286 module recorded
@@ -350,6 +363,12 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   installation acknowledgements before and after recovery.
 
 ### Recovered Setup can leave the independent Support service unavailable
+
+- **Native OpenSSH logs for the original operation.** The archived DISM
+  and CBS logs on two VM491 copies show the pre-install OpenSSH queries
+  at 13:05:35-37 UTC on November 27. They contain no Add operation or
+  matching worker identifier. Additional CBS/WER copies cover later
+  times. The original worker outcome remains unknown.
 
 - **Verified fresh-enrollment option.** On VM539, a clean copy of the
   VM491 predecessor, Windows installed the official OpenSSH Server feature.
@@ -728,6 +747,11 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Offline Windows 10 lab can fail before the source uninstall callback
 
+- **Service termination attribution.** On both preserved VM490 and VM533
+  disks the last Defender Operational and Code Integrity records predate
+  the failure. The snapshots contain neither AppLocker execution log.
+  No initiating process is identified by these sources.
+
 - **Recovery evidence for 1601.** On VM541, a separate copy of VM533's
   genuine .277 failure, ordinary boot retained 21, all eight sampled
   protected files and the MSI event count. The signed probe verified
@@ -1060,6 +1084,16 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   request carries the UUID of that card.
 
 ### Core can lose WSS while Support and Setup Observer keep reporting
+
+- **Ordinary WSS return on signed .286, Windows 11.** On VM530 the
+  Console accepted one health collection while the network link was down.
+  After the link returned, the same .286 installation completed one
+  delivery with one local completion marker and one matching provider
+  result. The recovered session continued reporting 199 seconds after
+  completion, and the card remained at ACK7. The original System logs
+  on VM126 and test120 contained SCM 7024 at all three recorded losses
+  and no disk, storage-controller or boot event in those four-minute
+  windows. The causes of the original Core exits remain open.
 
 - **Service recovery after the field stops.** Both original machines
   reported SCM 7024 with status 0x20000001. Both historical versions
