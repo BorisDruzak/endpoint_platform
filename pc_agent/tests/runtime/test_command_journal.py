@@ -1,5 +1,5 @@
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime, timedelta
 import sqlite3
 from types import SimpleNamespace
@@ -9,6 +9,87 @@ import pytest
 
 from endpoint_contracts.commands import AgentCommandV1, AgentResultV1
 from pc_agent.runtime import local_state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lock_point", ["begin", "commit"])
+@pytest.mark.parametrize(
+    "operation,expected_message,executions",
+    [
+        ("begin", None, 0),
+        ("mark_execution_started", "AGENT_COMMAND_INTERRUPTED_BEFORE_START", 0),
+        ("reject_start", "AGENT_COMMAND_INTERRUPTED_BEFORE_START", 0),
+        ("complete", "AGENT_COMMAND_OUTCOME_UNKNOWN", 1),
+        ("cancel", "AGENT_COMMAND_INTERRUPTED_BEFORE_START", 0),
+        ("acknowledge", "fixture-result", 1),
+    ],
+)
+async def test_connected_journal_write_contention_preserves_recovery_state(
+    tmp_path, monkeypatch, operation, expected_message, executions, lock_point,
+):
+    from pc_agent.runtime.lifecycle import ConnectedCommands
+    from pc_agent.transport.base import GatewayRetryableError
+
+    path = tmp_path / "journal.db"
+    await local_state.migrate_local_state(path)
+    journal = local_state.CommandJournal(path)
+    command = _command(datetime.now(UTC))
+    executed, sent = [], []
+
+    async def execute(value):
+        executed.append(value.command_id)
+        return AgentResultV1(
+            schema_version="agent_result_v1", command_id=value.command_id,
+            device_id=value.device_id, status="succeeded", message="fixture-result",
+            completed_at=datetime.now(UTC),
+        )
+
+    async def send_result(result):
+        sent.append(result)
+        return None  # Transport acknowledges delivery without an outbound sequence.
+
+    state = ConnectedCommands(journal, SimpleNamespace(send_result=send_result), command.device_id)
+
+    async def request_start(_):
+        return operation != "reject_start"
+
+    monkeypatch.setattr(state, "_request_start", request_start)
+    write = getattr(journal, operation)
+
+    async def contend(*args, **kwargs):
+        with closing(sqlite3.connect(path)) as locker:
+            if lock_point == "begin":
+                locker.execute("BEGIN IMMEDIATE")
+            else:
+                # The writer may update rows, but cannot commit over this reader.
+                assert locker.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+                locker.execute("BEGIN")
+                locker.execute("SELECT count(*) FROM endpoint_command_inbox").fetchone()
+            return await write(*args, **kwargs)
+
+    monkeypatch.setattr(journal, operation, contend)
+    with pytest.raises(GatewayRetryableError) as error:
+        if operation == "cancel":
+            assert await journal.begin(command, now=command.created_at) == "execute"
+            await state.cancel(command.command_id)
+        else:
+            await state.execute(SimpleNamespace(execute=execute), command, None)
+    assert error.value.__cause__.sqlite_errorcode == sqlite3.SQLITE_BUSY
+    assert executed == [command.command_id] * executions
+    assert len(sent) == (1 if operation == "acknowledge" else 0)
+
+    reopened = local_state.CommandJournal(path)
+    await reopened.recover_interrupted(now=datetime.now(UTC))
+    pending = await reopened.pending(command.device_id)
+    if expected_message is None:
+        assert pending == []
+        assert await reopened.begin(command, now=command.created_at) == "execute"
+    else:
+        result, = pending
+        assert result.command_id == command.command_id and result.message == expected_message
+        assert await reopened.begin(command, now=command.created_at) == "completed"
+        assert await reopened.acknowledge(result)
+        assert await reopened.pending(command.device_id) == []
 
 
 def _command(now):

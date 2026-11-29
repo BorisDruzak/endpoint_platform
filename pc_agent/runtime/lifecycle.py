@@ -9,7 +9,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Protocol, TypeVar
 from uuid import UUID
 
 from endpoint_contracts import (
@@ -53,6 +53,20 @@ _RESULT_ACK_TIMEOUT_SECONDS = 15.0
 CredentialRejected = GatewayCredentialRejected
 RetryableTransportError = GatewayRetryableError
 TerminalTransportError = GatewayTerminalError
+
+
+_T = TypeVar("_T")
+
+
+async def _journal_write(operation: Awaitable[_T], failure: str) -> _T:
+    try:
+        return await operation
+    except sqlite3.OperationalError as error:
+        if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
+            raise
+        # Reopen the session using the durable reservation or result. Retrying
+        # the command in place could execute work twice.
+        raise GatewayRetryableError(failure) from error
 
 
 class UpdatePending(Exception):
@@ -560,12 +574,10 @@ async def _run_connected(
     if journal is not None and COMMAND_JOURNAL_FEATURE in hello.protocol_features and (
         COMMAND_JOURNAL_FEATURE in gateway_hello.protocol_features
     ):
-        try:
-            await journal.recover_interrupted(now=datetime.now(UTC))
-        except sqlite3.OperationalError as error:
-            if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
-                raise
-            raise GatewayRetryableError("command journal recovery could not be persisted") from error
+        await _journal_write(
+            journal.recover_interrupted(now=datetime.now(UTC)),
+            "command journal recovery could not be persisted",
+        )
         command_state = ConnectedCommands(journal, transport, hello.device_id)
     tasks = {
         asyncio.create_task(_command_loop(transport, executor, commands, completion_sink, command_state)),
@@ -840,7 +852,9 @@ class ConnectedCommands:
         if command.device_id != self.device_id:
             raise GatewayTerminalError("command device does not match session")
         try:
-            decision = await self.journal.begin(command, now=datetime.now(UTC))
+            decision = await _journal_write(
+                self.journal.begin(command, now=datetime.now(UTC)), "command journal admission failed",
+            )
         except LocalStateError as error:
             raise GatewayRetryableError("command journal admission failed") from error
         if decision == "completed":
@@ -859,11 +873,13 @@ class ConnectedCommands:
                 await _ack_command(self.transport, command)
                 status, message = "failed", "AGENT_COMMAND_QUEUE_FULL"
             elif not await self._request_start(command):
-                await self.journal.reject_start(command)
+                await _journal_write(self.journal.reject_start(command), "command denial could not be persisted")
                 return
             elif command.deadline_at > datetime.now(UTC):
                 try:
-                    await self.journal.mark_execution_started(command)
+                    await _journal_write(
+                        self.journal.mark_execution_started(command), "command start could not be persisted",
+                    )
                 except LocalStateError as error:
                     raise GatewayRetryableError("command start could not be persisted") from error
                 if command.deadline_at > datetime.now(UTC):
@@ -875,7 +891,7 @@ class ConnectedCommands:
                 device_id=command.device_id, status=status, message=message,
                 completed_at=datetime.now(UTC),
             )
-        await self.journal.complete(command, result)
+        await _journal_write(self.journal.complete(command, result), "command result could not be persisted")
         if executed:
             emit_command_completed_marker(
                 command, result,
@@ -886,7 +902,9 @@ class ConnectedCommands:
 
     async def cancel(self, command_id: UUID) -> None:
         try:
-            await self.journal.cancel(self.device_id, command_id)
+            await _journal_write(
+                self.journal.cancel(self.device_id, command_id), "command cancel could not be persisted",
+            )
         except LocalStateError as error:
             raise GatewayRetryableError("command cancel could not be persisted") from error
         request = self._starts.get(command_id)
@@ -916,23 +934,20 @@ class ConnectedCommands:
             except TimeoutError as error:
                 raise GatewayRetryableError("command result send timed out") from error
             if sequence is None:
-                await self.journal.acknowledge(result)
+                await self._acknowledge_result(result)
             else:
                 self._in_flight[result.command_id] = (
                     sequence, result, time.monotonic() + _RESULT_ACK_TIMEOUT_SECONDS
                 )
 
+    async def _acknowledge_result(self, result: AgentResultV1) -> None:
+        await _journal_write(self.journal.acknowledge(result), "command result acknowledgement could not be persisted")
+
     async def acknowledge(self, acknowledgement: ResultAckV1) -> None:
         async with self._send_lock:
             sent = self._in_flight.get(acknowledgement.command_id)
             if sent is not None and sent[0] == acknowledgement.result_sequence:
-                try:
-                    await self.journal.acknowledge(sent[1])
-                except sqlite3.OperationalError as error:
-                    if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
-                        raise
-                    # Reconnect and replay the durable result if its ACK could not be recorded.
-                    raise GatewayRetryableError("command result acknowledgement could not be persisted") from error
+                await self._acknowledge_result(sent[1])
                 del self._in_flight[acknowledgement.command_id]
 
     async def deliver_forever(self) -> None:
