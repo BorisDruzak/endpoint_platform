@@ -968,6 +968,8 @@
     },
     {
       "after": "3.2.285",
+      "bound_at": "2026-11-29T12:20:58.394736+00:00",
+      "build_revision": "717cabb651073450a0f5c5de19e3773e657166a6",
       "inventories": {
         "production": {
           "observed_at": "2026-11-29T12:18:32.860381+00:00",
