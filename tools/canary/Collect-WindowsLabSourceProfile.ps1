@@ -63,7 +63,7 @@ function Assert-SourceAcl($Item, [switch]$Leaf) {
 
 function Assert-LocalFile($Path) {
     $item = Get-Item -LiteralPath $Path -Force
-    if ($item -isnot [IO.FileInfo]) { throw 'lab_source_regular_file_required' }
+    if ($item -isnot [IO.FileInfo] -or $item.LinkType) { throw 'lab_source_regular_file_required' }
     while ($null -ne $item) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw 'lab_source_reparse_path'
@@ -73,13 +73,20 @@ function Assert-LocalFile($Path) {
     }
 }
 
-function Read-Fact($Path, [int]$Maximum = 16384) {
+function Read-Fact($Path, [int]$Maximum = 16384, [switch]$WithDigest) {
     Assert-LocalFile $Path
     $stream = [IO.File]::Open($Path, 'Open', 'Read', 'Read')
     try {
         if ($stream.Length -eq 0 -or $stream.Length -gt $Maximum) { throw 'lab_source_fact_size' }
+        if ($WithDigest) {
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+            finally { $sha.Dispose() }
+            $stream.Position = 0
+        }
         $reader = [IO.StreamReader]::new($stream, [Text.UTF8Encoding]::new($false, $true))
-        $reader.ReadToEnd() | ConvertFrom-Json
+        $value = $reader.ReadToEnd() | ConvertFrom-Json
+        if ($WithDigest) { @{value=$value; digest=$hash} } else { $value }
     } finally { $stream.Dispose() }
 }
 
@@ -90,13 +97,182 @@ function Assert-Hash($Path, $Hash) {
     }
 }
 
-function Assert-IdleNativeState {
-    foreach ($leaf in @('transaction.json', 'upgrade.json', 'staged-trial-request.json')) {
+function Assert-FactFields($Value, [string[]]$Fields) {
+    if ($Value -isnot [pscustomobject] -or
+        (Compare-Object -ReferenceObject $Fields -DifferenceObject @($Value.PSObject.Properties.Name) -CaseSensitive)) {
+        throw 'lab_source_native_state_active'
+    }
+}
+
+function Test-NativeUuid($Value) {
+    $Value -is [string] -and $Value -cmatch '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -and
+        $Value -cne [guid]::Empty.ToString('D')
+}
+
+function Test-NativeInteger($Value) {
+    $Value -is [int] -or $Value -is [long]
+}
+
+function ConvertTo-CanonicalBinding($Value) {
+    if ($null -eq $Value) { return 'null' }
+    if ($Value -is [string] -and $Value -cmatch '^[A-Za-z0-9._{}-]+$') {
+        return '"' + $Value + '"'
+    }
+    if ($Value -isnot [pscustomobject]) { throw 'lab_source_native_state_active' }
+    [string[]]$names = $Value.PSObject.Properties.Name
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    $parts = foreach ($name in $names) {
+        if ($name -cnotmatch '^[a-z][a-z0-9_]*$') { throw 'lab_source_native_state_active' }
+        '"' + $name + '":' + (ConvertTo-CanonicalBinding $Value.$name)
+    }
+    '{' + ($parts -join ',') + '}'
+}
+
+function Get-TextDigest([string]$Text) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))).Replace('-', '').ToLowerInvariant()
+    } finally { $sha.Dispose() }
+}
+
+function Get-InventoryTreeDigest($Entries) {
+    [string[]]$names = $Entries.Keys
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    $text = [Text.StringBuilder]::new()
+    foreach ($name in $names) {
+        $item = $Entries[$name]
+        $size = $item.size.ToString([Globalization.CultureInfo]::InvariantCulture)
+        [void]$text.Append((@($name, $size, $item.sha256) -join [char]0)).Append([char]10)
+    }
+    Get-TextDigest $text.ToString()
+}
+
+function Assert-RetainedRuntimeTrees($Expected, $Binding) {
+    $path = Join-Path $agent ("versions\{0}\endpoint-update-manifest.json" -f $Expected.version)
+    $manifest = Read-Fact $path 4194304
+    Assert-FactFields $manifest @('schema_version','version','source_revision','files')
+    if (!(Test-NativeInteger $manifest.schema_version) -or $manifest.schema_version -ne 1 -or
+        $manifest.version -cne $Expected.version -or $manifest.source_revision -cne $Expected.revision -or
+        $manifest.files -isnot [array] -or $manifest.files.Count -lt 1 -or $manifest.files.Count -gt 10000) {
+        throw 'lab_source_native_state_active'
+    }
+    $entries = @{}
+    foreach ($item in $manifest.files) {
+        Assert-FactFields $item @('path','size','sha256')
+        if ($item.path -isnot [string] -or $item.path -cnotmatch '^[ -~]+$' -or $entries.ContainsKey($item.path) -or
+            !(Test-NativeInteger $item.size) -or $item.size -lt 0 -or $item.sha256 -cnotmatch '^[0-9a-f]{64}$') {
+            throw 'lab_source_native_state_active'
+        }
+        $entries[$item.path] = $item
+    }
+    if ('pc_agent.exe' -cnotin $entries.Keys -or $entries.ContainsKey('endpoint_agent_core.exe') -or
+        (Get-InventoryTreeDigest $entries) -cne $Binding.candidate_tree_sha256) {
+        throw 'lab_source_native_state_active'
+    }
+    # The MSI's signed original inventory uses the embedded executable name.
+    $entries['endpoint_agent_core.exe'] = $entries['pc_agent.exe']
+    $entries.Remove('pc_agent.exe')
+    if ((Get-InventoryTreeDigest $entries) -cne $Binding.new_release.initial_runtime_tree_sha256) {
+        throw 'lab_source_native_state_active'
+    }
+}
+
+function Assert-CompletedStock277($Expected) {
+    # Stock .277 leaves the compound barrier after completion. Only the
+    # matching protected history and exact ready bytes establish completion.
+    $fields = @('schema_version','upgrade_id','new_transaction_id','old_package_sha256','new_package_sha256')
+    $barrier = Read-Fact (Join-Path $state 'upgrade.json') 4096
+    Assert-FactFields $barrier $fields
+    if (!(Test-NativeInteger $barrier.schema_version) -or $barrier.schema_version -ne 1 -or
+        !(Test-NativeUuid $barrier.upgrade_id) -or !(Test-NativeUuid $barrier.new_transaction_id) -or
+        $barrier.old_package_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        $barrier.old_package_sha256 -ceq $Expected.msi -or $barrier.new_package_sha256 -cne $Expected.msi) {
+        throw 'lab_source_native_state_active'
+    }
+    $history = Join-Path $state ("upgrade-history\{0}" -f $barrier.upgrade_id)
+    $historicalBarrier = Read-Fact (Join-Path $history 'barrier.json') 4096
+    $readyFile = Read-Fact (Join-Path $history 'ready.json') 4096 -WithDigest
+    $ready = $readyFile.value
+    $complete = Read-Fact (Join-Path $history 'complete.json') 4096
+    $successor = @('successor_product_code','source_revision')
+    Assert-FactFields $historicalBarrier $fields
+    Assert-FactFields $ready ($fields + $successor + 'phase')
+    Assert-FactFields $complete ($fields + $successor + 'ready_sha256')
+    foreach ($record in @($historicalBarrier, $ready, $complete)) {
+        foreach ($field in $fields) {
+            if ($record.$field.GetType() -ne $barrier.$field.GetType() -or $record.$field -cne $barrier.$field) {
+                throw 'lab_source_native_state_active'
+            }
+        }
+    }
+    if ($ready.phase -cne 'ready' -or $complete.ready_sha256 -cne $readyFile.digest -or
+        $ready.successor_product_code -cne $Expected.product -or $complete.successor_product_code -cne $Expected.product -or
+        $ready.source_revision -cne $Expected.revision -or $complete.source_revision -cne $Expected.revision) {
+        throw 'lab_source_native_state_active'
+    }
+
+    # A retained trial request must match both identical accepted records
+    # and the same old and new releases as the committed compound upgrade.
+    $primary = Read-Fact (Join-Path $state 'staged-update.json') 65536 -WithDigest
+    $copy = Read-Fact (Join-Path $state 'staged-update-recovery.json') 65536 -WithDigest
+    $stage = $primary.value
+    $request = Read-Fact (Join-Path $state 'staged-trial-request.json') 8192
+    Assert-FactFields $stage @('schema_version','binding','binding_sha256','phase','sequence','attempt_id','owner','switched_at','safe_code')
+    Assert-FactFields $request @('operation_id','attempt_id','binding_sha256','created_ns')
+    $binding = $stage.binding
+    Assert-FactFields $binding @('operation_id','old_release','new_release','selected_before','previous_before',
+        'selected_tree_sha256_before','previous_tree_sha256_before','candidate_version',
+        'candidate_source_revision','candidate_tree_sha256')
+    $releaseFields = @('schema_version','version','source_revision','package_sha256','product_code','initial_runtime_tree_sha256')
+    foreach ($item in @($binding.old_release, $binding.new_release)) {
+        Assert-FactFields $item $releaseFields
+        if ($item.schema_version -cne 'endpoint_windows_release_v1') { throw 'lab_source_native_state_active' }
+    }
+    if ($primary.digest -cne $copy.digest -or $stage.schema_version -cne 'endpoint_windows_staged_update_v1' -or
+        $stage.phase -cne 'accepted' -or !(Test-NativeInteger $stage.sequence) -or $stage.sequence -lt 5 -or $stage.sequence -gt 1024 -or
+        $null -ne $stage.safe_code -or !$stage.switched_at -or !(Test-NativeUuid $stage.attempt_id) -or
+        !(Test-NativeUuid $binding.operation_id) -or $request.operation_id -cne $binding.operation_id -or
+        $request.attempt_id -cne $stage.attempt_id -or $request.created_ns -le 0 -or
+        !(Test-NativeInteger $request.created_ns) -or
+        $request.binding_sha256 -cne $stage.binding_sha256 -or
+        $binding.old_release.package_sha256 -cne $barrier.old_package_sha256 -or
+        $binding.new_release.package_sha256 -cne $Expected.msi -or $binding.new_release.product_code -cne $Expected.product -or
+        $binding.new_release.version -cne $Expected.version -or $binding.candidate_version -cne $Expected.version -or
+        $binding.new_release.source_revision -cne $Expected.revision -or $binding.candidate_source_revision -cne $Expected.revision) {
+        throw 'lab_source_native_state_active'
+    }
+    if ($stage.binding_sha256 -cne (Get-TextDigest (ConvertTo-CanonicalBinding $binding))) {
+        throw 'lab_source_native_state_active'
+    }
+    Assert-RetainedRuntimeTrees $Expected $binding
+
+    Assert-FactFields $stage.owner @('pid','created','hash','sid','elevated')
+    $owner = $stage.owner
+    if (!(Test-NativeInteger $owner.pid) -or $owner.pid -le 0 -or $owner.pid -gt [int]::MaxValue -or
+        !(Test-NativeInteger $owner.created) -or $owner.created -le 0 -or
+        $owner.hash -cnotmatch '^[0-9a-f]{64}$' -or $owner.sid -cnotmatch '^S-1-[0-9-]+$' -or
+        $owner.elevated -isnot [bool] -or !$owner.elevated) {
+        throw 'lab_source_native_state_active'
+    }
+    $process = Get-Process -Id $owner.pid -ErrorAction SilentlyContinue
+    if ($process -and $process.StartTime.ToFileTimeUtc() -eq $owner.created) { throw 'lab_source_native_state_active' }
+}
+
+function Assert-IdleNativeState($Expected) {
+    foreach ($leaf in @('transaction.json', 'native-continuation.json')) {
         if (Test-Path -LiteralPath (Join-Path $state $leaf)) { throw 'lab_source_native_state_active' }
     }
-    foreach ($leaf in @('staged-update.json', 'staged-update-recovery.json')) {
-        $path = Join-Path $state $leaf
-        if ((Test-Path -LiteralPath $path) -and (Read-Fact $path 65536).phase -cnotin @('accepted','rolled-back')) {
+    $children = Join-Path $state 'children'
+    if ((Test-Path -LiteralPath $children) -and
+        (Get-ChildItem -LiteralPath $children -Directory -Force |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'transaction.json') } | Select-Object -First 1)) {
+        throw 'lab_source_native_state_active'
+    }
+    $markers = @('upgrade.json', 'upgrade-history', 'staged-trial-request.json',
+        'staged-update.json', 'staged-update-recovery.json')
+    if ($markers | Where-Object { Test-Path -LiteralPath (Join-Path $state $_) } | Select-Object -First 1) {
+        if ($Expected.version -cne '3.2.277') { throw 'lab_source_native_state_active' }
+        try { Assert-CompletedStock277 $Expected } catch {
             throw 'lab_source_native_state_active'
         }
     }
@@ -223,7 +399,7 @@ try {
         throw 'lab_source_selector_mismatch'
     }
 
-    Assert-IdleNativeState
+    Assert-IdleNativeState $release
     $installer = New-Object -ComObject WindowsInstaller.Installer
     if ($installer.ProductState($release.product) -ne 5 -or
         $installer.ProductInfo($release.product, 'VersionString') -cne $release.version -or
@@ -282,7 +458,7 @@ try {
     Assert-Hash $observerPath $release.observer_sha256
     Assert-OfflineFileTrust $observerPath
 
-    Assert-IdleNativeState
+    Assert-IdleNativeState $release
     if ((Read-LiveCore $release) -cne $runtime -or
         (Read-Fact $selectorPath).version -cne $release.version -or
         ((Read-NativeAck $release) | ConvertTo-Json -Compress) -cne ($ack | ConvertTo-Json -Compress)) {
