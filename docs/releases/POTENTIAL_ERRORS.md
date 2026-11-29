@@ -14,6 +14,11 @@ device-only policy. Four historical incidents still lack a complete original
 outcome or cause (16 of 20 closed by that measure).
 [VM535 recovery and VM543 activity evidence](../verification/2026-11-29-vm535-source-recovery.md)
 
+The .287 release review maps each criterion to its owner and the frozen
+files. The Windows payload passed the artifact checks. Production still
+needs a compatible provider and exact-source Console qualification before
+promotion. [Windows .287 release readiness](../verification/2026-11-29-windows-3.2.287-release-readiness.md)
+
 The [Windows 3.2.287 Lab receipt](../verification/2026-11-29-windows-3.2.287-lab.md)
 records the direct .205 upgrade on a VM491 copy with its paired provider.
 Setup now records the missing worker lock on the original logical card.
