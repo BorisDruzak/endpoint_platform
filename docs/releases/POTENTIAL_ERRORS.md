@@ -6,6 +6,14 @@ the verification needed for a fix. Label hypotheses and keep evidence and
 status current. Keep credentials, private keys and raw user telemetry out of
 this file.
 
+The [Windows 3.2.286 incident receipt](../verification/2026-11-29-windows-3.2.286-lab.md) records
+the matched 109 and 1601 failures, the signed 109 diagnostic correction,
+a same-card Support maintenance attempt and installed Core recovery during
+a real SQLite lock. The existing count of 16 closed out of 20 uses the
+original incident criteria. Both Pro guests accepted signed .286 with native 0 and exactly one new
+installation event (ACK6 and ACK7). The four entries below identify the verified
+mitigations and the evidence still missing for the historical incidents.
+
 The [Windows 3.2.285 Lab receipt](../verification/2026-11-29-windows-3.2.285-lab.md)
 records 63 checks on components extracted from the signed EXE and MSI,
 including buffered owner exit diagnostics for 109, worker timing for 1601,
@@ -209,6 +217,29 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Lost launcher pipe can leave a Windows 11 upgrade without an MSI result
 
+- **Signed .286 diagnostic on VM495.** Two unprivileged test peers
+  voluntarily closed their own pipe and exited 37. At the same Win32
+  error 109, the .285 module reported alive. The .286 module recorded
+  exited, code 37 and the Windows exit time verified against the retained
+  process handle. VM530 repeated the same test on Windows 11 Pro
+  26300.9974. The .286 module retained 109, exit 37 and the exact exit
+  time on both operating systems. VM535 retains its unconfirmed native
+  transaction and recovery ownership.
+
+- **Controlled 109 during source removal, November 29.** On offline VM535,
+  signed .285 Setup ran against the original .205 MSI on Windows 11 Pro
+  26300.9974. Windows Installer 1040 identified the source owner.
+  Application record 329 identified the .285 launcher and Win32 error 109.
+  Its instantaneous owner sample reported alive. An independent retained
+  handle subsequently returned the owner's exit status and Windows exit
+  time. Outer Setup preserved exit 21, both native fences, the single
+  original installation event and all four private identity files.
+  The source MSI's final API return remains unknown. Development commit
+  `59406a3418b4696be4948fc67ebc88f7fd86c62d` gives the already-failed
+  pipe a bounded 500 ms observation window on that same process handle.
+  The signed .285 regression failed for read 109 and write 232. Both cases
+  passed on the corrected source with a normally exiting test process.
+
 - **November 29, original WER and owner diagnostics.** On NACH-ARH-SPEC-3
   all 53 retained WER archive reports had readable event timestamps. The
   queue was empty. The only two reports in 05:58:42–06:23:42 UTC on
@@ -319,6 +350,30 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   installation acknowledgements before and after recovery.
 
 ### Recovered Setup can leave the independent Support service unavailable
+
+- **Verified fresh-enrollment option.** On VM539, a clean copy of the
+  VM491 predecessor, Windows installed the official OpenSSH Server feature.
+  Signed .285 Setup returned 0, acknowledged installation on a new card
+  and registered Support 1.1.10. An administrator command through the
+  strict-pinned Support tunnel returned 0 and identified VM539 by its DMI
+  UUID. The original card still has no Support report.
+
+- **Same-card upgrade and maintenance.** On VM540, an earlier enrolled
+  VM491 copy with its paired database, ordinary .285 Setup returned 0
+  and the paired provider accepted ACK2 on the original card. Subsequent
+  same-version maintenance returned 10 without a new MSI event.
+  The original .205 servicing receipt still lacked a worker completion.
+  Support remained absent. The four private identity files matched before
+  and after. The preceding saved clean baseline predates enrollment.
+
+- **Stock .285 maintenance on the VM491 copy, November 29.** VM536
+  used the restored .205 state and VM537 its paired private provider. The
+  original card remained at ACK1 with fresh Core WSS. The .285 Support
+  installer hook returned 1 / `support_dependency_recovery_required`.
+  Windows reported OpenSSH Client installed, Server absent and no pending
+  package or reboot. The protected .205 servicing receipt and its empty
+  operation directory survived. The provider had no Support registration.
+  This trial confirms the original prerequisite is still unresolved.
 
 - **November 29, original .205 worker boundary.** On the stopped VM526
   copy of VM491, the protected receipt requested only OpenSSH Server.
@@ -673,6 +728,24 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Offline Windows 10 lab can fail before the source uninstall callback
 
+- **Recovery evidence for 1601.** On VM541, a separate copy of VM533's
+  genuine .277 failure, ordinary boot retained 21, all eight sampled
+  protected files and the MSI event count. The signed probe verified
+  retained .205 with the MSI outcome unconfirmed. Original VM490 has
+  separate verified source-restoration evidence. Neither event set
+  identifies the process that terminated Windows Installer.
+
+- **Matched native comparison, November 29.** On VM533, an offline clone
+  of the .205 Windows 10 Enterprise Evaluation 19045.2006 source,
+  ordinary signed .277 Setup reached Windows Installer with the installed
+  Browser Bridge open. The service-side Restart Manager logged 351.
+  The real MSI client returned 1601 at 12:05:06.265 UTC, followed by
+  SCM 7031 at 12:05:06.281122. Outer Setup returned 21. The source product
+  and private identity remained, and the unresolved transaction retained
+  its recovery task. From the same initial snapshot, signed .285 with
+  the same Bridge open returned 70 / `LEGACY_BROWSER_ACTIVE` before MSI,
+  and preflight returned ready after the Bridge closed.
+
 - **November 29, original 1601 and worker timing.** The source MSI was
   executing by the 07:53:35.267 UTC `InstallerOwnerPreflight` dispatch,
   about 33.891 seconds before the source-removal MSI client returned 1601.
@@ -987,6 +1060,34 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   request carries the UUID of that card.
 
 ### Core can lose WSS while Support and Setup Observer keep reporting
+
+- **Service recovery after the field stops.** Both original machines
+  reported SCM 7024 with status 0x20000001. Both historical versions
+  used pywin32 311, whose service host reports that exact status after
+  its Python entry point raises. On November 29 their SCM settings had three
+  one-minute restart actions and disabled recovery for a service that
+  reports its own failed stop. This explains how a child exit can leave
+  Core offline until another start. The configuration at the time of each
+  original failure and the exact SQLite operation are unrecorded.
+  [Windows service recovery rules](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/ns-winsvc-service_failure_actions_flag)
+
+- **Installed .285 under real SQLite contention, November 29.** A
+  separate read-only transaction on VM495 held a consistent view of the
+  live command journal for 32 seconds during a private q279 connection.
+  The provider delivered the same inventory command across four short
+  WSS sessions and one recovered session. Core and Support kept the same
+  process instances. Inventory and network each produced one local
+  completion marker and one server result. The recovered session
+  maintained heartbeats for over four minutes before orderly shutdown.
+  In separate loopback trials the exact .245 and .277 Core modules from
+  their signed MSIs exited 1 on both controlled commit failures.
+- **Original command IDs.** VM126's own journal retained completed rows
+  for the last network and health commands. It had no row for the session
+  command the provider delivered before Core exited. On test120 all five
+  commands selected from the two incident windows had completed inbox rows.
+  Neither device retained those dates in its bounded 128-entry completion
+  log. Current inbox state cannot establish the failing SQL statement
+  or numeric result at the time of either original shutdown.
 
 - **November 29, original Core stops.** On test120 (.245), two original
   WSS closures were followed by a Core child exit 1 and SCM 7024 within
