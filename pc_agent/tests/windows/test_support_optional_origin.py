@@ -109,3 +109,75 @@ def test_setup_preserves_fresh_provisioner_safe_error(monkeypatch,tmp_path):
     setup._run_provisioner(tmp_path/'provision.exe',config,tmp_path/'data','machine','claim',
         run=lambda *args,**kwargs:SimpleNamespace(returncode=0,stdout=json.dumps(value),stderr='ignored secret'))
     assert json.loads((tmp_path/'support-install-result.json').read_text())['error_code']=='support_dependency_reboot_required'
+
+
+@pytest.mark.parametrize(('code', 'reason', 'expected'), [
+    ('support_dependency_recovery_required', 'worker_lock_missing', 'worker_lock_missing'),
+    ('support_dependency_recovery_required', 'arbitrary private text', None),
+    ('support_dependency_reboot_required', 'worker_lock_missing', None),
+    ('support_dependency_recovery_required', None, None),
+])
+def test_support_prerequisite_reason_from_helper_to_maintenance_receipt(
+        monkeypatch, tmp_path, code, reason, expected):
+    from pc_agent.platform.windows import installation_notification, setup_entry, update_paths
+
+    monkeypatch.setattr(update_paths, '_native_folder',
+                        lambda folder: tmp_path / ('data' if folder == 0x23 else 'program'))
+    data = tmp_path / 'data/Endpoint Platform/Agent'
+    executable = tmp_path / 'program/Endpoint Platform/Agent/EndpointSupportAccess.exe'
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b'staged')
+    monkeypatch.setattr(installation_notification, 'sync_enrolled_installation', lambda _: 'delivered')
+    monkeypatch.setattr(setup_entry, '_prepare_diagnostics_root', lambda: tmp_path)
+    response = {'installed': False, 'error': code}
+    if reason is not None:
+        response['prerequisite_reason'] = reason
+    monkeypatch.setattr(__import__('subprocess'), 'run',
+                        lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout=json.dumps(response)))
+
+    setup_entry._install_support_after_native(data)
+    receipt = json.loads((tmp_path / 'support-install-result.json').read_text())
+    assert receipt['error_code'] == code
+    assert receipt.get('prerequisite_reason') == expected
+    assert ('prerequisite_reason' in receipt) is (expected is not None)
+
+
+@pytest.mark.parametrize('reason', ['worker_lock_missing', 'arbitrary private text'])
+def test_fresh_provisioning_prerequisite_reason_round_trip(monkeypatch, tmp_path, reason):
+    import io
+    from pc_agent.platform.windows import installation_notification, provision, setup_entry
+    from pc_agent.tests.windows.test_provisioning_contract import _request, _Enrollment, _Service, _Acl, _CLAIM
+
+    monkeypatch.setattr(installation_notification, 'sync_enrolled_installation', lambda _: 'delivered')
+    monkeypatch.setattr(setup_entry, '_prepare_diagnostics_root', lambda: tmp_path)
+    code = 'support_dependency_recovery_required'
+    events = []
+    provisioner = provision.WindowsProvisioner(
+        _request(tmp_path), enrollment=_Enrollment(events), service=_Service(events), acl=_Acl(events),
+        support_installer=lambda: {'installed': False, 'error': code, 'prerequisite_reason': reason})
+    result = provisioner.provision_from_stdin(io.StringIO(_CLAIM))
+    expected = reason if reason == 'worker_lock_missing' else None
+    assert result.support_access_prerequisite_reason == expected
+    config = setup_entry.SetupConfig(
+        endpoint_origin='https://endpoint.sosnadmin.local', ca_file=tmp_path / 'ca.pem',
+        installer_version='3.2.175', installer_release_id='3.2.175')
+    reports = []
+    monkeypatch.setattr(provision, 'WindowsProvisioner', lambda *args, **kwargs:
+                        SimpleNamespace(provision_from_stdin=lambda: result))
+    monkeypatch.setattr(provision, '_report_provisioning', reports.append)
+    assert provision.main([
+        '--endpoint-origin', config.endpoint_origin, '--ca-file', str(config.ca_file),
+        '--data-dir', str(tmp_path / 'data'), '--installation-id', 'machine',
+    ]) == 0
+    payload = json.loads(reports[0])
+    assert ('support_access_prerequisite_reason' in payload) is (expected is not None)
+    # Parent Setup must also reject text from an incompatible provisioner.
+    if expected is None:
+        payload['support_access_prerequisite_reason'] = reason
+    setup_entry._run_provisioner(
+        tmp_path / 'provision.exe', config, tmp_path / 'data', 'machine', 'claim',
+        run=lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr=''))
+    receipt = json.loads((tmp_path / 'support-install-result.json').read_text())
+    assert receipt['error_code'] == code
+    assert receipt.get('prerequisite_reason') == expected
+    assert ('prerequisite_reason' in receipt) is (expected is not None)

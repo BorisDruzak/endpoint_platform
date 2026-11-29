@@ -101,6 +101,11 @@ class _WorkerNotCreated(Exception):
         self.winerror = winerror
 
 
+class MissingServicingWorkerLock(ValueError):
+    def __init__(self):
+        super().__init__('support_dependency_recovery_required')
+
+
 def _verify_after_reboot(ops, receipt, missing, *, completion=None):
     reboot = ops.reboot_state(receipt)
     if reboot == 'pending':
@@ -143,6 +148,8 @@ def ensure_inbox_openssh(ops, *, unavailable_fallback=None):
         ops.write_receipt(receipt)
     try:
         result = ops.completed_operation(previous) if adopting else ops.install(missing)
+    except MissingServicingWorkerLock:
+        raise
     except _WorkerNotCreated as error:
         if adopting:
             raise ValueError('support_dependency_recovery_required') from None
@@ -553,6 +560,14 @@ $out=@();foreach($name in @('OpenSSH.Client~~~~0.0.1.0','OpenSSH.Server~~~~0.0.1
             root = self.operation_root(receipt)
             assert_private(root)
             lock = root/'worker.lock'
+            try:
+                lock.lstat()
+            except FileNotFoundError as error:
+                # ERROR_FILE_NOT_FOUND names this leaf. ERROR_PATH_NOT_FOUND
+                # can instead mean its operation directory disappeared.
+                if error.winerror == 2:
+                    raise MissingServicingWorkerLock() from None
+                raise
             assert_private(lock)
             # An orphan may publish then still own its cleanup interval.
             handle = win32file.CreateFile(str(lock), win32con.GENERIC_READ, 0, None,
@@ -584,6 +599,8 @@ $out=@();foreach($name in @('OpenSSH.Client~~~~0.0.1.0','OpenSSH.Server~~~~0.0.1
                     raise ValueError()
                 return proof['result']
             finally:handle.Close()
+        except MissingServicingWorkerLock:
+            raise
         except Exception:
             raise ValueError('support_dependency_recovery_required') from None
 

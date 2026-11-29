@@ -189,6 +189,8 @@ def main():
         try:
             result = install_from_enrollment()
         except Exception as error:
+            from pc_agent.platform.windows.support_access_os import MissingServicingWorkerLock
+
             known = set(getattr(support_access, "RESTORED_ACTIVATION_CODES", ())) | {'support_dependency_install_failed','support_dependency_reboot_required',
                      'support_process_identity_unavailable','support_process_exit_timeout',
                      'support_dependency_firewall_conflict',
@@ -200,7 +202,10 @@ def main():
                           'support_bundle_invalid','support_bundle_signature_invalid','support_dependency_migration_unsupported'})
             known.add('support_dependency_recovery_required')
             code = str(error) if str(error) in known else 'support_install_failed'
-            print(json.dumps({'installed':False,'error':code}))
+            failure = {'installed': False, 'error': code}
+            if isinstance(error, MissingServicingWorkerLock):
+                failure['prerequisite_reason'] = 'worker_lock_missing'
+            print(json.dumps(failure))
             return 1
         print(json.dumps(result))
         return 0

@@ -1318,14 +1318,17 @@ def _run_provisioner(
                 str(completed.stdout or ""), str(completed.stderr or "")
             ),
         )
+    support_details = {}
     try:
         support_result=json.loads(str(completed.stdout or ''))
         installed=support_result['support_access_status']=='installed'
         support_error=support_result.get('support_access_error')
+        if support_result['support_access_status'] == 'unavailable' and 'support_access_prerequisite_reason' in support_result:
+            support_details['prerequisite_reason'] = support_result['support_access_prerequisite_reason']
     except (ValueError,KeyError,TypeError):
         installed=False
         support_error=None
-    _write_support_install_result(installed,support_error)
+    _write_support_install_result(installed,support_error,**support_details)
 
 
 def _emit_preflight(value: dict[str, object]) -> None:
@@ -1378,29 +1381,30 @@ def _install_support_after_native(data_root: Path) -> None:
 
 
 def _activate_enrolled_support(data_root: Path) -> bool:
-    activation_retry=None
+    support_details = {}
     try:
         from pc_agent.platform.windows.provision import install_enrolled_support
 
         result=install_enrolled_support(data_root)
         installed = result.get('installed') is True
         support_error=result.get('error')
-        activation_retry=result.get('activation_retry')
+        if result.get('activation_retry') is not None:
+            support_details['activation_retry'] = result['activation_retry']
+        if result.get('installed') is False and 'prerequisite_reason' in result:
+            support_details['prerequisite_reason'] = result['prerequisite_reason']
     except Exception:
         installed = False
         support_error=None
-    if activation_retry is not None:
-        _write_support_install_result(installed,support_error,activation_retry=activation_retry)
-    else:
-        _write_support_install_result(installed,support_error)
+    _write_support_install_result(installed,support_error,**support_details)
     return installed
 
 
-def _write_support_install_result(installed: bool, error_code=None, *, activation_retry=None) -> None:
+def _write_support_install_result(installed: bool, error_code=None, *, activation_retry=None,
+                                  prerequisite_reason=None) -> None:
+    from pc_agent.platform.windows.provision import safe_support_error_code, safe_support_prerequisite_reason
+
     code = None if installed else 'support_install_failed'
     if not installed and isinstance(error_code, str) and error_code != code:
-        from pc_agent.platform.windows.provision import safe_support_error_code
-
         code = safe_support_error_code(error_code)
     root = None
     try:
@@ -1410,6 +1414,9 @@ def _write_support_install_result(installed: bool, error_code=None, *, activatio
         record={'schema_version':'endpoint_support_install_result_v1',
             'installed':installed,'status':'installed' if installed else 'unavailable',
             'error_code':code,'updated_at':datetime.now(UTC).isoformat()}
+        reason = safe_support_prerequisite_reason(prerequisite_reason, installed=installed, error_code=code)
+        if reason is not None:
+            record['prerequisite_reason'] = reason
         if isinstance(activation_retry, str):
             from pc_agent.platform.windows.support_access import RESTORED_ACTIVATION_CODES
 

@@ -521,6 +521,39 @@ def test_operation_proof_requires_matching_exact_request_and_baseline(durable_fi
     assert ops.completed_operation(ops._metadata)==proof['result']
 
 
+@pytest.mark.parametrize('condition', ['empty_operation', 'missing_completion', 'missing_root', 'untrusted_root'])
+def test_install_reports_missing_worker_lock_only_in_verified_operation(durable_files, monkeypatch, capsys, condition):
+    import sys
+    from pc_agent.platform.windows import support_access_native, support_access_service
+
+    ops, folder, _ = durable_files
+    previous = dict(ops._metadata)
+    if condition == 'missing_completion':
+        (folder / 'completion.json').unlink()
+    else:
+        for leaf in ('worker.lock', 'baseline.json', 'completion.json'):
+            (folder / leaf).unlink()
+        if condition == 'missing_root':
+            folder.rmdir()
+        if condition == 'untrusted_root':
+            def deny_root(path):
+                if path == folder:
+                    raise ValueError('unsafe_support_acl')
+            monkeypatch.setattr(support_access_native, 'assert_private', deny_root)
+    monkeypatch.setattr(ops, 'capabilities', lambda: {CLIENT: 'Installed', SERVER: 'NotPresent'})
+    monkeypatch.setattr(ops, 'read_receipt', lambda: previous)
+    monkeypatch.setattr(support_access_service, 'install_from_enrollment', lambda: module().ensure_inbox_openssh(ops))
+    monkeypatch.setattr(sys, 'argv', ['EndpointSupportAccess', '--install'])
+
+    assert support_access_service.main() == 1
+    result = json.loads(capsys.readouterr().out)
+    expected = {'installed': False, 'error': 'support_dependency_recovery_required'}
+    if condition == 'empty_operation':
+        expected['prerequisite_reason'] = 'worker_lock_missing'
+    assert result == expected
+    assert ops._metadata == previous
+
+
 @pytest.mark.parametrize('damage',['missing','partial','nonce','operation','capabilities','digest','baseline','result'])
 def test_invalid_durable_completion_stays_unknown(durable_files,damage):
     ops,folder,proof=durable_files
