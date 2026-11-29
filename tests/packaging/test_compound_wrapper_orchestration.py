@@ -38,6 +38,7 @@ public static class TestOldMsiReturn {
  public static readonly Func<uint> Native = delegate {
    NativeThread=Thread.CurrentThread.ManagedThreadId;
    if(!Release.Wait(3000))throw new TimeoutException();
+   Thread.Sleep(30);
    NativeReturning=true;
    return 1601;
  };
@@ -45,7 +46,7 @@ public static class TestOldMsiReturn {
  public static readonly Func<DateTimeOffset> Clock = delegate {
    ClockThread=Thread.CurrentThread.ManagedThreadId;
    ClockAfterNative=NativeReturning;
-   return FixedUtc;
+   return NativeReturning ? FixedUtc : FixedUtc.AddSeconds(1);
  };
  public static readonly Func<DateTimeOffset> FailedClock = delegate { throw new InvalidOperationException(); };
 }
@@ -53,21 +54,30 @@ public static class TestOldMsiReturn {
  $callerThread=[Threading.Thread]::CurrentThread.ManagedThreadId
  $call=$observeOld.Invoke($sample,@([TestOldMsiReturn]::Native,[TestOldMsiReturn]::Clock))
  try{
-  if($null -ne $sample.DiagnosticOldResult -or $null -ne $sample.DiagnosticOldObservedAt){throw 'uncompleted API has an observation'}
+  if($null -ne $sample.DiagnosticOldResult -or $null -ne $sample.DiagnosticOldObservedAt -or
+     $null -ne $sample.DiagnosticOldStartedAt -or $null -ne $sample.DiagnosticOldElapsedMs){throw 'uncompleted API has an observation'}
  }finally{[TestOldMsiReturn]::Release.Set()}
  if(!$call.Wait(3000)){throw 'test worker did not complete'}
+ $completedDuration=$sample.DiagnosticOldElapsedMs
+ Start-Sleep -Milliseconds 100
  $observation=$sample.DiagnosticOldObservedAt
  if($sample.DiagnosticOldResult -ne 1601 -or $observation -isnot [DateTimeOffset] -or
     !$observation.EqualsExact([TestOldMsiReturn]::FixedUtc) -or ![TestOldMsiReturn]::ClockAfterNative -or
     [TestOldMsiReturn]::NativeThread -eq $callerThread -or
     [TestOldMsiReturn]::NativeThread -ne [TestOldMsiReturn]::ClockThread){throw 'completed API observation was not captured on its worker after the return'}
+ if($sample.DiagnosticOldStartedAt -ne [TestOldMsiReturn]::FixedUtc.AddSeconds(1) -or
+    $null -eq $completedDuration -or $completedDuration -lt 20 -or $sample.DiagnosticOldElapsedMs -ne $completedDuration){
+  throw 'completed API observation lacks its worker start and monotonic elapsed time'
+ }
  $call=$observeOld.Invoke($sample,@([TestOldMsiReturn]::Native,[TestOldMsiReturn]::FailedClock))
- if(!$call.Wait(3000) -or $sample.DiagnosticOldResult -ne 1601 -or $null -ne $sample.DiagnosticOldObservedAt){
+ if(!$call.Wait(3000) -or $sample.DiagnosticOldResult -ne 1601 -or $null -ne $sample.DiagnosticOldObservedAt -or
+    $null -ne $sample.DiagnosticOldStartedAt){
   throw 'clock failure changed the result or carried a previous timestamp'
  }
  $call=$observeOld.Invoke($sample,@([TestOldMsiReturn]::Faulted,[TestOldMsiReturn]::Clock))
  try{$null=$call.Wait(3000)}catch [AggregateException]{}
- if(!$call.IsFaulted -or $null -ne $sample.DiagnosticOldResult -or $null -ne $sample.DiagnosticOldObservedAt){
+ if(!$call.IsFaulted -or $null -ne $sample.DiagnosticOldResult -or $null -ne $sample.DiagnosticOldObservedAt -or
+    $null -ne $sample.DiagnosticOldStartedAt -or $null -ne $sample.DiagnosticOldElapsedMs){
   throw 'faulted native call reported a result or timestamp'
  }
  $kind=$type.GetField('taskKind',$driverFields)
@@ -122,6 +132,11 @@ $global:driver=[pscustomobject]@{PendingTask=$null;HasNativeTransaction=$false;D
  DiagnosticEndOwnerWait=$(if($Case -eq 'commit'){0});
  DiagnosticAbortOwnerWait=$(if($Case -eq 'old-1601'){258})}
 $expectedObservedAt='2026-11-28T07:54:09.1580000+00:00'
+$expectedStartedAt='2026-11-28T07:53:38.6110000+00:00'
+if($Case -like 'old-1601*'){
+ $driver|Add-Member NoteProperty DiagnosticOldStartedAt ([DateTimeOffset]::Parse($expectedStartedAt,[Globalization.CultureInfo]::InvariantCulture))
+ $driver|Add-Member NoteProperty DiagnosticOldElapsedMs ([double]30547)
+}
 if($Case -in @('commit','old-1601','old-1601-prepared','old-1601-metrics-unavailable','pump-loss','new-failure')){
  $timestamp=if($Case -ceq 'new-failure'){[DateTimeOffset]::Now.ToOffset([TimeSpan]::FromHours(5))}
   else{[DateTimeOffset]::Parse($expectedObservedAt,[Globalization.CultureInfo]::InvariantCulture)}
@@ -187,17 +202,24 @@ if($Case -in @('old-1601','old-1601-prepared','old-failure','old-reboot')){
    $script:metricsBeforeAbort[0].upgrade_id -cne $new.Capability.compound.upgrade_id -or
    $script:metricsBeforeAbort[0].old_msi_session_id -cne $old.SessionId -or
    $script:metricsBeforeAbort[0].new_msi_session_id -cne $new.SessionId -or
-   $script:metricsBeforeAbort[0].PSObject.Properties.Name.Count -ne $(if($Case -like 'old-1601*'){7}else{6})){
+   $script:metricsBeforeAbort[0].PSObject.Properties.Name.Count -ne $(if($Case -like 'old-1601*'){9}else{6})){
   throw 'bounded old API result was not present before abort'
  }
- if($Case -like 'old-1601*' -and $script:metricsBeforeAbort[0].old_msi_observed_at -cne $expectedObservedAt){
-  throw 'early record did not retain the original worker observation time'
+ if($Case -like 'old-1601*' -and ($script:metricsBeforeAbort[0].old_msi_observed_at -cne $expectedObservedAt -or
+   $script:metricsBeforeAbort[0].old_msi_started_at -cne $expectedStartedAt -or $script:metricsBeforeAbort[0].old_msi_elapsed_ms -ne 30547)){
+  throw 'early record did not retain the original worker interval'
  }
 }elseif($script:metricsBeforeAbort.Count -ne 0){throw 'unexpected early diagnostic'}
 if($Case -like 'old-1601*' -and $failure -cne 'RECOVERY_REQUIRED'){throw 'diagnostics replaced the original failure'}
 if($script:InstallerPhaseMetrics.Count -ne 1){throw 'missing bounded compound diagnostic receipt'}
 $metrics=$script:InstallerPhaseMetrics[0]
 if($metrics.phase -cne 'compound-native-api' -or $metrics.owner_pid -ne 100){throw 'calling PID missing'}
+if($Case -like 'old-1601*' -and ($metrics.old_msi_started_at -cne $expectedStartedAt -or $metrics.old_msi_elapsed_ms -ne 30547)){
+ throw 'final record did not retain the original worker interval'
+}
+if($Case -notlike 'old-1601*' -and ($metrics.ContainsKey('old_msi_started_at') -or $metrics.ContainsKey('old_msi_elapsed_ms'))){
+ throw 'unobserved worker acquired an interval'
+}
 if($Case -in @('commit','old-1601','old-1601-prepared','old-1601-metrics-unavailable')){
  if($metrics.old_msi_observed_at -cne $expectedObservedAt){throw 'final metrics changed the original observation time'}
 }elseif($metrics.ContainsKey('old_msi_observed_at')){

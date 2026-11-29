@@ -997,7 +997,8 @@ namespace EndpointInstallerBridge {
         // them to decide whether a native transaction can be finalized.
         private sealed class OldCallObservation {
             internal Task<uint> Call;
-            internal DateTimeOffset? ObservedAt;
+            internal DateTimeOffset? StartedAt,ObservedAt;
+            internal double ElapsedMs;
         }
         private OldCallObservation diagnosticOld;
         private Task<uint> diagnosticEnd,diagnosticAbort;
@@ -1007,6 +1008,14 @@ namespace EndpointInstallerBridge {
         public DateTimeOffset? DiagnosticOldObservedAt { get {
             var observation=diagnosticOld;
             return observation!=null && observation.Call.Status==TaskStatus.RanToCompletion ? observation.ObservedAt : null;
+        } }
+        public DateTimeOffset? DiagnosticOldStartedAt { get {
+            var observation=diagnosticOld;
+            return observation!=null && observation.Call.Status==TaskStatus.RanToCompletion ? observation.StartedAt : null;
+        } }
+        public double? DiagnosticOldElapsedMs { get {
+            var observation=diagnosticOld;
+            return observation!=null && observation.Call.Status==TaskStatus.RanToCompletion ? (double?)observation.ElapsedMs : null;
         } }
         public uint? DiagnosticEndResult { get { return ObservedResult(diagnosticEnd); } }
         public uint? DiagnosticAbortResult { get { return ObservedResult(diagnosticAbort); } }
@@ -1018,7 +1027,11 @@ namespace EndpointInstallerBridge {
         private Task<uint> StartObservedOldCall(Func<uint> nativeCall,Func<DateTimeOffset> utcNow) {
             var observation=new OldCallObservation();
             observation.Call=Task.Run(()=>{
+                try { observation.StartedAt=utcNow(); }
+                catch (Exception) { } // Diagnostic clock failures cannot prevent the native call.
+                long started=Stopwatch.GetTimestamp();
                 uint result=nativeCall();
+                observation.ElapsedMs=(Stopwatch.GetTimestamp()-started)*1000.0/Stopwatch.Frequency;
                 try { observation.ObservedAt=utcNow(); }
                 catch (Exception) { } // Diagnostic clock failures cannot replace the native result.
                 return result;
@@ -2654,6 +2667,24 @@ function Invoke-CompoundFoundationUpgrade {
         else { $compound=[EndpointInstallerBridge.CompoundPolicy]::new($OldBridge.Policy,$NewBridge.Policy) }
     }
     $driver=$null
+    $addOldCallTiming={param($metrics)
+        try {
+            $startedAt=$driver.DiagnosticOldStartedAt
+            if ($startedAt -is [DateTimeOffset] -and $startedAt.Offset -eq [TimeSpan]::Zero) {
+                $metrics.old_msi_started_at=$startedAt.ToString('o',[Globalization.CultureInfo]::InvariantCulture)
+            }
+            $elapsedMs=$driver.DiagnosticOldElapsedMs
+            if ($elapsedMs -is [double] -and $elapsedMs -ge 0 -and ![double]::IsInfinity($elapsedMs)) {
+                $metrics.old_msi_elapsed_ms=$elapsedMs
+            }
+        } catch {}
+        try {
+            $observedAt=$driver.DiagnosticOldObservedAt
+            if ($observedAt -is [DateTimeOffset] -and $observedAt.Offset -eq [TimeSpan]::Zero) {
+                $metrics.old_msi_observed_at=$observedAt.ToString('o',[Globalization.CultureInfo]::InvariantCulture)
+            }
+        } catch {}
+    }
     try {
         $driver=New-CompoundNativeDriver $compound $NewBridge.Owner $OldMedia $NewMedia $SuccessorProduct
         foreach ($bridge in $bridges) { $bridge.NativeDriver=$driver }
@@ -2708,12 +2739,7 @@ function Invoke-CompoundFoundationUpgrade {
                         $oldResult=$driver.DiagnosticOldResult
                         if ($null -ne $oldResult -and $oldResult -ne 0) {
                             $metrics=@{phase='compound-old-api-failure';owner_pid=$driver.DiagnosticOwnerPid;old_msi_result=$oldResult}
-                            try {
-                                $observedAt=$driver.DiagnosticOldObservedAt
-                                if ($observedAt -is [DateTimeOffset] -and $observedAt.Offset -eq [TimeSpan]::Zero) {
-                                    $metrics.old_msi_observed_at=$observedAt.ToString('o',[Globalization.CultureInfo]::InvariantCulture)
-                                }
-                            } catch {}
+                            & $addOldCallTiming $metrics
                             $guidPattern='^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$'
                             if ($NewBridge.Capability.compound.upgrade_id -cmatch $guidPattern) {
                                 $metrics.upgrade_id=$NewBridge.Capability.compound.upgrade_id
@@ -2746,14 +2772,7 @@ function Invoke-CompoundFoundationUpgrade {
                     old_msi_result=$driver.DiagnosticOldResult;end_msi_result=$driver.DiagnosticEndResult;
                     end_owner_event_wait=$driver.DiagnosticEndOwnerWait;abort_msi_result=$driver.DiagnosticAbortResult;
                     abort_owner_event_wait=$driver.DiagnosticAbortOwnerWait}
-                if ($null -ne $metrics.old_msi_result) {
-                    try {
-                        $observedAt=$driver.DiagnosticOldObservedAt
-                        if ($observedAt -is [DateTimeOffset] -and $observedAt.Offset -eq [TimeSpan]::Zero) {
-                            $metrics.old_msi_observed_at=$observedAt.ToString('o',[Globalization.CultureInfo]::InvariantCulture)
-                        }
-                    } catch {}
-                }
+                if ($null -ne $metrics.old_msi_result) { & $addOldCallTiming $metrics }
                 $script:InstallerPhaseMetrics.Add($metrics)
             } catch {}
             if ($driver.HasNativeTransaction -or $null -ne $driver.PendingTask) {
