@@ -1118,6 +1118,59 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### 3.2.277 Console qualification does not retain the verified Windows edition
 
+- **.287 Console qualification from stock .205 and .277, November 29.**
+  Both source snapshots exist on VM484 with distinct matching VM485
+  database checkpoints. VM522 also retains a Windows 11 Pro .205 source
+  with an independently rehashed paired database. The frozen .205 and
+  .277 Observers (1.0.11 and 1.0.13) send no source MSI digest, Windows
+  edition or full OS build. Two isolated checks through the provider's
+  ordinary assignment service confirmed that all three fields remain
+  empty for these exact source version pairs. These checks used an
+  in-memory fixture. Neither transition has a .287 Console qualification
+  ID. The earlier native0 on VM542 covers the direct .205 Setup run.
+  On VM521 the compatible provider accepted an authenticated hello with
+  HTTP 200 from VM520's installed Observer 1.0.16, byte-identical to
+  the signed .287 component. It recorded the full Windows profile and
+  MSI digest of the actual .283 source on November 29 at 17:13:06 UTC.
+  [Release readiness and profile requirements](../verification/2026-11-29-windows-3.2.287-release-readiness.md#production-release-gates)
+
+- **Isolated Console qualification of stock .205 and .277** Both paired
+  Lab providers accepted the same signed .287 EXE through the normal
+  Console and migrated to `0059_setup_lab_source`. On VM546 the separately
+  signed read-only collector verified stock .205, Observer 1.0.11, ACK1
+  and Windows EnterpriseSEval 26100.9457. VM547 accepted that signed
+  profile over authenticated Console with HTTP 200 and recorded audit
+  `270e1d85-53b0-4852-a71e-0de4139eb828`. On VM548 it refused to attest
+  .277 because protected upgrade and trial-request files remain alongside
+  two accepted staged records. A second signed collector verified the
+  completed .277 transaction and then stopped at the service check.
+  The .277 Core was stopped. Both clients booted to the login screen.
+  Neither transition has a Console qualification UUID at this checkpoint.
+  [Source rows and remaining gates](../verification/2026-11-29-windows-3.2.287-release-readiness.md#isolated-legacy-source-trials)
+
+- **Stock .277 closes WSS on an unowned pending command result in Lab.**
+  On VM548 the original Core connected and stopped twice. VM549 recorded
+  `state_rejected` and `result ownership is unavailable`. Its paired
+  database lacked the command, delivery and result rows for the one
+  completed local command awaiting acknowledgement. A single normal SCM
+  start reproduced the close in 180 ms. The source card retained ACK2.
+  Both retained VM485 database dumps were checked for that exact command
+  ID; neither contains it. Qualification requires fresh WSS with matching
+  command ownership.
+  The original field WSS incidents still lack this specific evidence.
+  [VM548 evidence](../verification/2026-11-29-windows-3.2.287-release-readiness.md#isolated-legacy-source-trials)
+
+- **Second stock .277 source, same VM548/549 slots.** After archiving
+  the failed trial, the paired Windows 10 Pro 19045.6456 source opened
+  fresh WSS with its original card and ACK2. Observer 1.0.13 reported
+  ready. The signed optical collector verified the source Core, Foundation
+  and MSI. The source Windows 10 snapshot was copied while VM491 and VM493
+  kept running. The disk-only copy started at the login screen.
+  The native .287 candidate is registered. Its separate Console Setup
+  release and source challenge still require a valid operator login in
+  the restored VM549 realm. Its existing administrator is enabled.
+  The .205 and .277 transitions both remain unqualified.
+
 - **Positive .281 Windows 10 Pro qualification** On VM500, the original
   signed .280 source and signed .281 target ran with an active desktop.
   Console persisted `Professional / 19045.6456` with the exact source
