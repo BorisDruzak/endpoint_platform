@@ -6,13 +6,19 @@ the verification needed for a fix. Label hypotheses and keep evidence and
 status current. Keep credentials, private keys and raw user telemetry out of
 this file.
 
+As of the final .287 read-lock checks, 19 of the 20 product acceptance
+criteria have passed. The remaining one is verified recovery of the
+interrupted 109 transaction on VM535. The four historical investigations
+still lack a complete original outcome or cause (16 of 20 closed by that
+measure). The 1601 source-restoration and WSS read-lock criteria and
+their limits are documented under the respective incidents.
+
 The [Windows 3.2.287 Lab receipt](../verification/2026-11-29-windows-3.2.287-lab.md)
 records the direct .205 upgrade on a VM491 copy with its paired provider.
 Setup now records the missing worker lock on the original logical card.
 This meets the documented alternative of recording the exact remaining
-prerequisite. Counting that acceptance brings the product checks to
-17 of 20. The original worker's outcome and SSH on that card remain
-unresolved. The earlier 16-of-20 count covers full historical outcomes.
+prerequisite. This was the seventeenth product acceptance. The original
+worker's outcome and SSH on that card remain unresolved.
 A real SSH login on the separately enrolled clean Lab copy (VM539) is
 recorded below.
 
@@ -380,6 +386,15 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   installation acknowledgements before and after recovery.
 
 ### Recovered Setup can leave the independent Support service unavailable
+
+- **Historical .205 recovery evidence.** The first enrolled VM491
+  snapshot already has the unfinished operation. None of the three
+  configured Proxmox backup stores contains a backup for that VM.
+  The exact packaged helper loaded its launch dependencies and reached
+  the Windows process-creation boundary in a local test. The worker
+  script parsed on Windows PowerShell 5.1. The historical Windows return
+  and same-card SSH remain unresolved.
+  [Snapshot and package checks](../verification/2026-11-29-windows-3.2.287-lab.md#vm491-checkpoint-coverage)
 
 - **Direct .205 to signed .287 on the VM491 card.** On VM542, an
   independent copy of the enrolled .205 snapshot, ordinary Setup
@@ -776,6 +791,17 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
 
 ### Offline Windows 10 lab can fail before the source uninstall callback
 
+- **Product acceptance passed.** On VM490 the original Begin record and
+  source MSI log identify the compound transaction and client PID 3936.
+  The MSI client returned 1601 some 16 ms after the server logged entry
+  into InstallInitialize. Restart Manager, SCM 7031, subsequent client
+  activity and End error 5 correlate to the same attempt. The failed End event omits the PID and compound ID.
+  The scoped repair restored .205 on that attempt and preserved six
+  original journals and the unknown native outcome. VM533 independently
+  reproduced the failure. The healthy control on VM538 recorded matching
+  Begin and End IDs and the same owner PID in both events.
+  [Original restoration](../verification/2026-11-28-windows-109-1601-and-192-to-205.md#verified-source-restoration-on-vm490)
+
 - **Signed .287 regression.** Twelve fixture checks verified the .205
   Browser Bridge image path and ordinary and preflight Setup admission.
   On the same VM533 baseline, .277 produced native 1601 and the .285
@@ -1121,6 +1147,17 @@ The production gate passed on the deployed commit. [Deployment CI](https://githu
   request carries the UUID of that card.
 
 ### Core can lose WSS while Support and Setup Observer keep reporting
+
+- **Product acceptance passed for the reproduced read locks.** On the
+  signed .287 Core, an independent SQLite transaction blocked each of
+  the two outbox reads. Both cases kept their original TLS 1.3 WSS
+  connection and delivered the original result once. Each matching ACK
+  was persisted and neither command was re-executed. The missing-table
+  control remained terminal. Existing same-card observations on test120
+  and VM126 confirm WSS, user activity and the separate Support and
+  Observer reports. Their original logs still lack the cause of each
+  Core stop.
+  [Read-lock and field evidence](../verification/2026-11-29-windows-3.2.287-lab.md#same-session-wss-delivery-under-a-read-lock)
 
 - **Signed .287 regression.** Four TLS 1.3 loopback checks reproduced
   SQLite contention during command start and result commit. Automatic
