@@ -385,7 +385,7 @@ def test_broken_launcher_pipe_records_owner_state_and_original_winerror(monkeypa
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows overlapped read diagnostics')
 @pytest.mark.parametrize('cancel_error, read_result', [(None, 109), (None, 995), (109, None), (None, None)])
-def test_owner_signal_keeps_only_observed_broken_read(monkeypatch, cancel_error, read_result):
+def test_owner_signal_distinguishes_read_and_cancel_errors(monkeypatch, cancel_error, read_result):
     import pywintypes
     import win32event
     import win32file
@@ -433,6 +433,7 @@ def test_owner_signal_keeps_only_observed_broken_read(monkeypatch, cancel_error,
     assert _exception_context(owner_error)['safe_code'] == 'LAUNCHER_PIPE_OWNER_EXITED'
     assert _exception_context(owner_error)['owner_exit_code'] == 37
     assert 'owner_exit_filetime' not in _exception_context(owner_error)
+    assert _exception_context(owner_error).get('pipe_cancel_winerror') == cancel_error
     assert events == (['cancel'] if cancel_error is not None else ['cancel', 'read'])
     if read_result == 109:
         assert _exception_context(owner_error.__cause__)['winerror'] == 109

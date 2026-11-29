@@ -141,10 +141,11 @@ class _OwnerBoundTransport(PipeTransport):
                 (operation.hEvent, self.owner.process), False, 4 * 60 * 60 * 1000)
             if result != win32event.WAIT_OBJECT_0:
                 broken_read = None
+                cancel_winerror = None
                 try:
                     win32file.CancelIo(self.handle)
-                except pywintypes.error:
-                    pass
+                except pywintypes.error as error:
+                    cancel_winerror = error.winerror
                 else:
                     try:
                         win32file.GetOverlappedResult(self.handle, operation, True)
@@ -153,6 +154,7 @@ class _OwnerBoundTransport(PipeTransport):
                             broken_read = error
                 if result == win32event.WAIT_OBJECT_0 + 1:
                     owner_error = _exited_owner_error(self.owner.process)
+                    owner_error.pipe_cancel_winerror = cancel_winerror
                     if broken_read is not None:
                         owner_error.__cause__ = broken_read
                     raise ValueError('OWNER_AUTH_FAILED') from owner_error

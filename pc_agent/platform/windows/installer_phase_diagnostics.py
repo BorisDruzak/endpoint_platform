@@ -48,6 +48,9 @@ def _exception_context(error):
             exit_code = getattr(error, 'owner_exit_code', None)
             if type(exit_code) is int and 0 <= exit_code < 2**32:
                 context['owner_exit_code'] = exit_code
+            cancel_winerror = getattr(error, 'pipe_cancel_winerror', None)
+            if type(cancel_winerror) is int and 0 <= cancel_winerror < 2**32:
+                context['pipe_cancel_winerror'] = cancel_winerror
             exit_filetime = getattr(error, 'owner_exit_filetime', None)
             if type(exit_filetime) is int and 0 < exit_filetime < 2**64:
                 # Decimal text keeps all 100 ns ticks in JSON readers using doubles.
