@@ -254,6 +254,8 @@ def test_setup_builder_requires_and_embeds_canonical_msi_release_manifest() -> N
 def test_setup_spec_places_release_evidence_and_wrapper_in_payload(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
+    from pc_agent.platform.windows import support_access_bundle
+
     names = {
         "ENDPOINT_SETUP_MSI": "EndpointAgent.msi",
         "ENDPOINT_SETUP_CORE_ARCHIVE": "EndpointCore.zip",
@@ -261,11 +263,19 @@ def test_setup_spec_places_release_evidence_and_wrapper_in_payload(
         "ENDPOINT_SETUP_CONFIG": "setup-config.json",
         "ENDPOINT_SETUP_MSI_RELEASE_MANIFEST": "EndpointAgent.release.json",
         "ENDPOINT_SETUP_VERSION_FILE": "setup-version-info.txt",
+        "ENDPOINT_SUPPORT_OPENSSH_ZIP": "OpenSSH-Win64.zip",
     }
     for env_name, filename in names.items():
         file_path = tmp_path / filename
         file_path.write_bytes(b"fixture")
         monkeypatch.setenv(env_name, str(file_path))
+    # This test executes the spec with fixture bytes. The dedicated archive
+    # tests verify the Microsoft ZIP against its manifest.
+    def validate_fixture(archive, manifest):
+        assert archive == tmp_path / "OpenSSH-Win64.zip"
+        assert manifest["runtime_files"]
+
+    monkeypatch.setattr(support_access_bundle, "validate_archive", validate_fixture)
     collected: dict[str, object] = {}
 
     def analysis(*_args: object, **kwargs: object) -> SimpleNamespace:
@@ -285,6 +295,9 @@ def test_setup_spec_places_release_evidence_and_wrapper_in_payload(
     })
 
     datas = collected["datas"]
+    assert {Path(source).name for source, target in datas if target == "support-openssh"} == {
+        "OpenSSH-Win64.zip", "manifest.json", "LICENSE.txt", "NOTICE.txt", "QUALIFICATION.md",
+    }
     assert {Path(source).name for source, target in datas if target == "payload"} == {
         "EndpointAgent.msi", "EndpointCore.zip", "endpoint-ca.crt", "setup-config.json",
         "EndpointAgent.release.json", "Install-EndpointAgentCanary.ps1",
