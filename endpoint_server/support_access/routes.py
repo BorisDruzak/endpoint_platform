@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter,Depends,HTTPException,Request,Response
 from sqlalchemy import select
 from endpoint_contracts.support_access import (SupportRegistration,SupportRegistrationResult,SupportPolicy,SupportPolicyUpdate,SupportReason,SupportStatusReport,canonical_public_key)
-from endpoint_contracts.support_access import SUPPORT_RESET_DEVICE_HEADER,SupportRegistrationConflict
+from endpoint_contracts.support_access import SUPPORT_RESET_DEVICE_HEADER,SupportAcceptedUpgradeRegistration,SupportRegistrationConflict
 from endpoint_server.audit.request_ids import audit_request_id
 from endpoint_server.audit.service import append_audit_event
 from endpoint_server.auth.admin_sessions import AdminPrincipal,require_admin,require_admin_update_scope
@@ -52,17 +52,44 @@ async def audit(session,request,action,row,actor_kind,actor,reason=None,*,extra_
     responses={409:{'model':SupportRegistrationConflict,'description':'Key ownership conflict. Only a durably authenticated device with an explicitly pending administrator reset and overlapping retained keys receives the optional device-bound reset header.',
         'headers':{SUPPORT_RESET_DEVICE_HEADER:{'description':'Explicit administrator-authorized key replacement required for this exact authenticated device. Absent on ordinary conflicts.','schema':{'type':'string','format':'uuid'}}}}})
 async def registration(body:SupportRegistration,request:Request,response:Response):
+    return await _register_device_component(body, request, response)
+
+
+@agent_router.post('/register-accepted-upgrade', response_model=SupportRegistrationResult,
+    openapi_extra={'security': [{'AgentBearer': []}]},
+    summary='Complete disabled Windows Support registration for an acknowledged Console upgrade')
+async def registration_after_upgrade(body: SupportAcceptedUpgradeRegistration, request: Request, response: Response):
+    return await _register_device_component(body, request, response)
+
+
+async def _register_device_component(body, request, response):
     response.headers['Cache-Control']='no-store'
     async with request.app.state.session_provider() as session:
         principal=await _authenticate_device(session,request)
         try:
             await consume_budget(session,'support-register:'+str(principal.device.id),limit=12,window_seconds=600)
             lifecycle=[]
-            row=await register(session,principal.device.id,principal.credential.id,body,lifecycle_events=lifecycle,
-                settings=request.app.state.settings,request_id=audit_request_id(request))
+            if isinstance(body, SupportAcceptedUpgradeRegistration):
+                try:
+                    async with session.begin_nested():
+                        row = await register(session, principal.device.id, principal.credential.id, body,
+                            settings=request.app.state.settings, request_id=audit_request_id(request))
+                except SupportConflict:
+                    # A rejected assertion consumes the same rate budget. The
+                    # savepoint prevents committing a partial component registration.
+                    await session.commit()
+                    raise HTTPException(409, 'Support registration proof rejected') from None
+            else:
+                row=await register(session,principal.device.id,principal.credential.id,body,lifecycle_events=lifecycle,
+                    settings=request.app.state.settings,request_id=audit_request_id(request))
             await _revalidate_device_principal(session,request,principal)
             result=SupportRegistrationResult(device_id=row.device_id,credential_id=row.id,support_token=support_token(row,request.app.state.settings.device_token_pepper),policy=await policy(session,row,request.app.state.settings))
-            await audit(session,request,'registered',row,'device',row.device_id)
+            if isinstance(body, SupportAcceptedUpgradeRegistration):
+                await audit(session, request, 'accepted_upgrade_registered_disabled', row, 'device', row.device_id,
+                    extra_details={'installation_event_id': str(body.installation_event_id),
+                                   'assignment_id': str(body.assignment_id), 'attempt_id': str(body.attempt_id)})
+            else:
+                await audit(session,request,'registered',row,'device',row.device_id)
             for action in lifecycle:
                 await audit(session,request,action,row,'device',row.device_id)
             await session.commit()
