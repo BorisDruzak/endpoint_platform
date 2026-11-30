@@ -101,6 +101,72 @@ async def test_native_rebind_is_single_use_and_keeps_manual_policy_disabled(sess
         with pytest.raises(SupportConflict):
             await register(s,p.device.id,p.credential.id,original)
 
+@pytest.mark.parametrize('case', ['return', 'expired', 'changed_revision', 'different_target', 'second_install'])
+async def test_exact_windows_return_preserves_only_the_remaining_reinstall_window(sessions, tmp_path, case):
+    from endpoint_contracts.support_access import SupportRegistration
+    from endpoint_server.audit.service import append_audit_event
+    from endpoint_server.support_access.service import SupportConflict, register, utc
+    from tests.contracts.test_support_access import key
+    from tests.server.test_support_install_access import configured
+
+    now = datetime.now(UTC)
+    async with sessions() as session:
+        principal = await seed(session)
+        old = await session.scalar(select(WindowsSetupRelease))
+        old.agent_version = old.version = '3.2.277'
+        current_native = dict(version='3.2.290', product_code='{87654321-4321-4321-4321-CBA987654321}',
+                              source_revision='d' * 40, msi_sha256='e' * 64, exit_code=0)
+        for version in ('3.2.290', '3.2.291'):
+            session.add(WindowsSetupRelease(version=version, agent_version=version,
+                artifact_identifier=version, filename=version + '.exe', setup_sha256='f' * 64,
+                msi_sha256=current_native['msi_sha256'], source_commit=current_native['source_revision'],
+                msi_source_commit=current_native['source_revision'], product_code=current_native['product_code'],
+                authenticode_status='valid', msi_authenticode_status='valid'))
+        original = SupportRegistration(tunnel_public_key=key(), host_public_key=key(2), component_version='1.1.14')
+        support = await register(session, principal.device.id, principal.credential.id, original, now=now)
+        support.revoked_at = now
+        support.revision += 1
+        support.generation += 1
+        await append_audit_event(session, actor_kind='device', actor_identifier=str(principal.device.id),
+            action='support_access.component_removed', object_kind='support_access', object_identifier=str(support.id),
+            request_id='removal', details={'revision':support.revision}, occurred_at=now)
+        removal = InstallationEventV1.model_validate(event_data(device_id=str(principal.device.id),
+            action='removed', native=current_native, cleanup={'support':'complete','browser':'complete'}))
+        await accept_event(session, principal, removal, request_id='removed', now=now)
+        source = InstallationEventV1.model_validate({**next_event(removal, 'installed').model_dump(mode='json'),
+            'native':dict(event_data()['native'], version='3.2.277')})
+        await accept_event(session, principal, source, request_id='reinstalled', now=now+timedelta(minutes=2))
+        state = await session.scalar(select(InstallationState))
+        deadline = utc(state.support_rebind_until)
+        assert deadline == now+timedelta(minutes=17)
+        state.support_auto_eligible = True
+        if case == 'changed_revision':
+            support.revision += 1
+        target = InstallationEventV1.model_validate({**next_event(source, 'installed').model_dump(mode='json'),
+            'native':dict(current_native, version='3.2.291' if case == 'different_target' else '3.2.290')})
+        returned_at = now+timedelta(minutes=18 if case == 'expired' else 9)
+        await accept_event(session, principal, target, request_id='returned', now=returned_at)
+        if case == 'second_install':
+            await accept_event(session, principal, next_event(target, 'installed'), request_id='second', now=returned_at)
+        replacement = SupportRegistration(tunnel_public_key=key(4), host_public_key=key(5), component_version='1.1.14')
+        if case == 'return':
+            assert state.support_rebind_until is not None
+            assert utc(state.support_rebind_until) == deadline
+            rebound = await register(session, principal.device.id, principal.credential.id, replacement,
+                                     settings=configured(tmp_path), now=returned_at)
+            assert rebound.revoked_at is None and not rebound.enabled
+            assert not state.support_auto_eligible and rebound.installation_access_pending_until is None
+            assert state.support_rebind_until is None
+            audit = await session.scalar(select(AuditEvent).where(AuditEvent.object_identifier == str(target.event_id)))
+            assert audit.details['support_rebind_source_event_id'] == str(source.event_id)
+            with pytest.raises(SupportConflict):
+                await register(session, principal.device.id, principal.credential.id, original, now=returned_at)
+        else:
+            assert state.support_rebind_until is None
+            with pytest.raises(SupportConflict):
+                await register(session, principal.device.id, principal.credential.id, replacement, now=returned_at)
+
+
 @pytest.mark.parametrize('mutation',['manual','expired','source','revoke'])
 async def test_native_ticket_never_overrides_changed_authority(sessions,mutation):
     from endpoint_contracts.support_access import SupportRegistration
