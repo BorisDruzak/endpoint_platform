@@ -20,6 +20,7 @@ from .update_transaction import active_update_state, update_transaction
 _PREFIX = 'EndpointSupportUpgrade-'
 _SCHEMA = 'endpoint_windows_support_upgrade_v1'
 _GRACE = timedelta(minutes=20)
+_MAX_ACK_CLOCK_LEAD = timedelta(seconds=5)
 _MAX_INTENT = 16384
 _PRIVATE = ('device-credential', 'enrollment-identity.json', 'endpoint-origin', 'endpoint-ca.crt')
 _HASH = re.compile(r'[0-9a-f]{64}')
@@ -295,7 +296,8 @@ def _worker_state(paths, intent, *, verified_live_job=None):
         return 'conflict'
     if fact['ack'] is None:
         return 'pending'
-    if not timedelta(0) <= datetime.now(UTC) - _instant(fact['ack']['received_at']) < _GRACE:
+    # The server also verifies the ACK against its own clock before registering Support.
+    if not -_MAX_ACK_CLOCK_LEAD <= datetime.now(UTC) - _instant(fact['ack']['received_at']) < _GRACE:
         return 'conflict'
     if verified_live_job is None and job['native_exit'] is None:
         return 'waiting_for_setup'
@@ -317,7 +319,7 @@ def _setup_finishing(paths, fact):
     """Keep the existing sender while the exact Setup can still publish its intent."""
     try:
         age = datetime.now(UTC) - _instant(fact['ack']['received_at'])
-        if not timedelta(0) <= age < _GRACE:
+        if not -_MAX_ACK_CLOCK_LEAD <= age < _GRACE:
             return False
         active = paths.pending_path.parents[3] / 'EndpointPlatformSetupUpdates' / 'active.json'
         if not os.path.lexists(active):

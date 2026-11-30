@@ -261,12 +261,13 @@ def test_only_original_setup_can_prepare_and_reconcile_an_ack_race(monkeypatch, 
 @pytest.mark.parametrize('defect', [
     None, 'setup_running', 'setup_nonzero', 'explicit_hold', 'replaced_attempt',
     'superseded_event', 'no_ack', 'identity_changed', 'foundation_changed', 'core_changed',
-    'expired_ack', 'future_ack', 'verified_live_setup',
+    'expired_ack', 'future_ack', 'clock_lead', 'clock_boundary', 'outside_clock_boundary', 'verified_live_setup',
 ])
 def test_worker_requires_exact_retained_native0_and_current_ack(monkeypatch, tmp_path, defect):
     from pc_agent.platform.windows import installation_provenance, support_upgrade_ack as worker
 
     now = datetime.now(UTC)
+    monkeypatch.setattr(worker, 'datetime', SimpleNamespace(now=lambda _: now, fromisoformat=datetime.fromisoformat))
     event, other_event, assignment, attempt, transaction, device = (str(uuid4()) for _ in range(6))
     msi_hash, setup_hash = '1' * 64, '2' * 64
     private = {'device-credential': '4' * 64}
@@ -285,7 +286,10 @@ def test_worker_requires_exact_retained_native0_and_current_ack(monkeypatch, tmp
         native_ended=(now - timedelta(hours=3)).isoformat())
     stage = SimpleNamespace(binding=SimpleNamespace(new_release=release, candidate_version='3.2.289',
         candidate_source_revision='a' * 40, candidate_tree_sha256='5' * 64))
-    ack_at = now + {'expired_ack': -worker._GRACE, 'future_ack': timedelta(minutes=1)}.get(defect, timedelta(0))
+    ack_at = now + {'expired_ack': -worker._GRACE, 'future_ack': timedelta(minutes=1),
+                    'clock_lead': timedelta(milliseconds=410), 'verified_live_setup': timedelta(milliseconds=410),
+                    'clock_boundary': timedelta(seconds=5),
+                    'outside_clock_boundary': timedelta(seconds=5, microseconds=1)}.get(defect, timedelta(0))
     fact = dict(event={'event_id': other_event if defect == 'superseded_event' else event},
                 ack=None if defect == 'no_ack' else {'event_id': event, 'received_at': ack_at.isoformat()},
                 occurred_at=(now - timedelta(hours=3)).isoformat())
@@ -299,7 +303,8 @@ def test_worker_requires_exact_retained_native0_and_current_ack(monkeypatch, tmp
     monkeypatch.setattr(installation_provenance, 'inspect_installed_core',
                         lambda _, **kw: SimpleNamespace(current=core))
     expected = {None: 'acknowledged', 'verified_live_setup': 'acknowledged',
-                'setup_running': 'waiting_for_setup', 'no_ack': 'pending'}
+                'setup_running': 'waiting_for_setup', 'no_ack': 'pending',
+                'clock_lead': 'acknowledged', 'clock_boundary': 'acknowledged'}
     live_job = job if defect == 'verified_live_setup' else None
     assert worker._worker_state(paths, intent, verified_live_job=live_job) == expected.get(defect, 'conflict')
 
@@ -309,6 +314,7 @@ def test_native0_ack_does_not_discard_preparation_during_observer_recovery(monke
     from pc_agent.platform.windows import installation_provenance, setup_entry, support_access, support_upgrade_ack as worker
 
     now = datetime.now(UTC)
+    monkeypatch.setattr(worker, 'datetime', SimpleNamespace(now=lambda _: now, fromisoformat=datetime.fromisoformat))
     event, assignment, attempt, transaction, device = (str(uuid4()) for _ in range(5))
     msi_sha, setup_sha, tree_sha, revision = '1' * 64, '2' * 64, '3' * 64, '4' * 40
     paths = SimpleNamespace(pending_path=tmp_path / 'data' / 'Agent' / 'updates' / 'pending_update.json',
@@ -320,7 +326,7 @@ def test_native0_ack_does_not_discard_preparation_during_observer_recovery(monke
     path.parent.mkdir(parents=True)
     path.write_text('protected preparation', encoding='ascii')
     fact = dict(action='installed', event={'event_id': event}, device_id=device, transaction_id=transaction,
-                native={'msi_sha256': msi_sha, 'exit_code': 0}, ack={'received_at': now.isoformat()},
+                native={'msi_sha256': msi_sha, 'exit_code': 0}, ack={'received_at': (now + timedelta(milliseconds=410)).isoformat()},
                 occurred_at=(now - timedelta(minutes=30)).isoformat())
     release = dict(package_sha256=msi_sha, version='3.2.289', source_revision=revision)
     stage = SimpleNamespace(binding=SimpleNamespace(new_release=release, candidate_version='3.2.289',
@@ -396,3 +402,27 @@ def test_arming_can_bind_already_delivered_ack_for_only_original_upgrade(monkeyp
     monkeypatch.setattr(worker, 'outbox_for', lambda _: SimpleNamespace(_load=lambda: ({}, {'facts': facts})))
     monkeypatch.setattr(staged_update_state, 'read_staged_update', lambda _: stage)
     assert worker._current_fact(paths, job) == ((stage, fact) if defect is None else None)
+
+
+def test_retry_preserves_original_setup_when_the_authenticated_ack_clock_leads(monkeypatch, tmp_path):
+    from pc_agent.platform.windows import support_upgrade_ack as worker
+
+    now = datetime.now(UTC)
+    monkeypatch.setattr(worker, 'datetime', SimpleNamespace(now=lambda _: now, fromisoformat=datetime.fromisoformat))
+    assignment, device = (str(uuid4()) for _ in range(2))
+    paths = SimpleNamespace(pending_path=tmp_path / 'data' / 'Endpoint Platform' / 'Agent' / 'updates' / 'pending')
+    active = paths.pending_path.parents[3] / 'EndpointPlatformSetupUpdates' / 'active.json'
+    job_root = worker._job_root(paths, assignment)
+    job_root.mkdir(parents=True)
+    for path in (active, job_root / 'job.json', job_root / 'native-started.json'):
+        path.write_text('{}', encoding='ascii')
+    monkeypatch.setattr(worker, '_protected_json', lambda *args: {'assignment_id': assignment})
+    monkeypatch.setattr(worker, '_read_console_attempt', lambda *args: (
+        {'device_id': device, 'native_exit': None, 'release': {'msi_sha256': '1' * 64},
+         'native_created': (now - timedelta(minutes=2)).isoformat()}, {}))
+    fact = {'device_id': device, 'native': {'msi_sha256': '1' * 64},
+            'occurred_at': (now - timedelta(minutes=1)).isoformat(),
+            'ack': {'received_at': (now + timedelta(milliseconds=410)).isoformat()}}
+    assert worker._setup_finishing(paths, fact)
+    fact['ack']['received_at'] = (now + timedelta(minutes=1)).isoformat()
+    assert not worker._setup_finishing(paths, fact)
