@@ -302,15 +302,53 @@ def test_interrupted_public_acl_publication_retains_owned_cleanup(archive,native
 
 
 
-def test_interrupted_uninstall_keeps_marker_and_can_retry(published,monkeypatch):
-    module,profile,m=published;slot=module.runtime_root()/module.slot_name(m);original=Path.unlink;failed=[False]
-    def unlink(path,*args,**kwargs):
-        if path==slot/'sshd.exe' and not failed[0]:failed[0]=True;raise PermissionError('file busy')
-        return original(path,*args,**kwargs)
-    monkeypatch.setattr(Path,'unlink',unlink)
-    with pytest.raises(PermissionError):module.remove()
-    assert (slot/module.MARKER).is_file()
-    module.remove();assert not module.runtime_root().exists()
+def test_interrupted_uninstall_keeps_marker_and_can_retry(published, monkeypatch):
+    from pc_agent.platform.windows import support_access_native as native
+
+    module, _, manifest = published
+    slot = module.runtime_root() / module.slot_name(manifest)
+    owned_processes = native.OwnedImageProcesses
+    # The synthetic runtime was never launched. Ignore unrelated host SSH images.
+    monkeypatch.setattr(native, 'OwnedImageProcesses', lambda path: owned_processes(path, only_pids=()))
+    original_unlink = Path.unlink
+    injected = False
+
+    def unlink(path, *args, **kwargs):
+        nonlocal injected
+        if path == slot / 'sshd.exe' and not injected:
+            injected = True
+            raise PermissionError('injected sshd unlink failure')
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'unlink', unlink)
+    with pytest.raises(PermissionError, match='injected sshd unlink failure'):
+        module.remove()
+    assert injected
+    assert (slot / module.MARKER).is_file()
+    module.remove()
+    assert not module.runtime_root().exists()
+
+
+def test_uninstall_preserves_slot_when_process_identity_is_unavailable(published, monkeypatch):
+    from pc_agent.platform.windows import support_access_native as native
+
+    module, _, manifest = published
+    slot = module.runtime_root() / module.slot_name(manifest)
+    before = {path.name: path.read_bytes() for path in slot.iterdir()}
+    assert module.MARKER in before
+
+    def unavailable(path):
+        assert path.parent == slot and path.suffix == '.exe'
+        raise RuntimeError('support_process_identity_unavailable')
+
+    def unexpected_unlink(path, *args, **kwargs):
+        pytest.fail(f'unlink before process identity verification: {path.name}')
+
+    monkeypatch.setattr(native, 'OwnedImageProcesses', unavailable)
+    monkeypatch.setattr(Path, 'unlink', unexpected_unlink)
+    with pytest.raises(RuntimeError, match='^support_process_identity_unavailable$'):
+        module.remove()
+    assert {path.name: path.read_bytes() for path in slot.iterdir()} == before
 
 
 def test_empty_exact_slot_after_marker_removal_is_retryable(published,monkeypatch):
