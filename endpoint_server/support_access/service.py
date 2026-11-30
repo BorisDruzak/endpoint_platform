@@ -104,20 +104,25 @@ async def register(session,device_id,credential_id,body,*,lifecycle_events=None,
     if row is not None and row.platform!=platform:
         raise SupportConflict('Support platform does not match registration')
     if deferred and row is not None:
-        if (row.revoked_at or row.reset_registration_allowed or row.installation_access_pending_until
-                or row.enabled or row.source_credential_id != credential_id
-                or row.tunnel_public_key != body.tunnel_public_key or row.host_public_key != body.host_public_key):
+        if (row.reset_registration_allowed or row.installation_access_pending_until
+                or row.enabled or row.source_credential_id != credential_id):
             raise SupportConflict('Support registration is unavailable')
-        if row.revision == 1 and row.generation == 1:
-            # Record the same no-auto-access decision as for a new deferred row.
-            row.revision += 1
-            await session.flush()
-        return row
+        if row.revoked_at is None:
+            if row.tunnel_public_key != body.tunnel_public_key or row.host_public_key != body.host_public_key:
+                raise SupportConflict('Support registration is unavailable')
+            if row.revision == 1 and row.generation == 1:
+                # Record the same no-auto-access decision as for a new deferred row.
+                row.revision += 1
+                await session.flush()
+            return row
     replacing=bool(row and row.reset_registration_allowed)
     ticket = None
     if row and not replacing and (row.revoked_at is not None or row.tunnel_public_key != body.tunnel_public_key or row.host_public_key != body.host_public_key):
         from .native_rebind import native_ticket
         ticket = await native_ticket(session,row,credential_id,now)
+    if deferred and row is not None and (ticket is None or ticket.support_auto_eligible):
+        # A deferred upgrade may consume only the passive native return ticket.
+        raise SupportConflict('Support registration is unavailable')
     if row and not replacing and ticket is None:
         if row.revoked_at is not None or row.tunnel_public_key!=body.tunnel_public_key or row.host_public_key!=body.host_public_key or row.source_credential_id!=credential_id:
             raise SupportConflict('Support key ownership conflict')

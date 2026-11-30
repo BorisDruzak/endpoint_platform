@@ -8,9 +8,12 @@ from sqlalchemy import select
 
 from endpoint_contracts.installation_lifecycle import InstallationEventV1
 from endpoint_contracts.support_access import SupportAcceptedUpgradeRegistration, SupportRegistration
+from endpoint_server.audit.service import append_audit_event
 from endpoint_server.db.models import WindowsSetupRelease
+from endpoint_server.installation_lifecycle.models import InstallationState
 from endpoint_server.installation_lifecycle.service import accept_event
 from endpoint_server.setup_updates.models import SetupAssignment, SetupRelease
+from endpoint_server.support_access.models import SupportAccess
 from endpoint_server.support_access.service import SupportConflict, register
 from tests.contracts.test_installation_lifecycle import event_data
 from tests.contracts.test_support_access import key
@@ -19,7 +22,7 @@ from tests.server.test_support_install_access import configured
 
 
 @pytest.fixture
-async def upgrade(sessions):
+async def upgrade(sessions, request):
     async with sessions() as session:
         connection = await session.connection()
         await connection.run_sync(lambda conn: SetupRelease.metadata.create_all(
@@ -27,9 +30,9 @@ async def upgrade(sessions):
         principal = await seed(session)
         device, credential = principal.device.id, principal.credential.id
         first = InstallationEventV1.model_validate(event_data(device_id=str(device)))
-        await accept_event(session, principal, first, request_id='source')
         previous = await session.scalar(select(WindowsSetupRelease))
-        native = first.native.model_copy(update={'version': '3.2.289', 'msi_sha256': 'd' * 64})
+        returning = getattr(request, 'param', None) == 'return'
+        native = first.native.model_copy(update={'version': '3.2.290' if returning else '3.2.289', 'msi_sha256': 'd' * 64})
         media = WindowsSetupRelease(version=native.version, agent_version=native.version,
             artifact_identifier='candidate', filename='candidate.exe', setup_sha256='e' * 64,
             msi_sha256=native.msi_sha256, source_commit=native.source_revision,
@@ -40,19 +43,74 @@ async def upgrade(sessions):
             msi_sha256=native.msi_sha256, tray_sha256='f' * 64, sensor_sha256='f' * 64)
         session.add_all([media, release])
         await session.flush()
+        initial = first.model_copy(update={'native': native}) if returning else first
+        await accept_event(session, principal, initial, request_id='source')
+        if returning:
+            old = await register(session, device, credential, SupportRegistration(
+                tunnel_public_key=key(3), host_public_key=key(4), component_version='1.1.14'))
+            removed_at = datetime.now(UTC)
+            old.revoked_at = removed_at
+            old.revision += 1
+            old.generation += 1
+            await append_audit_event(session, actor_kind='device', actor_identifier=str(device),
+                action='support_access.component_removed', object_kind='support_access', object_identifier=str(old.id),
+                request_id='removal', details={'revision': old.revision}, occurred_at=removed_at)
+            removal = first.model_copy(update={'event_id':uuid4(), 'previous_event_id': first.event_id,
+                'sequence':2, 'action':'removed', 'native':native,
+                'cleanup':first.cleanup.model_copy(update={'support':'complete'})})
+            await accept_event(session, principal, removal, request_id='removed', now=removed_at)
+            first = first.model_copy(update={'event_id':uuid4(), 'previous_event_id': removal.event_id, 'sequence':3})
+            await accept_event(session, principal, first, request_id='reinstalled')
         now = datetime.now(UTC)
         job = SetupAssignment(device_id=device, release_id=release.id, status='applied', reason='Lab',
             assigned_at=now, started_at=now, updated_at=now, attempt_id=uuid4(),
             source_msi_sha256=previous.msi_sha256, source_foundation_version=first.native.version)
         session.add(job)
         second = first.model_copy(update={'event_id': uuid4(), 'previous_event_id': first.event_id,
-            'sequence': 2, 'occurred_at': now, 'native': native})
+            'sequence': first.sequence + 1, 'occurred_at': now, 'native': native})
         await accept_event(session, principal, second, request_id='target')
         await session.flush()
         body = SupportAcceptedUpgradeRegistration(assignment_id=job.id, attempt_id=job.attempt_id,
             installation_event_id=second.event_id, tunnel_public_key=key(1), host_public_key=key(2),
             component_version='1.1.13')
         yield session, device, credential, body, job, media
+
+
+@pytest.mark.parametrize('upgrade', ['return'], indirect=True)
+@pytest.mark.parametrize('case', ['valid', 'expired', 'changed_revision', 'operator_reset',
+                                  'other_attempt', 'auto_eligible', 'other_device_key'])
+@pytest.mark.asyncio
+async def test_deferred_exact_return_spends_only_its_original_reinstall_ticket(upgrade, tmp_path, case):
+    session, device, credential, body, _, _ = upgrade
+    support = await session.scalar(select(SupportAccess))
+    state = await session.scalar(select(InstallationState))
+    assert state.support_rebind_until is not None
+    assert not state.support_auto_eligible and support.revoked_at is not None
+    if case == 'changed_revision':
+        support.revision += 1
+    if case == 'operator_reset':
+        support.reset_registration_allowed = True
+    if case == 'other_attempt':
+        body = body.model_copy(update={'attempt_id':uuid4()})
+    if case == 'auto_eligible':
+        state.support_auto_eligible = True
+    if case == 'other_device_key':
+        other = await seed(session)
+        await register(session, other.device.id, other.credential.id, SupportRegistration(
+            tunnel_public_key=key(8), host_public_key=key(1), component_version='1.1.14'))
+    now = datetime.now(UTC) + timedelta(minutes=16 if case == 'expired' else 0)
+    settings = configured(tmp_path)
+    if case != 'valid':
+        with pytest.raises(SupportConflict):
+            await register(session, device, credential, body, settings=settings, now=now)
+        assert support.revoked_at is not None and support.host_public_key == key(4)
+        return
+    assert await register(session, device, credential, body, settings=settings, now=now) is support
+    assert state.support_rebind_until is None and support.revoked_at is None
+    assert not support.enabled and support.installation_access_pending_until is None
+    assert await register(session, device, credential, body, settings=settings, now=now) is support
+    with pytest.raises(SupportConflict):
+        await register(session, device, credential, body.model_copy(update={'host_public_key':key(7)}), settings=settings, now=now)
 
 
 @pytest.mark.asyncio
