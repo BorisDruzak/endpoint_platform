@@ -19,6 +19,7 @@ from endpoint_server.db.models import AdminUser, AdminSession
 from endpoint_server.updates.agent_routes import _authenticate_device, _artifact_path, _revalidate_device_principal
 from .models import SetupRelease, SetupAssignment, SetupClientPresence, SetupPreparation
 from .preparation import request_setup, cancel_preparation
+from . import verified_releases
 from .service import (WINDOWS_PROFILE_QUALIFICATION_CHANGED, SetupConflict, register_release, assign_setup, cancel_assignment,
                       record_presence, record_progress, release_manifest, qualified_presence)
 
@@ -79,7 +80,38 @@ async def releases(request: Request, _: Annotated[AdminPrincipal, Depends(requir
 async def publish_release(body: SetupReleaseManifestV1, request: Request,
                           principal: Annotated[AdminPrincipal, Depends(require_admin_update_scope)]):
     async def operation(session):
-        row = await register_release(session, body, artifact_root=request.app.state.settings.artifact_root,
+        artifact_root = request.app.state.settings.artifact_root
+        receipt = verified_releases.claimed_receipt(body)
+        if receipt is not None:
+            if receipt.manifest != body:
+                raise SetupConflict('Reviewed Setup manifest is immutable')
+            await verified_releases.require_reviewed_native(session, receipt, artifact_root=artifact_root, lock=True)
+        row = await register_release(session, body, artifact_root=artifact_root,
+                                     actor=principal.user.id, request_id=audit_request_id(request))
+        return {'data': {'id': row.id, **release_manifest(row).model_dump()}}
+    return await mutate_admin(request, principal, operation)
+
+
+@admin_router.get('/releases/verified')
+async def reviewed_releases(request: Request,
+                            _: Annotated[AdminPrincipal, Depends(require_admin_update_scope)]):
+    async with request.app.state.session_provider() as session:
+        data = await verified_releases.available_reviewed_manifests(
+            session, artifact_root=request.app.state.settings.artifact_root)
+    return {'data': data}
+
+
+@admin_router.post('/releases/verified', status_code=201)
+async def publish_reviewed_release(body: verified_releases.VerifiedSetupRegistration, request: Request,
+                                   principal: Annotated[AdminPrincipal, Depends(require_admin_update_scope)]):
+    async def operation(session):
+        artifact_root = request.app.state.settings.artifact_root
+        receipt = next((receipt for receipt in verified_releases.reviewed_receipts()
+            if receipt.manifest.release_identifier == body.release_identifier), None)
+        if receipt is None:
+            raise SetupConflict('No reviewed manifest for this release')
+        await verified_releases.require_reviewed_native(session, receipt, artifact_root=artifact_root, lock=True)
+        row = await register_release(session, receipt.manifest, artifact_root=artifact_root,
                                      actor=principal.user.id, request_id=audit_request_id(request))
         return {'data': {'id': row.id, **release_manifest(row).model_dump()}}
     return await mutate_admin(request, principal, operation)

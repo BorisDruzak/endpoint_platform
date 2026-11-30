@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { request } from './api'
+import { SetupReleaseRegistration } from './SetupReleaseRegistration'
 import { SetupFleetPolicy, SetupSourceDetails, hasExactSetupSource, windowsProfileLabel, setupStartBlockReasons, type WindowsProfile, type SetupSource } from './SetupFleetPolicy'
 
 type Release = { id: string; version: string; artifact_name: string }
@@ -57,6 +58,7 @@ function hasRecentNativeEvidence(job: Job, now: number) {
 
 export function FullSetupPage({ canWrite, initialDevice = '', revision }: { canWrite: boolean; initialDevice?: string; revision: number }) {
   const [releases, setReleases] = useState<Release[]>([])
+  const [releaseRefresh, setReleaseRefresh] = useState(0)
   const [devices, setDevices] = useState<Device[]>([])
   const [selection, setSelection] = useState<DeviceSelection>({ id: initialDevice })
   const device = selection.id
@@ -69,10 +71,16 @@ export function FullSetupPage({ canWrite, initialDevice = '', revision }: { canW
   const [refresh, setRefresh] = useState(0)
   useEffect(() => {
     let mounted = true
-    Promise.all([request<{ data: Release[] }>('/api/admin/setup-updates/releases'), request<{ data: Device[] }>(`/api/admin/console/devices?${new URLSearchParams({ limit: '100', platform: 'windows', search })}`)])
-      .then(([r, d]) => {
+    request<{ data: Release[] }>('/api/admin/setup-updates/releases')
+      .then(result => { if (mounted) setReleases(result.data) })
+      .catch(e => { if (mounted) setError(e.message) })
+    return () => { mounted = false }
+  }, [revision, releaseRefresh])
+  useEffect(() => {
+    let mounted = true
+    request<{ data: Device[] }>(`/api/admin/console/devices?${new URLSearchParams({ limit: '100', platform: 'windows', search })}`)
+      .then(d => {
         if (!mounted) return
-        setReleases(r.data)
         setDevices(d.data)
         setSelection(current => {
           const match = d.data.find(item => item.id === current.id)
@@ -122,6 +130,7 @@ export function FullSetupPage({ canWrite, initialDevice = '', revision }: { canW
 
   return <section className="panel full-setup-page" aria-label="Обновление полным Setup">
     <h2>Полный Setup Windows</h2><p className="muted">Установка и проверка выполняются автоматически на выбранном устройстве. Существующие учётные данные и регистрация сохраняются.</p>
+    {canWrite && <SetupReleaseRegistration onRegistered={() => setReleaseRefresh(value => value + 1)} />}
     <SetupFleetPolicy canWrite={canWrite} releases={releases} devices={devices} revision={revision} renderCanary={(release, qualify, policyBusy, pinTarget) => <>
     <h4>2. Проверьте выпуск на одном устройстве</h4>
     {error && <p role="alert" className="error">{error}</p>}

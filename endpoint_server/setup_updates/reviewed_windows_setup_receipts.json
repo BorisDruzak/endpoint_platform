@@ -1,0 +1,18 @@
+[
+  {
+    "manifest": {
+      "schema_version": "windows_setup_release_v1",
+      "release_identifier": "win-x64-setup-3.2.290",
+      "version": "3.2.290",
+      "artifact_name": "EndpointAgentSetup-3.2.290-x64.exe",
+      "sha256": "2c88f4c86f432c3b24c9993c449ade88c748fa76573b288206cd73d8a2951e22",
+      "size": 194800712,
+      "source_revision": "c212bcb703b4656848299fd62cecf7d4deb16269",
+      "msi_sha256": "cc572d641f64b67b2aa320aa5eafca2bd2554c8b48a669809cf445ee72002400",
+      "tray_sha256": "40d4311e84c2861b450cde21c44fadf1d545eea5cf8caa465ae5a2436594a84d",
+      "sensor_sha256": "68d1c25fd077ca8a68f5568d3e0b960605b5d3081bc5e273f645dbea22ee5d84"
+    },
+    "product_code": "{4649A858-0D2E-4542-BA07-CA88E3D44FF6}",
+    "publisher": "CN=Endpoint Platform Code Signing, OU=IT, O=Sosnadmin, L=Sosnovsky, S=Chelyabinsk, C=RU"
+  }
+]

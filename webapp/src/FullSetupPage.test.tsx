@@ -2,8 +2,8 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup } from '@testing-library/react'
 import { FullSetupPage } from './FullSetupPage'
-import { request } from './api'
-vi.mock('./api', () => ({ request: vi.fn() }))
+import { ApiError, request } from './api'
+vi.mock('./api', async original => ({ ...await original<typeof import('./api')>(), request: vi.fn() }))
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 function fixtures() {
   vi.mocked(request).mockImplementation(async path => {
@@ -31,6 +31,8 @@ it('keeps read-only role read-only', async () => {
   fixtures(); render(<FullSetupPage canWrite={false} initialDevice="device" revision={0} />)
   await screen.findByText(/Клиент будет подготовлен автоматически/)
   expect(screen.queryByRole('button', { name: 'Обновить полным Setup' })).toBeNull()
+  expect(screen.queryByText('Регистрация выпуска Full Setup')).toBeNull()
+  expect(vi.mocked(request).mock.calls.some(([path]) => path.endsWith('/releases/verified'))).toBe(false)
 })
 
 it.each([
@@ -249,4 +251,76 @@ it.each([
   expect(vi.mocked(request).mock.calls.some(([path]) => path.endsWith('/qualifications'))).toBe(false)
   fireEvent.change(screen.getByLabelText('Причина'), { target: { value: 'Ручной пилот' } })
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Обновить полным Setup' }).disabled).toBe(false)
+})
+
+const signedManifest = {
+  schema_version: 'windows_setup_release_v1',
+  release_identifier: 'win-x64-setup-3.2.290',
+  version: '3.2.290',
+  artifact_name: 'EndpointAgentSetup-3.2.290-x64.exe',
+  sha256: 'a'.repeat(64),
+  size: 194800712,
+  source_revision: 'b'.repeat(40),
+  msi_sha256: 'c'.repeat(64),
+  tray_sha256: 'd'.repeat(64),
+  sensor_sha256: 'e'.repeat(64),
+}
+
+const verifiedPath = '/api/admin/setup-updates/releases/verified'
+
+it('reviews the trusted manifest, registers its identifier only, and refreshes the target list', async () => {
+  fixtures()
+  const implementation = vi.mocked(request).getMockImplementation()!
+  const releasesPath = '/api/admin/setup-updates/releases'
+  let registered = false
+  vi.mocked(request).mockImplementation(async (path, options) => {
+    if (path === verifiedPath && options?.method === 'POST') {
+      registered = true
+      return { data: { id: 'new-release', ...signedManifest } }
+    }
+    if (path === verifiedPath) return { data: [signedManifest] }
+    if (path === releasesPath && registered) return { data: [{ id: 'new-release', ...signedManifest }] }
+    return implementation(path, options)
+  })
+  render(<FullSetupPage canWrite initialDevice="device" revision={0} />)
+  await screen.findByRole('option', { name: /3.2.158.*r3/ })
+  fireEvent.click(await screen.findByText('Регистрация выпуска Full Setup'))
+  for (const value of Object.values(signedManifest)) {
+    expect(screen.getAllByText(String(value), { exact: true }).length).toBeGreaterThan(0)
+  }
+  expect(vi.mocked(request).mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(0)
+  fireEvent.click(screen.getByRole('button', { name: 'Зарегистрировать выпуск' }))
+  expect(await screen.findByRole('option', { name: /3.2.290.*EndpointAgentSetup-3.2.290-x64.exe/ })).toBeTruthy()
+  expect(vi.mocked(request).mock.calls.filter(([, options]) => options?.method === 'POST')).toEqual([
+    [verifiedPath, { method: 'POST', body: JSON.stringify({ release_identifier: signedManifest.release_identifier }) }],
+  ])
+  expect(vi.mocked(request).mock.calls.filter(([path, options]) => path === releasesPath && !options?.method)).toHaveLength(2)
+})
+
+it('withholds registration when the provider has no reviewed candidates', async () => {
+  fixtures()
+  const implementation = vi.mocked(request).getMockImplementation()!
+  vi.mocked(request).mockImplementation((path, options) => path === verifiedPath
+    ? Promise.resolve({ data: [] })
+    : implementation(path, options))
+  render(<FullSetupPage canWrite revision={0} />)
+  await screen.findByRole('option', { name: /3.2.158.*r3/ })
+  expect(screen.queryByText('Регистрация выпуска Full Setup')).toBeNull()
+  expect(vi.mocked(request).mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false)
+})
+
+it('withdraws the registration control when server-side verification finds changed evidence', async () => {
+  fixtures()
+  const implementation = vi.mocked(request).getMockImplementation()!
+  vi.mocked(request).mockImplementation((path, options) => path === verifiedPath
+    ? options?.method === 'POST'
+      ? Promise.reject(new ApiError(409, 'Проверка файла не пройдена'))
+      : Promise.resolve({ data: [signedManifest] })
+    : implementation(path, options))
+  render(<FullSetupPage canWrite revision={0} />)
+  fireEvent.click(await screen.findByText('Регистрация выпуска Full Setup'))
+  const register = screen.getByRole('button', { name: 'Зарегистрировать выпуск' }) as HTMLButtonElement
+  fireEvent.click(register)
+  expect(await screen.findByText(/Сервер не подтвердил соответствие выпуску/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Зарегистрировать выпуск' })).toBeNull()
 })
