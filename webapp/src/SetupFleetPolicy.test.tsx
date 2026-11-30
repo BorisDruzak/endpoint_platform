@@ -46,7 +46,7 @@ it('sends explicitly selected wave and keeps it through preview', async () => {
   fireEvent.change(screen.getByLabelText('Охват обновления'), { target: { value: 'selected' } })
   fireEvent.click(screen.getByLabelText('Windows two'))
   fireEvent.click(screen.getByRole('button', { name: 'Предпросмотр охвата' }))
-  await waitFor(() => expect(vi.mocked(request)).toHaveBeenCalledWith('/api/admin/setup-updates/fleet/preview', expect.objectContaining({ body: JSON.stringify({ release_id: 'release', scope: 'selected', device_ids: ['two'], max_parallel: 1 }), method: 'POST' })))
+  await waitFor(() => expect(vi.mocked(request)).toHaveBeenCalledWith('/api/admin/setup-updates/fleet/preview', expect.objectContaining({ body: JSON.stringify({ release_id: 'release', scope: 'selected', device_ids: ['two'], max_parallel: 1, page_size: 50 }), method: 'POST' })))
 })
 it('keeps unqualified fleet disabled and does not offer mutation to read-only users', async () => {
   fixtures(false); const { unmount } = render(<SetupFleetPolicy canWrite releases={releases} devices={devices} revision={0} />)
@@ -151,4 +151,50 @@ it('renders exact per-source hashes and keeps legacy or expired proof ineligible
   expect(firstHash.closest('li')?.textContent).toContain('Исходная Foundation 3.2.156 · Core 3.2.157')
   expect(screen.getByText(second.source_msi_sha256).closest('li')?.textContent).toContain('Core 3.2.158')
   expect((screen.getByLabelText('Включить автоматическое обновление') as HTMLInputElement).disabled).toBe(false)
+})
+
+it('shows the exact Setup, distinguishes current facts from the prior MSI receipt, and loads the next page', async () => {
+  fixtures()
+  render(<SetupFleetPolicy canWrite={false} releases={releases} devices={devices} revision={0} />)
+  await screen.findByText(/Версия политики: 4/)
+  const target = { release_id: 'release', version: '3.2.158', exe_sha256: 'f'.repeat(64) }
+  const oldMsi = 'c'.repeat(64)
+  const first = { read_only: true, counts: { blocked: 1 }, active_chains: 0, available_slots: 1, evaluated_count: 1, truncated: true, next_after_device_id: 'one', evaluated_at: '2026-11-30T11:01:00Z', target, data: [
+    { device_id: 'one', display_name: 'Shared card name', hostname: 'source-one', safe_code: 'source_not_qualified', source_profile: {
+      code: 'observer_does_not_report_exact_profile',
+      wss: { current: true, foundation_version: '3.2.277', core_version: '3.2.277' },
+      setup_hello: { current: true, observer_version: '1.0.13', ready: true },
+      native_installation: { state: 'installed', version: '3.2.277', msi_sha256: oldMsi, received_at: '2026-11-30T11:00:00Z' },
+    } },
+  ] }
+  const second = { ...first, next_after_device_id: null, truncated: false, evaluated_at: '2026-11-30T11:02:00Z', data: [
+    { device_id: 'two', display_name: 'Shared card name', hostname: 'source-two', safe_code: 'source_not_qualified', source_profile: {
+      code: 'current_exact_setup_hello', windows_edition: 'EnterpriseS', windows_build: '26100.9457',
+      source_msi_sha256: 'e'.repeat(64), native_installation: null,
+    } },
+  ] }
+  vi.mocked(request).mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+  fireEvent.click(screen.getByRole('button', { name: 'Предпросмотр охвата' }))
+  expect(await screen.findByText(target.exe_sha256)).toBeTruthy()
+  expect(screen.getByText('Shared card name').closest('li')?.textContent).toContain('source-one')
+  expect(screen.getByText('one').parentElement?.textContent).toContain('UUID')
+  expect(screen.getByText(/Снимок проверки/).querySelector('time')?.dateTime).toBe(first.evaluated_at)
+  expect(screen.getByText(/Observer не передаёт точную редакцию/)).toBeTruthy()
+  expect(screen.getByText(oldMsi).parentElement?.textContent).toContain('Историческая квитанция')
+  expect(screen.getByText(/SHA-256 исходной MSI не зафиксирован/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Следующая страница' }))
+
+  expect(await screen.findByText(/Windows EnterpriseS.*26100.9457/)).toBeTruthy()
+  expect(screen.getByText('e'.repeat(64))).toBeTruthy()
+  expect(screen.queryByText(oldMsi)).toBeNull()
+  expect(screen.getByText(/Страница 2/)).toBeTruthy()
+  expect(screen.getByText('Shared card name').closest('li')?.textContent).toContain('source-two')
+  expect(screen.getByText('two').parentElement?.textContent).toContain('UUID')
+  expect(screen.getByText(/Снимок проверки/).querySelector('time')?.dateTime).toBe(second.evaluated_at)
+  expect(screen.getByRole('button', { name: 'Первая страница' })).toBeTruthy()
+  const calls = vi.mocked(request).mock.calls.filter(([path]) => path.endsWith('/preview'))
+  expect(calls.map(([, options]) => JSON.parse(String(options?.body)))).toEqual([
+    { release_id: 'release', scope: 'all_active', device_ids: [], max_parallel: 1, page_size: 50 },
+    { release_id: 'release', scope: 'all_active', device_ids: [], max_parallel: 1, page_size: 50, after_device_id: 'one' },
+  ])
 })
