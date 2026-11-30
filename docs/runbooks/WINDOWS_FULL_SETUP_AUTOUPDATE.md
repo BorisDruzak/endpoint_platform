@@ -222,6 +222,11 @@ runtime tree before copying it unchanged. Recompressing equal files can change
 ZIP timestamps and therefore its hash; a protected existing cache rightly rejects
 different bytes under the same MSI identity. Never overwrite an earlier revision.
 
+Use `-SetupRevision 1` with a fresh `-WixBuildRoot` to build a distinct
+Setup-only release such as `3.2.290-setup.1`. Its installer release ID
+and EXE filename identify the new wrapper. The native version remains
+`3.2.290` and the Console release still binds the original MSI revision.
+
 The Setup manifest's source revision is the frozen native MSI/Core revision;
 record a newer EXE-wrapper commit separately. Credentials, CA deployment inputs
 and signing private keys stay outside Git. See the test120 verification receipt

@@ -136,6 +136,30 @@ catch {{ $overflow = $_.Exception.Message }}
     assert "16-bit" in str(result["overflow"]).lower()
 
 
+def test_setup_wrapper_revision_keeps_the_native_version_and_requires_reused_media() -> None:
+    from endpoint_contracts.setup_updates import SetupReleaseManifestV1
+
+    body = """
+$original = Resolve-SetupReleaseId -AgentVersion '3.2.290' -Revision 0
+$revised = Resolve-SetupReleaseId -AgentVersion '3.2.290' -Revision 1 -HasNativeMedia $true -IsolatedOutput $true
+try { Resolve-SetupReleaseId -AgentVersion '3.2.290' -Revision 1 -IsolatedOutput $true | Out-Null; $missingMedia = '' }
+catch { $missingMedia = $_.Exception.Message }
+try { Resolve-SetupReleaseId -AgentVersion '3.2.290' -Revision 1 -HasNativeMedia $true | Out-Null; $sharedOutput = '' }
+catch { $sharedOutput = $_.Exception.Message }
+@{ original = $original; revised = $revised; missingMedia = $missingMedia; sharedOutput = $sharedOutput } | ConvertTo-Json -Compress
+"""
+    result = _run_setup_functions(["Resolve-SetupReleaseId"], body)
+    assert result["original"] == "3.2.290"
+    assert result["revised"] == "3.2.290-setup.1"
+    console = SetupReleaseManifestV1(schema_version="windows_setup_release_v1",
+        release_identifier="windows-setup-" + result["revised"], version="3.2.290",
+        artifact_name=f"EndpointAgentSetup-{result['revised']}-x64.exe", size=1024, sha256="d" * 64,
+        msi_sha256="e" * 64, source_revision="f" * 40, tray_sha256="a" * 64, sensor_sha256="b" * 64)
+    assert console.version == result["original"]
+    assert "existing" in str(result["missingMedia"]).lower()
+    assert "output" in str(result["sharedOutput"]).lower()
+
+
 def test_setup_version_resource_has_source_bound_numeric_and_display_versions(tmp_path: Path) -> None:
     resource = tmp_path / "setup-version-info.txt"
     body = f"""
