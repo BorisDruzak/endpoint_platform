@@ -2171,7 +2171,7 @@ def test_accepted_native_upgrade_attempts_support_before_core_health_check(monke
 ])
 @pytest.mark.parametrize('mode', ['--quiet', '--preflight'])
 def test_legacy_browser_gate_at_setup_entry(tmp_path, monkeypatch, capsys, processes, detail, exit_code, mode):
-    from pc_agent.platform.windows import browser_status, fleet_preflight, installation_provenance, native_setup_observer
+    from pc_agent.platform.windows import companion_processes, fleet_preflight, installation_provenance, native_setup_observer
 
     foundation = {'version': '3.2.205',
                   'package_sha256': '689e1d9dc0dcbd0e1943e98f27cfa88cc36fe99dbf9316e58e54d4292a1fc26f'}
@@ -2192,7 +2192,7 @@ def test_legacy_browser_gate_at_setup_entry(tmp_path, monkeypatch, capsys, proce
     monkeypatch.setattr(installation_provenance, 'verified_foundation_release', lambda *_: foundation)
     monkeypatch.setattr(fleet_preflight, 'collect_fleet_preflight',
                         lambda *_a, **_kw: {'eligibility': 'READY_FOR_SETUP_UPGRADE', 'foundation': foundation})
-    monkeypatch.setattr(browser_status, 'read_process_images',
+    monkeypatch.setattr(companion_processes, 'read_process_images',
                         lambda _: [(process['name'], process['exe']) for process in processes])
     monkeypatch.setattr(setup_entry, '_install_embedded_msi', lambda *_: pytest.fail('native Setup started'))
     if mode == '--preflight':
@@ -2218,16 +2218,17 @@ def test_legacy_browser_gate_at_setup_entry(tmp_path, monkeypatch, capsys, proce
 ])
 def test_legacy_browser_gate_classifies_any_session_by_image(monkeypatch, name, path, detail):
     from pathlib import PureWindowsPath
-    from pc_agent.platform.windows import browser_status
+    from pc_agent.platform.windows import browser_status, companion_processes
 
+    assert browser_status.legacy_browser_upgrade_block is companion_processes.legacy_browser_upgrade_block
     foundation = {'version': '3.2.205',
                   'package_sha256': '689e1d9dc0dcbd0e1943e98f27cfa88cc36fe99dbf9316e58e54d4292a1fc26f'}
     root = SimpleNamespace(install_root=PureWindowsPath(r'C:\Program Files\Endpoint Platform\Agent'))
-    monkeypatch.setattr(browser_status, 'read_process_images',
+    monkeypatch.setattr(companion_processes, 'read_process_images',
                         lambda _: [(name.casefold() if name is not None else None, path)])
-    assert browser_status.legacy_browser_upgrade_block(root, foundation, '3.2.280') == detail
-    assert browser_status.legacy_browser_upgrade_block(root, foundation, '3.2.205') is None
-    assert browser_status.legacy_browser_upgrade_block(root, {**foundation, 'package_sha256': 'a' * 64}, '3.2.280') is None
+    assert companion_processes.legacy_browser_upgrade_block(root, foundation, '3.2.280') == detail
+    assert companion_processes.legacy_browser_upgrade_block(root, foundation, '3.2.205') is None
+    assert companion_processes.legacy_browser_upgrade_block(root, {**foundation, 'package_sha256': 'a' * 64}, '3.2.280') is None
 
 
 @pytest.mark.parametrize(('exit_code', 'detail'), [(70, 'LEGACY_BROWSER_ACTIVE'),

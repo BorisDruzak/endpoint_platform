@@ -1607,7 +1607,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 paths, config["installer_version"], setup_package=resources / "EndpointAgent.msi"
             )
             if result["eligibility"] == "READY_FOR_SETUP_UPGRADE":
-                from pc_agent.platform.windows.browser_status import legacy_browser_upgrade_block
+                from pc_agent.platform.windows.companion_processes import legacy_browser_upgrade_block
 
                 blocked = legacy_browser_upgrade_block(paths, result.get("foundation"), config["installer_version"])
                 if blocked:
@@ -1739,7 +1739,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if (needs_msi and installed_version == "3.2.205" and not interrupted_setup
                 and recovery_operation is None and not args.recover_failed_core
                 and _is_strictly_newer_version(config.installer_version, installed_version)):
-            from pc_agent.platform.windows.browser_status import legacy_browser_upgrade_block
+            from pc_agent.platform.windows.companion_processes import legacy_browser_upgrade_block
             from pc_agent.platform.windows.installation_provenance import verified_foundation_release
 
             blocked = legacy_browser_upgrade_block(paths, verified_foundation_release(paths), config.installer_version)

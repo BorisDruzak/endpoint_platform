@@ -1,15 +1,25 @@
-"""Stop exact installed companions without importing service or updater roles."""
+"""Inspect and stop exact companions without importing online runtime roles."""
 from __future__ import annotations
 
 import ctypes
+import ntpath
 import os
 from ctypes import wintypes
+from pathlib import PureWindowsPath
+
+from endpoint_contracts.runtime_payload import version_tuple
 
 from .update_paths import WindowsUpdatePaths
 
 _TRAY_EXECUTABLE_NAME = "EndpointAgentTray.exe"
 _USER_SENSOR_EXECUTABLE_NAME = "EndpointUserSensor.exe"
 _BROWSER_BRIDGE_EXECUTABLE_NAME = "EndpointBrowserBridge.exe"
+_LEGACY_BRIDGE_MSI = "689e1d9dc0dcbd0e1943e98f27cfa88cc36fe99dbf9316e58e54d4292a1fc26f"
+BROWSER_PROCESS_NAMES = {"chrome": "chrome.exe", "yandex": "browser.exe"}
+BROWSER_VENDOR_SUFFIX = {
+    "chrome": ("google", "chrome", "application", "chrome.exe"),
+    "yandex": ("yandex", "yandexbrowser", "application", "browser.exe"),
+}
 
 
 class _ProcessEntry(ctypes.Structure):
@@ -62,6 +72,33 @@ def read_process_images(names: frozenset[str]) -> list[tuple[str, str | None]]:
     finally:
         kernel.CloseHandle(snapshot)
     return images
+
+
+def legacy_browser_upgrade_block(paths, foundation, target_version):
+    """Read any-session process identities for the exact affected source MSI."""
+    if (not foundation or foundation.get("package_sha256") != _LEGACY_BRIDGE_MSI
+            or foundation.get("version") != "3.2.205"):
+        return None
+    if version_tuple(target_version) <= (3, 2, 205):
+        return None
+    bridge_leaf = _BROWSER_BRIDGE_EXECUTABLE_NAME.casefold()
+    bridge_path = ntpath.normcase(str(paths.install_root / _BROWSER_BRIDGE_EXECUTABLE_NAME))
+    unknown = False
+    try:
+        for name, exe in read_process_images(frozenset((*BROWSER_PROCESS_NAMES.values(), bridge_leaf))):
+            path = ntpath.normcase(ntpath.normpath(exe)) if isinstance(exe, str) and exe else None
+            if path and path == bridge_path:
+                return "LEGACY_BROWSER_ACTIVE"
+            if path and any(tuple(PureWindowsPath(path).parts[-4:]) == suffix
+                            for suffix in BROWSER_VENDOR_SUFFIX.values()):
+                return "LEGACY_BROWSER_ACTIVE"
+            # A candidate basename without the vendor layout can be a portable
+            # copy. We lack enough evidence to classify that process as unrelated.
+            if name in BROWSER_PROCESS_NAMES.values() or not path:
+                unknown = True
+    except (ImportError, OSError):
+        unknown = True
+    return "LEGACY_BROWSER_STATE_UNKNOWN" if unknown else None
 
 
 def _process_path(handle) -> str:

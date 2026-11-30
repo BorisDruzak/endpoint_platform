@@ -883,7 +883,7 @@ def _execute_authorized_phase(client,paths,*,feature_states=None,rollback_disabl
                     result['foundation_release']=foundation
                     if (getattr(sys, 'frozen', False) and capability['selected'] is None
                             and capability['previous'] is None):
-                        from .browser_status import legacy_browser_upgrade_block
+                        from .companion_processes import legacy_browser_upgrade_block
                         blocked = legacy_browser_upgrade_block(paths, foundation, expected.package.version)
                         if blocked:
                             result['legacy_browser_admission'] = blocked
