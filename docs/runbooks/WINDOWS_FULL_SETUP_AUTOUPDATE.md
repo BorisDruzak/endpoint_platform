@@ -229,6 +229,9 @@ and EXE filename identify the new wrapper. The native version remains
 Pass the original signed recovery EXE's recorded SHA-256 with
 `-RetainedSetupSha256`. When the MSI cache already holds that exact EXE,
 the revised wrapper uses it for recovery and leaves the existing cache intact.
+Provide the wrapper extracted from that signed EXE with
+`-ExistingRecoveryWrapper`. The builder verifies its reviewed source and
+embeds the original bytes, including line endings, for the immutable cache.
 
 The Setup manifest's source revision is the frozen native MSI/Core revision;
 record a newer EXE-wrapper commit separately. Credentials, CA deployment inputs

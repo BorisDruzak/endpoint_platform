@@ -163,6 +163,30 @@ catch { $missingPin = $_.Exception.Message }
     assert "sha-256" in str(result["missingPin"]).lower()
 
 
+def test_setup_revision_reuses_exact_legacy_wrapper_bytes(tmp_path: Path) -> None:
+    reviewed = tmp_path / "reviewed.ps1"
+    original = tmp_path / "Install-EndpointAgentCanary.ps1"
+    original_bytes = b"'line1'\r\n'line2'\r\n"
+    reviewed.write_bytes(original_bytes.replace(b"\r\n", b"\n"))
+    original.write_bytes(original_bytes)
+    body = f"""
+$reviewed = {json.dumps(str(reviewed))}
+$original = {json.dumps(str(original))}
+$selected = Resolve-SetupRecoveryWrapper -Reviewed $reviewed -Existing $original -Revision 4
+try {{ Resolve-SetupRecoveryWrapper -Reviewed $reviewed -Revision 4 | Out-Null; $missing = '' }}
+catch {{ $missing = $_.Exception.Message }}
+[IO.File]::AppendAllText($reviewed, 'different')
+try {{ Resolve-SetupRecoveryWrapper -Reviewed $reviewed -Existing $original -Revision 4 | Out-Null; $different = '' }}
+catch {{ $different = $_.Exception.Message }}
+@{{ selected = $selected; missing = $missing; different = $different }} | ConvertTo-Json -Compress
+"""
+    result = _run_setup_functions(["Resolve-SetupRecoveryWrapper"], body)
+    assert Path(str(result["selected"])) == original
+    assert original.read_bytes() == original_bytes
+    assert "recovery wrapper" in str(result["missing"]).lower()
+    assert "differs" in str(result["different"]).lower()
+
+
 def test_setup_version_resource_has_source_bound_numeric_and_display_versions(tmp_path: Path) -> None:
     resource = tmp_path / "setup-version-info.txt"
     body = f"""

@@ -8,6 +8,7 @@ param(
     [ValidateRange(1, 65535)]
     [int]$SetupRevision,
     [string]$RetainedSetupSha256,
+    [string]$ExistingRecoveryWrapper,
     [Parameter(Mandatory)][string]$EndpointOrigin,
     [Parameter(Mandatory)][string]$EndpointCaFile,
     [string]$InitialRuntimeManifest,
@@ -101,6 +102,24 @@ function Resolve-SetupReleaseId {
         throw 'A Setup revision requires the original signed recovery EXE SHA-256.'
     }
     return "$AgentVersion-setup.$Revision"
+}
+
+function Resolve-SetupRecoveryWrapper {
+    param([string]$Reviewed, [string]$Existing, [int]$Revision)
+    if ($Revision -eq 0) { return $Reviewed }
+    if ([string]::IsNullOrWhiteSpace($Existing)) {
+        throw 'A Setup revision requires the original embedded recovery wrapper.'
+    }
+    $resolved = [IO.Path]::GetFullPath($Existing)
+    if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+        throw 'The original embedded recovery wrapper is unavailable.'
+    }
+    $original = [IO.File]::ReadAllText($resolved).Replace("`r`n", "`n")
+    $current = [IO.File]::ReadAllText($Reviewed).Replace("`r`n", "`n")
+    if ($original -cne $current) {
+        throw 'The original recovery wrapper differs from reviewed source.'
+    }
+    return $resolved
 }
 
 function Assert-SetupSigningInputs {
@@ -266,6 +285,8 @@ $releaseId = Resolve-SetupReleaseId -AgentVersion $Version -Revision $SetupRevis
     -HasNativeMedia ($hasExistingMsi -and -not [string]::IsNullOrWhiteSpace($ExistingCoreArchive)) `
     -IsolatedOutput (-not [string]::IsNullOrWhiteSpace($WixBuildRoot) -and -not (Test-Path -LiteralPath $effectiveWixBuildRoot)) `
     -RetainedSetupSha256 $RetainedSetupSha256
+$recoveryWrapperSource = Resolve-SetupRecoveryWrapper -Reviewed $setupWrapperSource `
+    -Existing $ExistingRecoveryWrapper -Revision $SetupRevision
 if (-not (Test-Path -LiteralPath $EndpointCaFile -PathType Leaf)) {
     throw "Endpoint CA file is missing."
 }
@@ -388,11 +409,13 @@ if ($ExistingCoreArchive) {
 $setupCa = Join-Path $payloadRoot 'endpoint-ca.crt'
 $setupConfig = Join-Path $payloadRoot 'setup-config.json'
 $setupMsiReleaseManifest = Join-Path $payloadRoot 'EndpointAgent.release.json'
+$setupRecoveryWrapper = Join-Path $payloadRoot 'Install-EndpointAgentCanary.ps1'
 $setupVersionFile = Join-Path $setupRoot 'setup-version-info.txt'
 Write-SetupVersionResource -Version $Version -Path $setupVersionFile
 Copy-Item -LiteralPath $msiPath -Destination $setupMsi -Force
 Copy-Item -LiteralPath $EndpointCaFile -Destination $setupCa -Force
 Copy-Item -LiteralPath $releaseMsiManifestPath -Destination $setupMsiReleaseManifest -Force
+Copy-Item -LiteralPath $recoveryWrapperSource -Destination $setupRecoveryWrapper
 $setupConfigValues = @{
     schema_version = 'endpoint_windows_setup_config_v1'
     endpoint_origin = $EndpointOrigin.TrimEnd('/')
@@ -409,6 +432,7 @@ $previousCoreArchive = $env:ENDPOINT_SETUP_CORE_ARCHIVE
 $previousCa = $env:ENDPOINT_SETUP_CA_FILE
 $previousConfig = $env:ENDPOINT_SETUP_CONFIG
 $previousMsiReleaseManifest = $env:ENDPOINT_SETUP_MSI_RELEASE_MANIFEST
+$previousRecoveryWrapper = $env:ENDPOINT_SETUP_RECOVERY_WRAPPER
 $previousVersionFile = $env:ENDPOINT_SETUP_VERSION_FILE
 try {
     $env:ENDPOINT_SETUP_MSI = $setupMsi
@@ -416,6 +440,7 @@ try {
     $env:ENDPOINT_SETUP_CA_FILE = $setupCa
     $env:ENDPOINT_SETUP_CONFIG = $setupConfig
     $env:ENDPOINT_SETUP_MSI_RELEASE_MANIFEST = $setupMsiReleaseManifest
+    $env:ENDPOINT_SETUP_RECOVERY_WRAPPER = $setupRecoveryWrapper
     $env:ENDPOINT_SETUP_VERSION_FILE = $setupVersionFile
     & $python -m PyInstaller --noconfirm --clean --distpath $distRoot --workpath $workRoot (Join-Path $repositoryRoot 'pc_agent\pyinstaller_windows_setup.spec')
     if ($LASTEXITCODE -ne 0) { throw "Windows Setup PyInstaller build failed." }
@@ -426,6 +451,7 @@ finally {
     $env:ENDPOINT_SETUP_CA_FILE = $previousCa
     $env:ENDPOINT_SETUP_CONFIG = $previousConfig
     $env:ENDPOINT_SETUP_MSI_RELEASE_MANIFEST = $previousMsiReleaseManifest
+    $env:ENDPOINT_SETUP_RECOVERY_WRAPPER = $previousRecoveryWrapper
     $env:ENDPOINT_SETUP_VERSION_FILE = $previousVersionFile
 }
 $setupExe = Join-Path $distRoot 'EndpointAgentSetup.exe'

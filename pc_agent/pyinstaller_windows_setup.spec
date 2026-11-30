@@ -34,6 +34,10 @@ setup_version_file = _public_payload(
     "ENDPOINT_SETUP_VERSION_FILE", "setup-version-info.txt"
 )
 setup_installer_wrapper = project_root / "packaging" / "windows" / "Install-EndpointAgentCanary.ps1"
+if os.environ.get("ENDPOINT_SETUP_RECOVERY_WRAPPER"):
+    setup_installer_wrapper = _public_payload(
+        "ENDPOINT_SETUP_RECOVERY_WRAPPER", "Install-EndpointAgentCanary.ps1"
+    )
 if not setup_installer_wrapper.is_file():
     raise SystemExit("Install-EndpointAgentCanary.ps1 is required for a Windows Setup build")
 
