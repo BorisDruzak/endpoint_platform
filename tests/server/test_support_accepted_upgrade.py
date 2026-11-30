@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -74,6 +75,24 @@ async def test_deferred_registration_never_queues_first_access_or_rotates_keys(u
     row.revoked_at = datetime.now(UTC)
     with pytest.raises(SupportConflict):
         await register(session, device, credential, body)
+
+
+@pytest.mark.asyncio
+async def test_deferred_registration_prevents_later_defaults_for_existing_disabled_row(upgrade, tmp_path):
+    session, device, credential, body, _, _ = upgrade
+    settings = configured(tmp_path)
+    normal = SupportRegistration.model_validate(body.model_dump(include=set(SupportRegistration.model_fields)))
+    row = await register(session, device, credential, normal,
+                         settings=replace(settings, support_install_auto_enable=False))
+    assert row.revision == 1 and row.installation_access_pending_until is None
+
+    assert await register(session, device, credential, body, settings=settings) is row
+    assert await register(session, device, credential, normal, settings=settings) is row
+    assert row.installation_access_pending_until is None
+    assert not row.enabled and not row.operator_public_keys and row.expires_at is None
+    assert row.revision == 2 and row.generation == 1
+    assert await register(session, device, credential, body, settings=settings) is row
+    assert row.revision == 2
 
 
 @pytest.mark.asyncio
