@@ -68,6 +68,141 @@ records the follow-up fixes and tests on the signed Windows artifacts.
 The [Windows 3.2.282 Lab receipt](../verification/2026-11-28-windows-3.2.282-lab.md)
 records the signed candidate, VM coverage and original incident evidence.
 
+## Windows 3.2.290 — Support registration after a late MSI ACK on VM548
+
+**Passed on November 30, 2026.** A single Console assignment updated the
+original VM548 (Windows 10 Pro 19045.6456) from .287 to signed .290. The
+operator added the MSI to the private VM549 native catalog only after Setup
+exited. The existing installation-event sender then registered the passive
+Support 1.1.14 service. The trial used the existing VM pair and a single
+Setup launch. No recovery EXE, manual service start or event replay was used.
+
+| UTC | Observation |
+| --- | --- |
+| 07:56:12.614 | The original Setup exited with native 0. The protected journal then showed the new installation fact pending, the provider still at ACK3 and the prepared service without a registration, grant or listener. |
+| 07:56:49–07:56:53 | The canonical Lab publisher registered the hidden MSI after Setup had exited. |
+| 07:56:57.036 | The provider accepted ACK4. The guest persisted the same ACK and kept its preparation while the original assignment was verifying. |
+| 07:59:27.933 | Console accepted `applied` after six samples over 182.268 seconds. Core and companion services were stable, the user sensor was present and the connection and all four private identity checks passed. |
+| 08:00:02.765 | The independent service reported `installed=true`, version 1.1.14 and no error. Its policy was disabled, the tunnel was disconnected and the provider exported zero leases. |
+| 08:02:13.133 | After a separate temporary operator grant, a strict gateway-and-device-pinned SSH command returned exit 0 as `ENDPT-LAB491\laboperator`. It confirmed administrator membership, the exact Support image and guest hardware UUID `894f9f83-f5d5-48ce-a93c-fe7ed30dab71`. |
+
+At 08:02:33 UTC the service reported again with policy revision 4
+disabled and no active tunnel. The final provider readback showed zero
+leases. The gateway listener and temporary operator route were removed.
+Repeated reads from the guest and provider returned the same event and ACK4.
+At 08:04:16 UTC the private Console issued qualification
+`aef8dd77-0850-4a9b-9c8d-a5e5aca48279` for that assignment, with fresh WSS,
+UserSensor and Setup Observer evidence. The qualification is stored on VM549.
+
+The original device was `ac5431f8-aaf5-4d4f-8f0a-2574914f312b`,
+Console assignment `2a82c854-c374-4086-b49d-f3d21becfa39`,
+attempt `186ec334-77a5-4b07-966e-5742c6b85632`, native transaction
+`0b9d9adc-8022-443c-87b6-906f7218d68f` and installation event
+`5698ffca-0703-55ca-888c-d389ff3304a3`. These identifiers connect the
+protected Setup exit, local and server ACK, registration audit and SSH
+attestation to the same upgrade.
+
+| Signed Lab artifact | SHA-256 |
+| --- | --- |
+| Full Setup 3.2.290 EXE | `2c88f4c86f432c3b24c9993c449ade88c748fa76573b288206cd73d8a2951e22` |
+| MSI embedded in that EXE | `cc572d641f64b67b2aa320aa5eafca2bd2554c8b48a669809cf445ee72002400` |
+| Support 1.1.14 EXE | `a006f100f74bd483e37510569be1f711f753ccb4858525e295a0d47f42ba7f8d` |
+
+Build `c212bcb703b4656848299fd62cecf7d4deb16269` passed the complete
+Windows release gate on Python 3.12.16 (3,609 passed, four skipped).
+Three OpenSSH cases passed separately against the pinned Microsoft ZIP;
+the remaining skip is POSIX-only. The publisher, timestamps and nested
+payloads were verified. Build and test receipts are under
+`C:/endpoint-platform-wix-build/qualify-windows-late-native-ack-retry-20261130`;
+the guest, provider and SSH receipts are under
+`C:/endpoint-platform-wix-build/lab-delayed-native-ack-548-290-20261130`.
+
+The final receipt is `qualification-290-receipt.md`, SHA-256
+`74b19b4505cb3b26f7d8e10c5e78b828ae9868bdcdd1c143dd832495f110534b`.
+All 19 digests in `qualification-290-evidence.sha256` matched. The Lab desktop
+session was closed and the existing test account's prior expiry restored.
+The isolated .290 pair is retained with its matching verified VM549 database
+dump for repeat testing; its SHA-256 is
+`187ddb82943213e3959cd7304ef45aed3e26dd530786fb4e13958d73f50f0c69`.
+
+**Release status.** This case passes on VM548. Production still serves .277
+on provider `d2a01f9fba95`, schema 0056, in the last read-only check.
+Its provider lacks the new registration route and the qualification support
+for these source profiles. Deployment of the compatible provider with its
+prerequisite migrations, target-environment registration and verification
+of the same signed bytes, exact-source Console qualification and a reviewed,
+authorized delivery scope are outstanding. The four original incidents
+(109, 1601, the missing OpenSSH worker outcome and WSS disconnects) still
+lack field root-cause or terminal evidence. Their recorded Lab acceptance
+criteria passed. The earlier Windows 11 SSH check used .288 with the MSI registered before Setup.
+
+## Windows 3.2.289 Lab qualification for late MSI registration
+
+On VM548 the first .288 Console upgrade finished while its MSI catalog entry
+was missing. The native sender later delivered the installation event, but
+the optional Support component had missed its activation step. The successful
+.288 SSH runs used a different ordering.
+
+For the new trial the existing VM548 and private VM549 database were restored
+to their paired .287 baseline. On November 30 the original device was at ACK3,
+the Support API returned 404, and the preceding native transaction ID matched
+the protected stage operation. The previous successful .288 pair is preserved.
+The Lab provider now checks the native ACK against the device, credential,
+Console assignment and attempt. Deferred registration keeps access disabled,
+including after a repeated registration. The provider change requires no new
+database migration. VM549 runs the two changes from commits
+`2463168ebed1eb9075ad0b143ea38adcde645366` and
+`0cec2bc21ed507cd7c36bc90763c5702d58d0e59`.
+
+**Signed Lab build.** Full Setup 3.2.289 and Support 1.1.13 use build commit
+`f40e14c4fdc9ab738a0ef1d0042e1b44ce6185e1`. Publisher and timestamp
+verified for the EXE, its MSI and the Support service. The Setup SHA-256 is
+`2ce03eb60bac5d4f133d9e76768b6ab9c5341e1a856201d2f1bc4b39125c1b2f`;
+the embedded MSI is `cfc01909a4c37c5523db0fc2c80044e6560a61171bed75f2860328e736f925c1`.
+The Support image is `195039365248df21447f66bebbdcc0d48a13442f1931e8e57d005b0c22a3611f`.
+
+The client fix is `e2191b3628f30750e6f603e3799dc9977d1739b2`. The original
+Setup prepares an absent service in a passive state. After a late ACK the
+existing event sender completes its registration against the exact device,
+attempt and MSI. A stopped or replaced service invalidates the preparation.
+A separate operator grant controls SSH. The packaging contract test was
+updated in `37c74b2ac3523e758f18d1711c3bbe96c30ab78e`.
+
+**VM548 result for .289: failed after ACK.** Assignment
+`c2fa26f9-1356-41b5-a4f3-0428138a57a3` and attempt
+`ced05f57-26d7-4159-9ba3-7c2699d214e6` ran the signed Setup once. It
+prepared the passive service at 07:20:35 UTC and exited with native 0.
+The candidate-only MSI entry was registered at 07:27 UTC. The provider and
+guest retained ACK4 for the same installation event
+`91bbb99f-93c6-572e-b3ef-99c6c9b6a4ba` at 07:31:22.160417 UTC.
+Support remained 404. The provider recorded no deferred registration request
+and no SSH grant was opened. The protected intent had disappeared by 07:32:50.
+
+The Console alternated between verification and recovery. Its next check
+reported `setup_agent_not_running`. Windows also recorded memory exhaustion
+during the run. Two timed-out Lab diagnostic processes were verified and
+stopped. Windows Event 2004 named one of them and a third process whose
+command line could no longer be verified. The exact branch that removed
+the intent was not logged by .289. A regression test reproduced its loss when
+the same native0 attempt was temporarily in `recovery_required`.
+Commit `6e67fa2d78b5a1b46733595346ed424f6e8005dd` preserves the preparation
+through this state and waits for an acknowledged Console `applied` result
+before completing passive registration. The .289 guest and provider are
+preserved in the paired checkpoint `ack289-native0-support-hold`. Its verified
+database dump SHA-256 is
+`56af1be82c40c59b9ce3292e9a9208d91e1a188b835fffb438620738f041798b`.
+The original .289 evidence is under
+`C:/endpoint-platform-wix-build/lab-delayed-native-ack-548-20261130`.
+
+The complete Windows gate for .289 passed 3,605 cases with four skips on
+its frozen revision. Three OpenSSH cases passed separately with the pinned
+ZIP; one test is POSIX-only. The .290 trial above used the same VM548 and VM549 pair.
+
+At 06:45 UTC the production provider still served the .277 primary, had no
+accepted-upgrade registration route and had no .289 candidate. Production
+deployment, exact-source Console qualification and review of delivery scope
+remain release gates.
+
 ## 2026-11-27 Windows Setup 3.2.277 production wave
 
 ### Stale observer directory can retain native recovery ownership
