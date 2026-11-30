@@ -419,6 +419,7 @@ async def test_alt_pending_stays_hidden_if_durable_handoff_cannot_be_written(tmp
     assert not pending.exists()
 
 
+@pytest.mark.usefixtures("journal_test_directory")
 @pytest.mark.parametrize("interruption", ["before_rename", "after_rename"])
 @pytest.mark.asyncio
 async def test_alt_handoff_recovers_after_interruption_at_pending_rename(
