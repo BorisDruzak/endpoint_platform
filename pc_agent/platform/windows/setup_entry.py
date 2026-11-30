@@ -244,14 +244,19 @@ def _embedded_recovery_operation(msi_path: Path) -> str | None:
 
 
 @contextmanager
-def _recovery_setup_image(msi_path: Path, manifest_path: Path):
+def _recovery_setup_image(msi_path: Path, manifest_path: Path, *, recover_failed_core: bool):
     """Keep the original pinned recovery EXE when a revised wrapper reuses its MSI."""
     from pc_agent.platform.windows import durable_state, installer_fence
 
     image = Path(sys.executable).absolute()
+    if recover_failed_core:
+        yield image
+        return
     expected = _read_public_setup_config(msi_path.with_name("setup-config.json")).get("retained_setup_sha256")
     if expected is not None:
         digest = json.loads(manifest_path.read_bytes())["package_sha256"]
+        if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+            raise SetupInstallError("MSI_RELEASE_INVALID")
         paths = WindowsUpdatePaths.production()
         retained = paths.install_root.parent / "installer-cache" / ("msi-" + digest) / "EndpointAgentSetup.exe"
         if os.path.lexists(retained):
@@ -267,8 +272,18 @@ def _recovery_setup_image(msi_path: Path, manifest_path: Path):
                     except ValueError:
                         pass  # The native cache still requires the live wrapper's exact bytes.
                     else:
-                        yield retained
-                        return
+                        from pc_agent.platform.windows.authenticode_timestamp import has_verified_timestamp
+                        from pc_agent.platform.windows.native_setup_observer import _PUBLISHER
+
+                        try:
+                            durable_state._checked_path(image, image.parent)
+                        except ValueError as error:
+                            raise SetupInstallError("SETUP_PUBLISHER_UNTRUSTED") from error
+                        with durable_state._pinned_copy_source(image):
+                            if not has_verified_timestamp(image, _PUBLISHER, cache_only=True):
+                                raise SetupInstallError("SETUP_PUBLISHER_UNTRUSTED")
+                            yield retained
+                            return
     yield image
 
 
@@ -298,7 +313,10 @@ def _install_embedded_msi(
     # A frozen Python process can inherit PowerShell 7's module path. Windows
     # PowerShell 5.1 then cannot autoload its own Get-FileHash/JSON modules.
     environment["PSModulePath"] = str(windows_powershell / "Modules")
-    setup_image = _recovery_setup_image(msi_path, manifest_path) if getattr(sys, "frozen", False) else nullcontext()
+    setup_image = (
+        _recovery_setup_image(msi_path, manifest_path, recover_failed_core=recover_failed_core)
+        if getattr(sys, "frozen", False) else nullcontext()
+    )
     try:
         with setup_image as image:
             if image is not None:
