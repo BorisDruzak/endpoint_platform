@@ -104,20 +104,25 @@ async def register(session,device_id,credential_id,body,*,lifecycle_events=None,
     if row is not None and row.platform!=platform:
         raise SupportConflict('Support platform does not match registration')
     if deferred and row is not None:
-        if (row.revoked_at or row.reset_registration_allowed or row.installation_access_pending_until
-                or row.enabled or row.source_credential_id != credential_id
-                or row.tunnel_public_key != body.tunnel_public_key or row.host_public_key != body.host_public_key):
+        if (row.reset_registration_allowed or row.installation_access_pending_until
+                or row.enabled or row.source_credential_id != credential_id):
             raise SupportConflict('Support registration is unavailable')
-        if row.revision == 1 and row.generation == 1:
-            # Record the same no-auto-access decision as for a new deferred row.
-            row.revision += 1
-            await session.flush()
-        return row
+        if row.revoked_at is None:
+            if row.tunnel_public_key != body.tunnel_public_key or row.host_public_key != body.host_public_key:
+                raise SupportConflict('Support registration is unavailable')
+            if row.revision == 1 and row.generation == 1:
+                # Record the same no-auto-access decision as for a new deferred row.
+                row.revision += 1
+                await session.flush()
+            return row
     replacing=bool(row and row.reset_registration_allowed)
     ticket = None
     if row and not replacing and (row.revoked_at is not None or row.tunnel_public_key != body.tunnel_public_key or row.host_public_key != body.host_public_key):
         from .native_rebind import native_ticket
         ticket = await native_ticket(session,row,credential_id,now)
+    if deferred and row is not None and (ticket is None or ticket.support_auto_eligible):
+        # A deferred upgrade may consume only the passive native return ticket.
+        raise SupportConflict('Support registration is unavailable')
     if row and not replacing and ticket is None:
         if row.revoked_at is not None or row.tunnel_public_key!=body.tunnel_public_key or row.host_public_key!=body.host_public_key or row.source_credential_id!=credential_id:
             raise SupportConflict('Support key ownership conflict')
@@ -218,15 +223,18 @@ async def verify_accepted_upgrade(session, device_id, credential_id, request, no
     try:
         source = InstallationNativeProof.model_validate(previous.payload.get('native'))
         target = InstallationNativeProof.model_validate(current.payload.get('native'))
-        media = await resolve_windows_source(session, target)
     except ValueError:
         raise SupportConflict('Native release is unavailable') from None
     release = await session.get(SetupRelease, job.release_id)
     if (release is None or release.version != target.version or release.msi_sha256 != target.msi_sha256
-            or release.sha256 != media.setup_sha256 or release.source_revision != media.source_commit
+            or release.source_revision != target.source_revision
             or job.source_msi_sha256 != source.msi_sha256
             or job.source_foundation_version != source.version or source.msi_sha256 == target.msi_sha256):
         raise SupportConflict('Console release does not match the native upgrade')
+    try:
+        await resolve_windows_source(session, target, setup_sha256=release.sha256)
+    except ValueError:
+        raise SupportConflict('Native release is unavailable') from None
 
 
 async def consume_installation_access(session,row,settings,now,*,request_id=None):
