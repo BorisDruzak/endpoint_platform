@@ -19,7 +19,7 @@ from endpoint_server.db.models import AdminUser, AdminSession
 from endpoint_server.updates.agent_routes import _authenticate_device, _artifact_path, _revalidate_device_principal
 from .models import SetupRelease, SetupAssignment, SetupClientPresence, SetupPreparation
 from .preparation import request_setup, cancel_preparation
-from .service import (SetupConflict, register_release, assign_setup, cancel_assignment,
+from .service import (WINDOWS_PROFILE_QUALIFICATION_CHANGED, SetupConflict, register_release, assign_setup, cancel_assignment,
                       record_presence, record_progress, release_manifest, qualified_presence)
 
 admin_router = APIRouter(prefix='/api/admin/setup-updates', tags=['admin-setup-updates'])
@@ -32,7 +32,8 @@ def assignment_data(job):
             'updated_at', 'safe_code', 'bridge_rollout_id', 'return_rollout_id', 'assignment_id')}
     return {key: getattr(job, key) for key in (
         'id', 'device_id', 'release_id', 'status', 'reason', 'assigned_at', 'updated_at',
-        'started_at', 'finished_at', 'safe_code', 'last_report')}
+        'started_at', 'finished_at', 'safe_code', 'last_report', 'windows_edition', 'windows_build',
+        'source_foundation_version', 'source_core_version', 'source_msi_sha256')}
 
 
 async def revalidate_admin(request, session, principal):
@@ -94,7 +95,8 @@ async def device_updates(device_id: UUID, request: Request,
         preps = (await session.scalars(select(SetupPreparation).where(SetupPreparation.device_id == device_id,
             SetupPreparation.status != 'completed').order_by(SetupPreparation.created_at.desc()).limit(50))).all()
         return {'client': None if presence is None else {key: getattr(presence, key) for key in (
-            'client_version', 'foundation_version', 'core_version', 'ready', 'safe_code', 'last_seen_at')},
+            'client_version', 'foundation_version', 'core_version', 'ready', 'safe_code', 'last_seen_at',
+            'windows_edition', 'windows_build')},
             'data': [assignment_data(row) for row in preps + list(jobs)]}
 
 
@@ -183,7 +185,10 @@ async def progress(assignment_id: UUID, body: SetupProgressV1, request: Request)
         except Exception:
             await session.rollback()
             raise
-        return {'assignment_id': job.id, 'phase': job.status, 'attempt_id': job.attempt_id}
+        receipt = {'assignment_id': job.id, 'phase': job.status, 'attempt_id': job.attempt_id}
+        if job.status == 'blocked' and job.safe_code == WINDOWS_PROFILE_QUALIFICATION_CHANGED:
+            receipt['safe_code'] = job.safe_code
+        return receipt
 
 
 @agent_router.get('/assignments/{assignment_id}/status')

@@ -2535,6 +2535,34 @@ paths:
       security:
         -
           AgentBearer: []
+  "/agent/v1/support-access/register-accepted-upgrade":
+    post:
+      tags:
+        - "agent-support-access"
+      summary: "Complete disabled Windows Support registration for an acknowledged Console upgrade"
+      operationId: "registration_after_upgrade_agent_v1_support_access_register_accepted_upgrade_post"
+      requestBody:
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/SupportAcceptedUpgradeRegistration"
+        required: true
+      responses:
+        "200":
+          description: "Successful Response"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/SupportRegistrationResult"
+        "422":
+          description: "Validation Error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+      security:
+        -
+          AgentBearer: []
   "/agent/v1/support-access/policy":
     get:
       tags:
@@ -13921,6 +13949,44 @@ components:
         - "status"
         - "collected_at"
       title: "SoftwareListResultV1"
+    SupportAcceptedUpgradeRegistration:
+      properties:
+        tunnel_public_key:
+          type: "string"
+          maxLength: 128
+          title: "Tunnel Public Key"
+        host_public_key:
+          type: "string"
+          maxLength: 128
+          title: "Host Public Key"
+        component_version:
+          type: "string"
+          maxLength: 20
+          pattern: "^\\d{1,5}\\.\\d{1,5}\\.\\d{1,5}$"
+          title: "Component Version"
+        installation_event_id:
+          type: "string"
+          format: "uuid"
+          title: "Installation Event Id"
+        assignment_id:
+          type: "string"
+          format: "uuid"
+          title: "Assignment Id"
+        attempt_id:
+          type: "string"
+          format: "uuid"
+          title: "Attempt Id"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "tunnel_public_key"
+        - "host_public_key"
+        - "component_version"
+        - "installation_event_id"
+        - "assignment_id"
+        - "attempt_id"
+      title: "SupportAcceptedUpgradeRegistration"
+      description: "Complete component installation for one acknowledged Console upgrade."
     SupportPlatform:
       properties:
         device_id:

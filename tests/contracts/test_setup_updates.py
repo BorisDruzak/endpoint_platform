@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from endpoint_contracts.setup_updates import (
-    SetupReleaseManifestV1, SetupProgressV1, validate_setup_transition,
+    SetupClientHelloV1, SetupReleaseManifestV1, SetupProgressV1, validate_setup_transition,
 )
 
 
@@ -20,6 +20,17 @@ def test_signed_full_setup_manifest_has_its_own_wire_contract(release):
     value = SetupReleaseManifestV1.model_validate(release)
     assert value.version == '3.2.158'
     assert value.artifact_name.endswith('.exe')
+
+
+@pytest.mark.parametrize('client_version', ['1.0.14', '1.0.15'])
+def test_foundation_msi_observation_is_optional_and_bound_to_a_version(client_version):
+    legacy = {'client_version': '1.0.13', 'foundation_version': '3.2.205', 'ready': True}
+    assert SetupClientHelloV1.model_validate(legacy).foundation_msi_sha256 is None
+    modern = dict(legacy, client_version=client_version, foundation_msi_sha256='1' * 64)
+    assert SetupClientHelloV1.model_validate(modern).foundation_msi_sha256 == '1' * 64
+    for changes in ({'client_version': '1.0.13'}, {'foundation_version': None}, {'foundation_msi_sha256': 'bad'}):
+        with pytest.raises(ValidationError):
+            SetupClientHelloV1.model_validate(modern | changes)
 
 
 @pytest.mark.parametrize('field,value', [
@@ -121,3 +132,11 @@ def test_recovered_target_requires_healthy_real_active_sensor_soak(defect):
     with pytest.raises(ValidationError):
         SetupProgressV1(attempt_id=uuid4(), phase='failed',
                         safe_code='native_failed_target_recovered', proof=evidence)
+
+@pytest.mark.parametrize('code', ['setup_legacy_browser_active', 'setup_legacy_browser_state_unknown'])
+def test_legacy_browser_reason_only_describes_pre_native_block(code):
+    attempt_id = uuid4()
+    assert SetupProgressV1(attempt_id=attempt_id, phase='blocked', safe_code=code).safe_code == code
+    for phase in ('installing', 'recovery_required', 'failed'):
+        with pytest.raises(ValidationError):
+            SetupProgressV1(attempt_id=attempt_id, phase=phase, safe_code=code)

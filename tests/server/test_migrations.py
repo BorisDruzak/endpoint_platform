@@ -153,7 +153,12 @@ def test_migration_history_has_exactly_one_head() -> None:
         _alembic_config("postgresql+asyncpg://unused@127.0.0.1/unused")
     )
 
-    assert script.get_heads() == ["0056_context_collection_history"]
+    assert script.get_heads() == ["0058_setup_windows_profile"]
+    assert script.get_revision("0058_setup_windows_profile").down_revision == "0057_stability_cups_merge"
+    merged = script.get_revision("0057_stability_cups_merge")
+    assert merged.is_merge_point
+    assert merged.down_revision == ("0056_context_collection_history", "0040_cups_operations")
+    assert script.get_revision("0040_cups_operations").down_revision == "0039_power_source_state"
     assert script.get_revision("0056_context_collection_history").down_revision == "0055_command_delivery_lookup"
     assert script.get_revision("0055_command_delivery_lookup").down_revision == "0054_periodic_context_profiles"
     assert script.get_revision("0054_periodic_context_profiles").down_revision == "0053_activity_dirty_since"
@@ -162,6 +167,44 @@ def test_migration_history_has_exactly_one_head() -> None:
     merge = script.get_revision("0051_staging_linux_worktime")
     assert merge.is_merge_point
     assert merge.down_revision == ("0050_linux_enrollment_binding", "0044_worktime_helpdesk")
+
+
+@pytest.mark.parametrize("starting_revision", ["0056_context_collection_history", "0040_cups_operations"])
+def test_stability_cups_merge_preserves_existing_rows(empty_database_url: str, starting_revision: str) -> None:
+    config = _alembic_config(empty_database_url)
+    plain_url = make_url(empty_database_url).set(drivername="postgresql").render_as_string(hide_password=False)
+    command.upgrade(config, starting_revision)
+    device_id = uuid4()
+    asyncio.run(_execute(plain_url, f"INSERT INTO devices (id, device_identifier) VALUES ('{device_id}', 'merge-device')"))
+    if starting_revision == "0040_cups_operations":
+        client_id = uuid4()
+        asyncio.run(_execute(plain_url, f"""
+            INSERT INTO service_clients (id, client_identifier, display_name)
+            VALUES ('{client_id}', 'merge-client', 'Merge fixture');
+            INSERT INTO endpoint_operations
+                (id, requested_by_service_client_id, device_id, idempotency_key, capability,
+                 parameters, status, deadline_at, completed_at, action_result)
+            VALUES ('{uuid4()}', '{client_id}', '{device_id}', 'merge-operation',
+                    'printer.cups.testpage.submit', '{{}}', 'succeeded', now() + interval '1 minute',
+                    now(), '{{"job_id": 11}}');
+        """))
+
+    command.upgrade(config, "head")
+    revisions = "SELECT version_num FROM alembic_version"
+    assert [row["version_num"] for row in asyncio.run(_fetch(plain_url, revisions))] == ["0058_setup_windows_profile"]
+    assert asyncio.run(_fetch(plain_url, "SELECT id FROM devices"))[0]["id"] == device_id
+    index_query = "SELECT to_regclass('ix_context_collections_device_profile_requested') AS history_index"
+    assert asyncio.run(_fetch(plain_url, index_query))[0]["history_index"] is not None
+    results = asyncio.run(_fetch(plain_url, "SELECT action_result->>'job_id' AS job_id FROM endpoint_operations"))
+    assert [row["job_id"] for row in results] == (["11"] if starting_revision == "0040_cups_operations" else [])
+
+    command.downgrade(config, "0056_context_collection_history")
+    assert {row["version_num"] for row in asyncio.run(_fetch(plain_url, revisions))} == {
+        "0056_context_collection_history", "0040_cups_operations",
+    }
+    command.upgrade(config, "head")
+    assert [row["version_num"] for row in asyncio.run(_fetch(plain_url, revisions))] == ["0058_setup_windows_profile"]
+    assert asyncio.run(_fetch(plain_url, "SELECT action_result->>'job_id' AS job_id FROM endpoint_operations")) == results
 
 
 def test_periodic_context_profile_migration_preserves_unknown_and_empty(empty_database_url: str):

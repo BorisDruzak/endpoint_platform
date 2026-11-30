@@ -9,7 +9,8 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 
 from endpoint_contracts.setup_updates import (
-    ACTIVE_SETUP_PHASES, TERMINAL_SETUP_PHASES, QUALIFIED_SETUP_CLIENT_VERSIONS, LEGACY_SETUP_CLIENT_VERSION, SetupReleaseManifestV1,
+    ACTIVE_SETUP_PHASES, TERMINAL_SETUP_PHASES, PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS, QUALIFIED_SETUP_CLIENT_VERSIONS,
+    LEGACY_SETUP_CLIENT_VERSION, SetupReleaseManifestV1,
     SetupClientHelloV1, SetupInterruptedSourceV1, SetupProgressV1, validate_setup_transition,
 )
 from endpoint_contracts.update_safety import validate_public_update_prose
@@ -18,11 +19,15 @@ from endpoint_server.db.models import Device, DeviceInstance, DeviceSession, Upd
 from endpoint_server.db.instance_order import latest_instance_order
 from endpoint_server.updates.agent_routes import _artifact_path
 
-from .models import SetupRelease, SetupAssignment, SetupClientPresence, SetupPreparation
+from .models import SetupRelease, SetupAssignment, SetupClientPresence, SetupPreparation, SetupFleetDecision
 
 
 class SetupConflict(ValueError):
     """No authority or proof for this requested transition."""
+
+
+WINDOWS_PROFILE_QUALIFICATION_CHANGED = 'windows_profile_qualification_changed'
+WINDOWS_PROFILE_SOURCE_MISSING = 'windows_profile_source_missing'
 
 
 def utc(value):
@@ -39,7 +44,7 @@ def qualified_presence(presence, now):
     if presence is None or not presence.ready:
         return False
     client_version = presence.client_version
-    if client_version in ('1.0.10', '1.0.13') and not (presence.foundation_version and presence.core_version):
+    if client_version in ('1.0.10', '1.0.13', *PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS) and not (presence.foundation_version and presence.core_version):
         return False
     supported = client_version in (*QUALIFIED_SETUP_CLIENT_VERSIONS, LEGACY_SETUP_CLIENT_VERSION, '1.0.10')
     return bool(supported and -timedelta(seconds=30) <= now - utc(presence.last_seen_at) <= timedelta(minutes=10))
@@ -120,6 +125,13 @@ async def record_presence(session, device_id, hello, *, now=None):
     return presence
 
 
+async def setup_platform_unsupported(session, device_id):
+    # Call under the Device row lock before creating or handing off a job.
+    platform = await session.scalar(select(DeviceInstance.platform).where(DeviceInstance.device_id == device_id)
+        .order_by(*latest_instance_order()).limit(1))
+    return platform is not None and platform != 'windows_amd64'
+
+
 async def assign_setup(session, device_id, release_id, reason, *, actor, request_id, now=None, assignment_id=None):
     now = now_utc(now)
     await lock_device(session, device_id)
@@ -132,6 +144,8 @@ async def assign_setup(session, device_id, release_id, reason, *, actor, request
     reason = validate_public_update_prose(reason, field_name='reason', max_length=256)
     if not reason or len(reason) > 256:
         raise SetupConflict('bounded reason is required')
+    if await setup_platform_unsupported(session, device_id):
+        raise SetupConflict('Windows Setup is unavailable for this platform')
     presence = await session.scalar(select(SetupClientPresence).where(
         SetupClientPresence.device_id == device_id))
     if not qualified_presence(presence, now):
@@ -145,10 +159,14 @@ async def assign_setup(session, device_id, release_id, reason, *, actor, request
         SetupPreparation.status.in_(['preparing_client', 'restoring_core'])))
     if active or core_active or prep_active:
         raise SetupConflict('device already has an active update')
+    profiled = presence.client_version in PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS
     job = SetupAssignment(id=assignment_id or uuid4(), device_id=device_id, release_id=release_id, status='assigned',
         reason=reason, assigned_at=now, updated_at=now,
         source_foundation_version=presence.foundation_version,
-        source_core_version=presence.core_version, source_client_version=presence.client_version)
+        source_core_version=presence.core_version, source_client_version=presence.client_version,
+        source_msi_sha256=presence.foundation_msi_sha256 if profiled else None,
+        windows_edition=presence.windows_edition if profiled else None,
+        windows_build=presence.windows_build if profiled else None)
     session.add(job)
     await session.flush()
     await audit(session, job, 'assigned', actor, request_id, now)
@@ -175,10 +193,14 @@ async def cancel_assignment(session, assignment_id, *, actor, request_id, now=No
     except ValueError as error:
         raise SetupConflict('native operation may have started; wait for its outcome') from error
     if job.status != 'cancelled':
-        job.status = 'cancelled'
-        job.updated_at = job.finished_at = now
-        await audit(session, job, 'cancelled', actor, request_id, now)
+        await _cancel_locked_assignment(session, job, actor, request_id, now)
     return job
+
+
+async def _cancel_locked_assignment(session, job, actor, request_id, now):
+    job.status = 'cancelled'
+    job.updated_at = job.finished_at = now
+    await audit(session, job, 'cancelled', actor, request_id, now)
 
 
 async def require_new_wss(session, job, release, now):
@@ -209,7 +231,7 @@ async def require_recovered_target(session, job, release, report, now):
             or release is None or proof.foundation_version != release.version
             or proof.core_version != release.version or proof.source_revision != release.source_revision
             or proof.msi_sha256 != release.msi_sha256
-            or presence is None or presence.client_version not in {'1.0.6', '1.0.7', '1.0.8', '1.0.11', '1.0.13'}
+            or presence is None or presence.client_version not in {'1.0.6', '1.0.7', '1.0.8', '1.0.11', '1.0.13', *PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS}
             or not presence.ready
             or presence.foundation_version != release.version or presence.core_version != release.version
             or not -timedelta(seconds=30) <= now - utc(presence.last_seen_at) <= timedelta(seconds=90)
@@ -273,7 +295,7 @@ async def require_restored_source(session, job, release, report, now):
     presence = await session.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == job.device_id))
     interrupted = isinstance(descriptor, SetupInterruptedSourceV1)
     if interrupted:
-        if (job.source_client_version not in {'1.0.11', '1.0.13'} or presence is None
+        if (job.source_client_version not in {'1.0.11', '1.0.13', *PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS} or presence is None
                 or presence.client_version != job.source_client_version):
             raise SetupConflict('matching qualified source observer required')
     elif job.source_client_version not in {'1.0.7', '1.0.8'} or presence is None or presence.client_version != '1.0.8':
@@ -319,16 +341,95 @@ async def require_restored_source(session, job, release, report, now):
     await require_fresh_active_user(session, job, now)
 
 
+async def latest_setup_wss(session, device_id):
+    instance = await session.scalar(select(DeviceInstance).where(DeviceInstance.device_id == device_id)
+        .order_by(*latest_instance_order()).limit(1).execution_options(populate_existing=True))
+    connection = await session.scalar(select(DeviceSession).where(DeviceSession.device_id == device_id,
+        DeviceSession.closed_at.is_(None), DeviceSession.session_identifier.like('gateway-%'))
+        .order_by(DeviceSession.created_at.desc(), DeviceSession.id.desc()).limit(1)
+        .execution_options(populate_existing=True))
+    return instance, connection
+
+
+def fresh_setup_wss(instance, connection, now):
+    return (instance is not None and connection is not None and connection.device_instance_id == instance.id
+            and utc(connection.expires_at) > now
+            and all(value is not None and -timedelta(seconds=30) <= now - utc(value) <= timedelta(seconds=90)
+                    for value in (instance.last_seen_at, connection.last_seen_at)))
+
+
 async def record_progress(session, device_id, assignment_id, report, *, now=None):
     report = SetupProgressV1.model_validate(report.model_dump() if isinstance(report, SetupProgressV1) else report)
-    now = now_utc(now)
     job = await locked_assignment(session, assignment_id, device_id)
-    if report.phase == 'installing' and job.status != 'installing':
-        presence = await session.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == device_id))
-        if not qualified_presence(presence, now):
-            raise SetupConflict('fresh qualified Setup executor required before native start')
+    now = now_utc(now)
     if job.attempt_id is not None and job.attempt_id != report.attempt_id:
         raise SetupConflict('Setup attempt differs')
+    if report.safe_code in (WINDOWS_PROFILE_QUALIFICATION_CHANGED, WINDOWS_PROFILE_SOURCE_MISSING):
+        raise SetupConflict('Setup disposition reason is provider-owned')
+    ordinary_start = report.phase == 'installing' and report.safe_code is None and report.proof is None
+    unstarted_attempt = ordinary_start and job.attempt_id == report.attempt_id and job.started_at is None
+    if unstarted_attempt and (job.status, job.safe_code) in (
+        ('blocked', WINDOWS_PROFILE_QUALIFICATION_CHANGED), ('cancelled', WINDOWS_PROFILE_SOURCE_MISSING),
+    ):
+        return job  # The provider may have committed the disposition before the reply was lost.
+    if job.status != report.phase:
+        try:
+            validate_setup_transition(job.status, report.phase)
+        except ValueError as error:
+            raise SetupConflict('Setup progress transition refused') from error
+    first_start = report.phase == 'installing' and job.status == 'verified'
+    if first_start or (ordinary_start and job.status == 'installing'):
+        automatic = await session.scalar(select(SetupFleetDecision.id).where(
+            SetupFleetDecision.job_id == job.id, SetupFleetDecision.device_id == device_id,
+            SetupFleetDecision.release_id == job.release_id))
+        from .policy import current_windows_profile, has_windows_profile, matches_windows_profile
+        if automatic is not None and (
+            job.source_client_version not in PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS or not has_windows_profile(job)
+            or not job.source_msi_sha256
+        ):
+            if not unstarted_attempt:
+                raise SetupConflict('Setup start differs from verified attempt')
+            job.safe_code = WINDOWS_PROFILE_SOURCE_MISSING
+            await _cancel_locked_assignment(session, job, None, str(report.attempt_id), now)
+            await session.flush()
+            return job
+        if first_start or automatic is not None or job.source_msi_sha256:
+            presence = await session.scalar(select(SetupClientPresence).where(
+                SetupClientPresence.device_id == device_id).execution_options(populate_existing=True))
+            if not qualified_presence(presence, now):
+                raise SetupConflict('fresh qualified Setup executor required before native start')
+        if automatic is not None or job.source_msi_sha256:
+            instance, connection = await latest_setup_wss(session, device_id)
+            fresh_profile = current_windows_profile(presence, now)
+            fresh_windows_wss = fresh_setup_wss(instance, connection, now) and instance.platform == 'windows_amd64'
+            matching_versions = fresh_windows_wss and (instance.launcher_version, instance.agent_version) == (
+                presence.foundation_version, presence.core_version)
+            matching_source = (
+                matches_windows_profile(job, presence)
+                and (presence.foundation_version, presence.core_version, presence.foundation_msi_sha256) == (
+                    job.source_foundation_version, job.source_core_version, job.source_msi_sha256)
+            )
+        if automatic is None and job.source_msi_sha256:
+            # A manual run can proceed after drift, but it cannot attest the
+            # source originally selected for that canary.
+            if not (ordinary_start and fresh_profile and matching_versions and matching_source):
+                job.source_msi_sha256 = None
+        if automatic is not None:
+            from .policy import qualifications, windows_qualification_code
+            if not fresh_profile:
+                raise SetupConflict('fresh Windows profile required before native start')
+            if not fresh_windows_wss:
+                raise SetupConflict('fresh Windows WSS required before native start')
+            if not matching_versions:
+                raise SetupConflict('Setup observer and WSS source versions differ before native start')
+            proofs = await qualifications(session, job.release_id, now=now)
+            if (not matching_source or windows_qualification_code(
+                proofs, job.source_foundation_version, job.source_core_version, presence, now
+            )):
+                if not unstarted_attempt:
+                    raise SetupConflict('Setup start differs from verified attempt')
+                report = SetupProgressV1(attempt_id=report.attempt_id, phase='blocked',
+                                         safe_code=WINDOWS_PROFILE_QUALIFICATION_CHANGED)
     safe_code = report.safe_code
     if (job.status == 'recovery_required' or (job.status == 'verifying' and job.safe_code is not None)):
         if report.phase in ('recovery_required', 'verifying'):
@@ -353,10 +454,6 @@ async def record_progress(session, device_id, assignment_id, report, *, now=None
         await audit(session, job, 'progress', None, str(report.attempt_id), now)
         await session.flush()
         return job
-    try:
-        validate_setup_transition(job.status, report.phase)
-    except ValueError as error:
-        raise SetupConflict('Setup progress transition refused') from error
     release = await session.get(SetupRelease, job.release_id)
     if report.safe_code == 'native_failed_target_recovered':
         await require_recovered_target(session, job, release, report, now)

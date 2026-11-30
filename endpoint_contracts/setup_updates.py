@@ -13,7 +13,9 @@ WindowsVersion = Annotated[str, StringConstraints(pattern=r'^(0|[1-9][0-9]*)\.(0
 SourceRevision = Annotated[str, StringConstraints(pattern=r'^[0-9a-f]{40}$')]
 
 QUALIFIED_SETUP_CLIENT_VERSION = '1.0.6'
-QUALIFIED_SETUP_CLIENT_VERSIONS = ('1.0.5', QUALIFIED_SETUP_CLIENT_VERSION, '1.0.7', '1.0.8', '1.0.11', '1.0.13')
+PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS = ('1.0.14', '1.0.15')
+LEGACY_BROWSER_BLOCK_CODES = ('setup_legacy_browser_active', 'setup_legacy_browser_state_unknown')
+QUALIFIED_SETUP_CLIENT_VERSIONS = ('1.0.5', QUALIFIED_SETUP_CLIENT_VERSION, '1.0.7', '1.0.8', '1.0.11', '1.0.13', *PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS)
 LEGACY_SETUP_CLIENT_VERSION = '1.0.4'
 ACTIVE_SETUP_PHASES = ('assigned', 'downloading', 'verified', 'installing', 'verifying', 'recovery_required')
 TERMINAL_SETUP_PHASES = ('applied', 'failed', 'rolled_back', 'blocked', 'cancelled', 'already_current')
@@ -144,6 +146,8 @@ class SetupProgressV1(ContractModelV1):
 
     @model_validator(mode='after')
     def require_real_completion(self):
+        if self.safe_code in LEGACY_BROWSER_BLOCK_CODES and (self.phase != 'blocked' or self.proof is not None):
+            raise ValueError('legacy browser reason requires a pre-native block without proof')
         source_restored = self.safe_code == 'native_failed_source_restored'
         interrupted_source = self.safe_code == 'native_interrupted_source_restored'
         if source_restored or interrupted_source:
@@ -185,9 +189,24 @@ class SetupProgressV1(ContractModelV1):
 class SetupClientHelloV1(ContractModelV1):
     client_version: Annotated[str, StringConstraints(pattern=r'^1\.0\.[0-9]+$')]
     foundation_version: WindowsVersion | None = None
+    foundation_msi_sha256: Sha256V1 | None = None
     core_version: WindowsVersion | None = None
     ready: Annotated[bool, Field(strict=True)]
     safe_code: SafeCodeV1 | None = None
+    windows_edition: Annotated[str, StringConstraints(pattern=r'^[A-Za-z0-9]{1,64}$')] | None = None
+    windows_build: Annotated[str, StringConstraints(pattern=r'^[1-9][0-9]{0,8}\.(0|[1-9][0-9]{0,8})$')] | None = None
+
+    @model_validator(mode='after')
+    def complete_windows_profile(self):
+        if self.foundation_msi_sha256 is not None and (
+            self.foundation_version is None or self.client_version not in PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS
+        ):
+            raise ValueError('Foundation MSI digest requires a version and a capable Setup observer')
+        if (self.windows_edition is None) != (self.windows_build is None):
+            raise ValueError('Windows edition and full build must be supplied together')
+        if self.windows_edition is not None and self.client_version not in PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS:
+            raise ValueError('Windows profile requires a profile-capable Setup observer')
+        return self
 
 
 class SetupAssignmentRequestV1(ContractModelV1):
@@ -201,4 +220,3 @@ class SetupRecommendationV1(ContractModelV1):
     assignment_id: UUID
     device_id: UUID
     release: SetupReleaseManifestV1
-

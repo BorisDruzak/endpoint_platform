@@ -7,7 +7,7 @@ import re
 from uuid import UUID,uuid4
 from sqlalchemy import select,or_
 from sqlalchemy.exc import IntegrityError
-from endpoint_contracts.support_access import SUPPORT_COMPONENT_VERSION_PATTERN
+from endpoint_contracts.support_access import SUPPORT_COMPONENT_VERSION_PATTERN, SupportAcceptedUpgradeRegistration
 from endpoint_server.db.models.devices import Device,DeviceCredential
 from .models import SupportAccess
 from .platforms import LINUX, WINDOWS, verified_platform, principal_bound
@@ -95,9 +95,24 @@ async def register(session,device_id,credential_id,body,*,lifecycle_events=None,
         raise SupportConflict('Support identity unavailable')
     if platform not in (WINDOWS,LINUX) or (platform==LINUX and await verified_platform(session,device_id,credential_id=credential_id)!=LINUX):
         raise SupportConflict('Support platform is unavailable')
+    deferred = isinstance(body, SupportAcceptedUpgradeRegistration)
+    if deferred:
+        if platform != WINDOWS:
+            raise SupportConflict('Windows upgrade required')
+        await verify_accepted_upgrade(session, device_id, credential_id, body, now)
     row=await session.scalar(select(SupportAccess).where(SupportAccess.device_id==device_id).with_for_update())
     if row is not None and row.platform!=platform:
         raise SupportConflict('Support platform does not match registration')
+    if deferred and row is not None:
+        if (row.revoked_at or row.reset_registration_allowed or row.installation_access_pending_until
+                or row.enabled or row.source_credential_id != credential_id
+                or row.tunnel_public_key != body.tunnel_public_key or row.host_public_key != body.host_public_key):
+            raise SupportConflict('Support registration is unavailable')
+        if row.revision == 1 and row.generation == 1:
+            # Record the same no-auto-access decision as for a new deferred row.
+            row.revision += 1
+            await session.flush()
+        return row
     replacing=bool(row and row.reset_registration_allowed)
     ticket = None
     if row and not replacing and (row.revoked_at is not None or row.tunnel_public_key != body.tunnel_public_key or row.host_public_key != body.host_public_key):
@@ -163,10 +178,55 @@ async def register(session,device_id,credential_id,body,*,lifecycle_events=None,
         await session.flush()
     except IntegrityError:
         raise SupportConflict('Support key ownership conflict') from None
-    if settings is not None:
+    if deferred:
+        # A positive decision to leave access disabled supersedes first-install
+        # defaults, including on a later ordinary registration of these keys.
+        row.revision += 1
+        await session.flush()
+    elif settings is not None:
         from .installation import queue_installation_access
         await queue_installation_access(session,row,settings,now,request_id=request_id)
     return row
+
+
+async def verify_accepted_upgrade(session, device_id, credential_id, request, now):
+    """Device is locked. Match the current immutable Windows ACK and Console attempt."""
+    from endpoint_contracts.installation_lifecycle import InstallationNativeProof
+    from endpoint_server.installation_lifecycle.models import InstallationEvent, InstallationState
+    from endpoint_server.installation_lifecycle.service import resolve_windows_source
+    from endpoint_server.setup_updates.models import SetupAssignment, SetupRelease
+
+    current = await session.scalar(select(InstallationEvent).join(
+        InstallationState, InstallationState.event_id == InstallationEvent.id).where(
+        InstallationState.device_id == device_id, InstallationState.state == 'installed',
+        InstallationEvent.id == request.installation_event_id,
+        InstallationEvent.device_id == device_id, InstallationEvent.action == 'installed',
+        InstallationEvent.source_credential_id == credential_id))
+    if (current is None or current.previous_event_id is None
+            or not timedelta(0) <= utc(now) - utc(current.received_at) <= timedelta(minutes=20)):
+        raise SupportConflict('The current installation has no matching upgrade')
+    previous = await session.get(InstallationEvent, current.previous_event_id)
+    job = await session.scalar(select(SetupAssignment).where(
+        SetupAssignment.id == request.assignment_id, SetupAssignment.device_id == device_id,
+        SetupAssignment.attempt_id == request.attempt_id,
+        SetupAssignment.status.in_(('installing', 'verifying', 'applied'))).with_for_update())
+    if (job is None or job.started_at is None or utc(job.started_at) > utc(current.received_at)
+            or previous is None or utc(previous.received_at) > utc(job.started_at)
+            or previous.action != 'installed' or previous.device_id != device_id
+            or previous.generation_id != current.generation_id or previous.source_credential_id != credential_id):
+        raise SupportConflict('Console assignment does not match the upgrade')
+    try:
+        source = InstallationNativeProof.model_validate(previous.payload.get('native'))
+        target = InstallationNativeProof.model_validate(current.payload.get('native'))
+        media = await resolve_windows_source(session, target)
+    except ValueError:
+        raise SupportConflict('Native release is unavailable') from None
+    release = await session.get(SetupRelease, job.release_id)
+    if (release is None or release.version != target.version or release.msi_sha256 != target.msi_sha256
+            or release.sha256 != media.setup_sha256 or release.source_revision != media.source_commit
+            or job.source_msi_sha256 != source.msi_sha256
+            or job.source_foundation_version != source.version or source.msi_sha256 == target.msi_sha256):
+        raise SupportConflict('Console release does not match the native upgrade')
 
 
 async def consume_installation_access(session,row,settings,now,*,request_id=None):

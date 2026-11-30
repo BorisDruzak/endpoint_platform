@@ -1,5 +1,7 @@
 """Fleet admission is distinct from native acceptance and never repeats an attempt."""
+from contextlib import asynccontextmanager
 from datetime import timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -10,8 +12,10 @@ from endpoint_server.setup_updates.models import SetupAssignment, SetupFleetPoli
 from endpoint_server.setup_updates.policy import evaluate_device, load_device_facts, update_policy, qualify_release, FleetPolicyUpdate
 from endpoint_server.setup_updates import scheduler
 from endpoint_server.setup_updates.scheduler import schedule_one
-from endpoint_server.setup_updates.service import SetupConflict
+from endpoint_server.setup_updates.service import SetupConflict, utc
 from tests.server.test_setup_update_service import db, state, NOW, proof
+
+SOURCE_MSI_SHA256 = '1' * 64
 
 
 @pytest.fixture
@@ -22,8 +26,8 @@ async def fleet(db, state):
             SetupFleetPolicy.__table__, SetupFleetDecision.__table__, SetupFleetQualification.__table__]))
     device, release, *_ = state
     from endpoint_server.setup_updates.service import record_presence
-    await record_presence(db, device.id, dict(client_version='1.0.5', ready=True,
-        foundation_version='3.2.156', core_version='3.2.156'), now=NOW)
+    await record_presence(db, device.id, dict(client_version='1.0.14', ready=True, foundation_msi_sha256=SOURCE_MSI_SHA256,
+        windows_edition='EnterpriseEval', windows_build='19045.6456', foundation_version='3.2.156', core_version='3.2.156'), now=NOW)
     instance = DeviceInstance(id=uuid4(), device_id=device.id, instance_identifier='fleet156',
         platform='windows_amd64', agent_version='3.2.156', launcher_version='3.2.156', last_seen_at=NOW)
     db.add(instance)
@@ -37,7 +41,8 @@ async def fleet(db, state):
         reason='Isolated qualification fixture', assigned_at=NOW, updated_at=NOW)
     db.add(evidence); await db.flush()
     db.add(SetupFleetQualification(id=uuid4(), release_id=release.id, sha256=release.sha256,
-        source_foundation='3.2.156', evidence_assignment_id=evidence.id, qualified_at=NOW,
+        source_foundation='3.2.156', source_core='3.2.156', source_msi_sha256=SOURCE_MSI_SHA256,
+        windows_edition='EnterpriseEval', windows_build='19045.6456', evidence_assignment_id=evidence.id, qualified_at=NOW,
         expires_at=NOW + timedelta(days=30), qualified_by='test-only', evidence_code='isolated_fixture'))
     await db.flush()
     policy = await update_policy(db, FleetPolicyUpdate(expected_revision=0, enabled=True,
@@ -52,8 +57,8 @@ async def decision(db, fleet):
     return evaluate_device(policy, release, facts, now=NOW)
 
 
-@pytest.mark.parametrize('client_version', ['1.0.5', '1.0.6', '1.0.7', '1.0.8'])
-async def test_companion_fixed_observer_keeps_existing_native_qualification_gates(db, fleet, client_version):
+@pytest.mark.parametrize('client_version', ['1.0.5', '1.0.6', '1.0.7', '1.0.8', '1.0.13'])
+async def test_legacy_observer_remains_ready_for_manual_setup_without_fleet_qualification(db, fleet, client_version):
     from endpoint_server.setup_updates.models import SetupClientPresence
     from endpoint_server.setup_updates.preparation import ready
     from endpoint_server.setup_updates.service import qualified_presence
@@ -63,13 +68,13 @@ async def test_companion_fixed_observer_keeps_existing_native_qualification_gate
     presence.client_version = client_version
     assert qualified_presence(presence, NOW)
     assert ready(presence, NOW)
-    qualified = await qualify_release(db, fleet[1].id, job.id,
-        actor='test-admin', request_id='observer-compatible', now=NOW)
-    assert qualified.evidence_assignment_id == job.id
+    with pytest.raises(SetupConflict, match='Persisted qualified source profile required'):
+        await qualify_release(db, fleet[1].id, job.id,
+            actor='test-admin', request_id='observer-compatible', now=NOW)
 
 
 @pytest.mark.parametrize('location', ['source', 'presence'])
-@pytest.mark.parametrize('client_version', ['1.0.9', '1.0.12'])
+@pytest.mark.parametrize('client_version', ['1.0.9', '1.0.12', '1.0.13'])
 async def test_unqualified_observer_cannot_supply_native_qualification(db, fleet, location, client_version):
     from endpoint_server.setup_updates.models import SetupClientPresence
     job, _ = await qualification_evidence(db, fleet)
@@ -92,10 +97,10 @@ async def test_candidate_observer_accepts_an_explicit_setup_assignment(db, fleet
     release.version = target
     instance.agent_version = instance.launcher_version = source
     qualification = await db.scalar(select(SetupFleetQualification).where(SetupFleetQualification.release_id == release.id))
-    qualification.source_foundation = source
+    qualification.source_foundation = qualification.source_core = source
     await record_presence(db, device.id, dict(client_version=client_version, ready=True,
         foundation_version=source, core_version=source), now=NOW)
-    assert (await decision(db, fleet)).code == 'waiting_setup_client'
+    assert (await decision(db, fleet)).code == 'windows_profile_unknown'
     with pytest.raises(SetupConflict):
         await request_setup(db, device.id, release.id, 'Automatic compatibility check',
             actor='test-admin', request_id='automatic-observer', now=NOW)
@@ -140,8 +145,8 @@ async def test_fleet_does_not_stage_setup_over_an_existing_target_core(db, fleet
 
     device, release, _, instance = fleet
     instance.agent_version = release.version
-    await record_presence(db, device.id, dict(client_version='1.0.5', ready=True,
-        foundation_version=instance.launcher_version, core_version=release.version), now=NOW)
+    await record_presence(db, device.id, dict(client_version='1.0.14', ready=True,
+        windows_edition='EnterpriseEval', windows_build='19045.6456', foundation_version=instance.launcher_version, core_version=release.version), now=NOW)
 
     result = await decision(db, fleet)
     assert (result.status, result.code) == ('blocked', 'source_unsupported')
@@ -167,6 +172,84 @@ async def test_preview_is_read_only_and_pause_stops_new_chains(db, fleet):
     assert await schedule_one(db, now=NOW) is False
     assert (await db.scalars(select(SetupAssignment).where(SetupAssignment.device_id == fleet[0].id))).all() == []
     assert (await db.scalars(select(SetupFleetDecision))).all() == []
+
+
+@pytest.mark.parametrize('scenario,kind,versions', [
+    ('direct', 'direct', []),
+    ('unqualified', 'direct', []),
+    ('busy', None, []),
+    ('discordant', None, []),
+    ('legacy156', 'legacy_bridge_return', ['3.2.163', '3.2.155']),
+    ('legacy158', 'legacy_bridge_return', ['3.2.163', '3.2.157']),
+    ('missing_return', None, []),
+    ('bootstrap', 'observer_bootstrap', ['3.2.166']),
+    ('bootstrap_grace', None, []),
+])
+async def test_read_only_preview_reports_the_exact_setup_route(db, fleet, monkeypatch, scenario, kind, versions):
+    from endpoint_server.setup_updates import fleet_routes
+    from endpoint_server.setup_updates.models import SetupClientPresence, SetupPreparation
+    from endpoint_server.setup_updates.preparation import BRIDGE, OBSERVER_BOOTSTRAP, RETURN, RETURN156
+    from tests.server.test_setup_preparation import build
+
+    device, release, policy, instance = fleet
+    release.version = '3.2.167'
+    policy.enabled = False
+    presence = await db.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == device.id))
+    connection = await db.scalar(select(DeviceSession).where(DeviceSession.device_id == device.id))
+    connection.created_at = NOW - timedelta(minutes=4)
+    qualification = await db.scalar(select(SetupFleetQualification).where(SetupFleetQualification.release_id == release.id))
+    rows = []
+    if scenario == 'unqualified':
+        qualification.qualified_at = NOW - timedelta(days=2)
+        qualification.expires_at = NOW - timedelta(days=1)
+    elif scenario == 'busy':
+        presence.ready = False
+    elif scenario == 'discordant':
+        presence.core_version = '3.2.157'
+    elif scenario.startswith('legacy') or scenario == 'missing_return':
+        source = '3.2.156' if scenario != 'legacy158' else '3.2.158'
+        instance.launcher_version = instance.agent_version = qualification.source_foundation = qualification.source_core = source
+        presence.client_version = '1.0.4'
+        presence.core_version = presence.foundation_version = source
+        rows.append(build('3.2.163', BRIDGE))
+        if scenario != 'missing_return':
+            rows.append(build('3.2.155', RETURN156) if scenario == 'legacy156' else build('3.2.157', RETURN))
+    elif scenario.startswith('bootstrap'):
+        instance.launcher_version = instance.agent_version = qualification.source_foundation = qualification.source_core = '3.2.165'
+        await db.delete(presence)
+        bootstrap = build('3.2.166', OBSERVER_BOOTSTRAP)
+        bootstrap.minimum_launcher_version = '3.2.158'
+        rows.append(bootstrap)
+        if scenario == 'bootstrap_grace':
+            connection.created_at = NOW - timedelta(minutes=2)
+    db.add_all(rows)
+    await db.flush()
+
+    @asynccontextmanager
+    async def provider():
+        yield db
+
+    monkeypatch.setattr(fleet_routes, 'now_utc', lambda: NOW)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(session_provider=provider)))
+    before = await decision(db, fleet)
+    result = await fleet_routes.preview(fleet_routes.FleetPreviewRequest(release_id=release.id), request, None)
+    row, = result['data']
+    assert result['read_only'] and not result['truncated']
+    assert row['device_id'] == device.id
+    assert row['status'] == (before.status if before.code != 'policy_paused' else 'eligible')
+    if scenario == 'unqualified':
+        assert (row['status'], row['safe_code']) == ('blocked', 'source_not_qualified')
+    if kind is None:
+        assert row['native_route'] is None
+    else:
+        assert row['native_route']['kind'] == kind
+        assert [step['version'] for step in row['native_route']['steps']] == versions
+        assert [step['build_id'] for step in row['native_route']['steps']] == [str(item.id) for item in rows]
+        assert [step['sha256'] for step in row['native_route']['steps']] == [item.sha256_digest for item in rows]
+    assert not (await db.scalars(select(SetupPreparation))).all()
+    assert not (await db.scalars(select(SetupAssignment).where(SetupAssignment.device_id == device.id))).all()
+    assert not (await db.scalars(select(SetupFleetDecision))).all()
+    assert not policy.enabled
 
 
 async def test_scheduler_measures_wait_for_first_and_repeat_evaluation(db, fleet):
@@ -247,8 +330,9 @@ async def test_owned_native_hold_preserves_capacity_and_allows_healthy_sibling(d
     await db.flush()
     db.add(DeviceSession(id=uuid4(), device_id=peer.id, device_instance_id=instance.id,
         session_identifier='gateway-healthy', expires_at=NOW+timedelta(minutes=2), last_seen_at=NOW))
-    await record_presence(db, peer.id, dict(client_version='1.0.5', ready=True,
-        foundation_version='3.2.156', core_version='3.2.156'), now=NOW)
+    await record_presence(db, peer.id, dict(client_version='1.0.14', ready=True,
+        foundation_version='3.2.156', core_version='3.2.156', foundation_msi_sha256=SOURCE_MSI_SHA256,
+        windows_edition='EnterpriseEval', windows_build='19045.6456'), now=NOW)
     await db.flush()
     revision = fleet[2].revision
     assert await schedule_one(db, now=NOW+timedelta(seconds=1))
@@ -282,8 +366,9 @@ async def qualification_evidence(db, fleet, *, bridge='3.2.163', source_foundati
     job = SetupAssignment(id=uuid4(), device_id=device.id, release_id=release.id, status='applied',
         reason='Real-shaped qualification proof', assigned_at=NOW-timedelta(minutes=6), updated_at=NOW,
         started_at=NOW-timedelta(minutes=4), finished_at=NOW, attempt_id=uuid4(),
-        source_foundation_version=source_foundation,
-        source_core_version='3.2.155' if source_foundation == '3.2.156' else '3.2.157', source_client_version='1.0.5')
+        source_foundation_version=source_foundation, source_msi_sha256=SOURCE_MSI_SHA256,
+        windows_edition='EnterpriseEval', windows_build='19045.6456',
+        source_core_version='3.2.155' if source_foundation == '3.2.156' else '3.2.157', source_client_version='1.0.14')
     native_proof = proof()
     native_proof['foundation_version'] = native_proof['core_version'] = release.version
     job.last_report = dict(attempt_id=str(job.attempt_id), phase='applied', proof=native_proof)
@@ -308,8 +393,8 @@ async def qualification_evidence(db, fleet, *, bridge='3.2.163', source_foundati
         status='completed', reason='Source156 qualification', requested_by='test-admin', updated_at=NOW))
     connection = await db.scalar(select(DeviceSession).where(DeviceSession.device_id == device.id))
     connection.created_at = NOW-timedelta(minutes=3)
-    await record_presence(db, device.id, dict(client_version='1.0.5', ready=True,
-        foundation_version=release.version, core_version=release.version), now=NOW)
+    await record_presence(db, device.id, dict(client_version='1.0.14', ready=True, foundation_msi_sha256=release.msi_sha256,
+        windows_edition='EnterpriseEval', windows_build='19045.6456', foundation_version=release.version, core_version=release.version), now=NOW)
     async with db.bind.begin() as conn:
         await conn.run_sync(lambda c: PolicySensorHealthCurrent.__table__.create(c, checkfirst=True))
     health = PolicySensorHealthCurrent(id=uuid4(), device_id=device.id, observation_id=uuid4(),
@@ -329,11 +414,15 @@ async def test_exact_completed_163_chain_and_fresh_user_sensor_qualifies_without
     assert fleet[2].enabled is False
 
 
-@pytest.mark.parametrize('fault', ['old_bridge', 'stale_sensor'])
-async def test_qualification_rejects_old_bridge_or_stale_sensor(db, fleet, fault):
+@pytest.mark.parametrize('fault', ['old_bridge', 'stale_sensor', 'target_msi'])
+async def test_qualification_rejects_mismatched_or_stale_evidence(db, fleet, fault):
     job, health = await qualification_evidence(db, fleet, bridge='3.2.162' if fault == 'old_bridge' else '3.2.163')
     if fault == 'stale_sensor':
         health.user_sensor_last_seen_at = NOW-timedelta(minutes=10)
+    if fault == 'target_msi':
+        from endpoint_server.setup_updates.models import SetupClientPresence
+        presence = await db.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == job.device_id))
+        presence.foundation_msi_sha256 = SOURCE_MSI_SHA256
     with pytest.raises(SetupConflict):
         await qualify_release(db, fleet[1].id, job.id, actor='test-admin', request_id='qualify', now=NOW)
 
@@ -414,8 +503,8 @@ def test_core_only_build_is_not_a_full_setup_target_even_if_number_is_newer():
 
 
 @pytest.mark.parametrize(('source', 'target', 'client_version'), [
-    ('3.2.158', '3.2.169', '1.0.5'),
-    ('3.2.236', '3.2.237', '1.0.13'),
+    ('3.2.158', '3.2.169', '1.0.14'),
+    ('3.2.236', '3.2.237', '1.0.14'),
 ])
 async def test_qualified_client_accepts_direct_native_proof_without_enabling_fleet(db, fleet, source, target, client_version):
     from endpoint_server.setup_updates.models import SetupClientPresence, SetupPreparation
@@ -435,7 +524,8 @@ async def test_qualified_client_accepts_direct_native_proof_without_enabling_fle
     assert policy.enabled is False
 
 
-@pytest.mark.parametrize('field,value', [('source_foundation_version', None), ('source_core_version', None), ('source_client_version', '1.0.4')])
+@pytest.mark.parametrize('field,value', [('source_foundation_version', None), ('source_core_version', None),
+                                        ('source_msi_sha256', None), ('source_client_version', '1.0.4')])
 async def test_qualification_rejects_missing_or_legacy_immutable_source_facts(db, fleet, field, value):
     job, _ = await qualification_evidence(db, fleet)
     setattr(job, field, value)
@@ -507,8 +597,9 @@ async def test_all_active_policy_includes_later_registrations_and_reconnects_wit
         connection = DeviceSession(id=uuid4(), device_id=row.id, device_instance_id=instance.id,
             session_identifier='gateway-'+uuid4().hex, expires_at=NOW+timedelta(minutes=5), last_seen_at=NOW-timedelta(minutes=10))
         db.add(connection)
-        await record_presence(db, row.id, dict(client_version='1.0.5', ready=True,
-            foundation_version='3.2.156', core_version='3.2.156'), now=NOW-timedelta(minutes=10))
+        await record_presence(db, row.id, dict(client_version='1.0.14', ready=True,
+        windows_edition='EnterpriseEval', windows_build='19045.6456', foundation_version='3.2.156', core_version='3.2.156',
+        foundation_msi_sha256=SOURCE_MSI_SHA256), now=NOW-timedelta(minutes=10))
         later.append((row, instance, connection))
     await db.flush()
     for tick in range(4):
@@ -518,8 +609,9 @@ async def test_all_active_policy_includes_later_registrations_and_reconnects_wit
     assert len(waiting) == 3 and all(row.safe_code == 'waiting_reconnect' for row in waiting)
     for row, instance, connection in later:
         instance.last_seen_at = connection.last_seen_at = NOW+timedelta(seconds=5)
-        await record_presence(db, row.id, dict(client_version='1.0.5', ready=True,
-            foundation_version='3.2.156', core_version='3.2.156'), now=NOW+timedelta(seconds=5))
+        await record_presence(db, row.id, dict(client_version='1.0.14', ready=True,
+        windows_edition='EnterpriseEval', windows_build='19045.6456', foundation_version='3.2.156', core_version='3.2.156',
+        foundation_msi_sha256=SOURCE_MSI_SHA256), now=NOW+timedelta(seconds=5))
     for tick in range(8):
         await schedule_one(db, now=NOW+timedelta(seconds=tick+10))
     assignments = (await db.scalars(select(SetupAssignment).where(SetupAssignment.device_id.in_([r.id for r, _, _ in later])))).all()
@@ -537,8 +629,9 @@ async def _modern_source(db, fleet):
     instance.agent_version, instance.launcher_version = '3.2.164', '3.2.158'
     qualification = await db.scalar(select(SetupFleetQualification).where(SetupFleetQualification.release_id == release.id))
     qualification.source_foundation = '3.2.158'
+    qualification.source_core = '3.2.164'
     client = await db.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == device.id))
-    client.client_version, client.foundation_version, client.core_version = '1.0.5', '3.2.158', '3.2.164'
+    client.client_version, client.foundation_version, client.core_version = '1.0.14', '3.2.158', '3.2.164'
     await db.flush()
     return device, release, policy, instance, client
 
@@ -556,11 +649,13 @@ async def test_reconnect_waits_for_setup_hello_without_poisoning_future_admissio
     await db.flush()
     await schedule_one(db, now=NOW)
     row = await db.scalar(select(SetupFleetDecision).where(SetupFleetDecision.device_id == device.id))
-    assert (row.status, row.safe_code, row.job_id) == ('waiting', 'waiting_setup_client', None)
+    expected = ('waiting', 'waiting_setup_client') if client_state == 'busy' else ('blocked', 'windows_profile_unknown')
+    assert (row.status, row.safe_code, row.job_id) == (*expected, None)
     assert policy.enabled and policy.safe_code is None
     assert (await db.scalars(select(SetupAssignment).where(SetupAssignment.device_id == device.id))).all() == []
-    await record_presence(db, device.id, dict(client_version='1.0.5', ready=True,
-        foundation_version='3.2.158', core_version='3.2.164'), now=NOW+timedelta(seconds=1))
+    await record_presence(db, device.id, dict(client_version='1.0.14', ready=True,
+        windows_edition='EnterpriseEval', windows_build='19045.6456', foundation_version='3.2.158', core_version='3.2.164',
+        foundation_msi_sha256=SOURCE_MSI_SHA256), now=NOW+timedelta(seconds=1))
     await schedule_one(db, now=NOW+timedelta(seconds=1))
     job = await db.scalar(select(SetupAssignment).where(SetupAssignment.device_id == device.id))
     assert job is not None and job.status == 'assigned'
@@ -577,13 +672,186 @@ async def test_fleet_never_uses_a_different_observer_source_than_qualified_wss(d
     await db.flush()
     await schedule_one(db, now=NOW)
     row = await db.scalar(select(SetupFleetDecision).where(SetupFleetDecision.device_id == device.id))
-    assert (row.status, row.safe_code, row.job_id) == ('waiting', 'waiting_source_confirmation', None)
+    expected = 'waiting_setup_client' if foundation is None else 'waiting_source_confirmation'
+    assert (row.status, row.safe_code, row.job_id) == ('waiting', expected, None)
     assert policy.enabled
     assert (await db.scalars(select(SetupAssignment).where(SetupAssignment.device_id == device.id))).all() == []
     assert (await db.scalars(select(SetupPreparation).where(SetupPreparation.device_id == device.id))).all() == []
-    await record_presence(db, device.id, dict(client_version='1.0.5', ready=True,
-        foundation_version='3.2.158', core_version='3.2.164'), now=NOW+timedelta(seconds=1))
+    await record_presence(db, device.id, dict(client_version='1.0.14', ready=True,
+        windows_edition='EnterpriseEval', windows_build='19045.6456', foundation_version='3.2.158', core_version='3.2.164',
+        foundation_msi_sha256=SOURCE_MSI_SHA256), now=NOW+timedelta(seconds=1))
     await schedule_one(db, now=NOW+timedelta(seconds=1))
     job = await db.scalar(select(SetupAssignment).where(SetupAssignment.device_id == device.id))
     assert job is not None and job.status == 'assigned'
     assert job.source_foundation_version == '3.2.158'
+
+@pytest.mark.parametrize(('edition', 'build', 'expected'), [
+    ('EnterpriseEval', '19045.6456', 'eligible'),
+    ('Professional', '19045.6456', 'windows_profile_not_qualified'),
+    ('EnterpriseEval', '19045.6457', 'windows_profile_not_qualified'),
+    (None, None, 'windows_profile_unknown'),
+])
+async def test_fleet_requires_same_windows_profile(db, fleet, edition, build, expected):
+    from endpoint_server.setup_updates.models import SetupClientPresence
+
+    qualification = await db.scalar(select(SetupFleetQualification))
+    qualification.windows_edition = 'EnterpriseEval'
+    qualification.windows_build = '19045.6456'
+    presence = await db.scalar(select(SetupClientPresence))
+    presence.windows_edition = edition
+    presence.windows_build = build
+    assert (await decision(db, fleet)).code == expected
+
+@pytest.mark.parametrize('current_edition', ['EnterpriseEval', 'Professional'])
+async def test_automatic_setup_rechecks_assigned_profile_before_installing(db, fleet, current_edition):
+    from endpoint_server.setup_updates.service import record_presence, record_progress
+    from tests.server.test_setup_update_service import progress
+
+    device, release, _, _ = fleet
+    await schedule_one(db, now=NOW)
+    job = await db.scalar(select(SetupAssignment).where(SetupAssignment.device_id == device.id))
+    assert job.windows_edition == 'EnterpriseEval'
+    assert job.windows_build == '19045.6456'
+    attempt = uuid4()
+    for phase in ('downloading', 'verified'):
+        await record_progress(db, device.id, job.id, progress(phase, attempt), now=NOW)
+    await record_presence(db, device.id, dict(client_version='1.0.14', ready=True,
+        foundation_version='3.2.156', core_version='3.2.156',
+        windows_edition=current_edition, windows_build='19045.6456', foundation_msi_sha256=SOURCE_MSI_SHA256), now=NOW)
+    if current_edition == job.windows_edition:
+        await record_progress(db, device.id, job.id, progress('installing', attempt), now=NOW)
+        assert job.status == 'installing'
+    else:
+        blocked = await record_progress(db, device.id, job.id, progress('installing', attempt), now=NOW)
+        assert (blocked.status, blocked.safe_code, blocked.started_at) == (
+            'blocked', 'windows_profile_qualification_changed', None)
+
+
+async def test_legacy_qualification_cannot_authorize_automatic_rollout(db, fleet):
+    device, release, policy, _ = fleet
+    qualification = await db.scalar(select(SetupFleetQualification))
+    qualification.windows_edition = qualification.windows_build = None
+    await db.flush()
+    assert (await decision(db, fleet)).code == 'source_not_qualified'
+    with pytest.raises(SetupConflict, match='no current Windows profile qualification'):
+        await update_policy(db, FleetPolicyUpdate(expected_revision=policy.revision, enabled=True,
+            release_id=release.id, reason='Check legacy evidence'),
+            actor='test-admin', request_id='legacy-profile', now=NOW)
+    from endpoint_server.setup_updates.preparation import request_setup
+    from endpoint_server.setup_updates.service import record_presence
+    await record_presence(db, device.id, dict(client_version='1.0.13', ready=True,
+        foundation_version='3.2.156', core_version='3.2.156'), now=NOW)
+    job = await request_setup(db, device.id, release.id, 'Explicit operator pilot',
+        actor='test-admin', request_id='legacy-pilot', now=NOW, explicit_observer=True)
+    assert job.status == 'assigned' and job.windows_edition is None and job.windows_build is None
+
+
+async def test_native_evidence_for_second_windows_edition_preserves_previous_profile(db, fleet):
+    from endpoint_server.setup_updates.models import SetupClientPresence
+    device, release, _, _ = fleet
+    job, _ = await qualification_evidence(db, fleet)
+    job.windows_edition = 'Professional'
+    presence = await db.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == device.id))
+    presence.windows_edition = 'Professional'
+    await qualify_release(db, release.id, job.id, actor='test-admin', request_id='second-profile', now=NOW)
+    rows = (await db.scalars(select(SetupFleetQualification).where(
+        SetupFleetQualification.release_id == release.id))).all()
+    assert {(q.windows_edition, q.windows_build) for q in rows} == {
+        ('EnterpriseEval', '19045.6456'), ('Professional', '19045.6456')}
+
+async def test_missing_owned_job_cannot_be_requeued_after_policy_revision(db, fleet):
+    device, release, policy, _ = fleet
+    assert await schedule_one(db, now=NOW)
+    owned = await db.scalar(select(SetupFleetDecision))
+    await db.delete(await db.get(SetupAssignment, owned.job_id))
+    await db.flush()
+
+    await update_policy(db, FleetPolicyUpdate(expected_revision=policy.revision, enabled=True,
+        release_id=release.id, reason='Reapply scoped policy'),
+        actor='test-admin', request_id='policy-missing-job', now=NOW+timedelta(seconds=1))
+    assert await schedule_one(db, now=NOW+timedelta(seconds=2))
+    assert (owned.status, owned.safe_code) == ('blocked', 'owned_job_missing')
+    replacement = await db.scalar(select(SetupFleetDecision).where(
+        SetupFleetDecision.policy_revision == policy.revision, SetupFleetDecision.device_id == device.id))
+    assert replacement.job_id is None and replacement.safe_code == 'previous_attempt_requires_review'
+    assert await db.scalar(select(SetupAssignment.id).where(SetupAssignment.device_id == device.id)) is None
+
+
+async def test_legacy_observer_cannot_claim_profile_or_schedule_using_stored_fields(db, fleet):
+    from pydantic import ValidationError
+    from endpoint_server.setup_updates.models import SetupClientPresence
+    from endpoint_server.setup_updates.service import record_presence
+
+    device = fleet[0]
+    legacy = dict(client_version='1.0.13', ready=True, foundation_version='3.2.156', core_version='3.2.156')
+    await record_presence(db, device.id, legacy, now=NOW)
+    with pytest.raises(ValidationError, match='profile-capable'):
+        await record_presence(db, device.id,
+            dict(legacy, windows_edition='EnterpriseEval', windows_build='19045.6456'), now=NOW)
+    presence = await db.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == device.id))
+    presence.windows_edition, presence.windows_build = 'EnterpriseEval', '19045.6456'
+    await db.flush()
+    assert (await decision(db, fleet)).code == 'windows_profile_unknown'
+
+@pytest.mark.parametrize('defect,expected', [
+    ('observer_core', 'wait'),
+    ('wss_core', 'wait'),
+    ('confirmed_core', 'block'),
+    ('confirmed_foundation', 'block'),
+    ('stale_wss', 'wait'),
+    ('http_only', 'wait'),
+])
+async def test_automatic_start_confirms_exact_source_over_fresh_wss(db, fleet, defect, expected):
+    from endpoint_server.setup_updates.models import SetupClientPresence
+    from endpoint_server.setup_updates.service import record_progress
+    from tests.server.test_setup_update_service import progress
+
+    device, _, _, instance = fleet
+    await schedule_one(db, now=NOW)
+    job = await db.scalar(select(SetupAssignment).where(SetupAssignment.device_id == device.id))
+    presence = await db.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == device.id))
+    wss = await db.scalar(select(DeviceSession).where(DeviceSession.device_id == device.id))
+    attempt = uuid4()
+    for phase in ('downloading', 'verified'):
+        await record_progress(db, device.id, job.id, progress(phase, attempt), now=NOW)
+    if defect in ('observer_core', 'confirmed_core'):
+        presence.core_version = '3.2.157'
+    if defect in ('wss_core', 'confirmed_core'):
+        instance.agent_version = '3.2.157'
+    if defect == 'confirmed_foundation':
+        instance.launcher_version = presence.foundation_version = '3.2.157'
+    if defect == 'stale_wss':
+        wss.last_seen_at = NOW - timedelta(seconds=91)
+    if defect == 'http_only':
+        wss.session_identifier = 'http-pull-only'
+    if expected == 'wait':
+        with pytest.raises(SetupConflict):
+            await record_progress(db, device.id, job.id, progress('installing', attempt), now=NOW)
+        assert job.status == 'verified' and job.started_at is None
+    else:
+        await record_progress(db, device.id, job.id, progress('installing', attempt), now=NOW)
+        assert job.status == 'blocked' and job.started_at is None
+    assert job.source_core_version == job.source_foundation_version == '3.2.156'
+
+
+async def test_automatic_start_ack_retry_rechecks_source_without_releasing_owned_attempt(db, fleet):
+    from endpoint_contracts.setup_updates import SetupProgressV1
+    from endpoint_server.setup_updates.models import SetupClientPresence
+    from endpoint_server.setup_updates.service import record_progress
+    from tests.server.test_setup_update_service import progress
+
+    device, _, _, instance = fleet
+    await schedule_one(db, now=NOW)
+    job = await db.scalar(select(SetupAssignment).where(SetupAssignment.device_id == device.id))
+    presence = await db.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == device.id))
+    attempt = uuid4()
+    for phase in ('downloading', 'verified', 'installing'):
+        await record_progress(db, device.id, job.id, progress(phase, attempt), now=NOW)
+    start = progress('installing', attempt)
+    assert utc((await record_progress(db, device.id, job.id, start, now=NOW)).started_at) == NOW
+    instance.agent_version = presence.core_version = '3.2.157'
+    with pytest.raises(SetupConflict):
+        await record_progress(db, device.id, job.id, start, now=NOW)
+    assert job.status == 'installing' and utc(job.started_at) == NOW
+    observation = SetupProgressV1(attempt_id=attempt, phase='installing', safe_code='native_trial')
+    assert (await record_progress(db, device.id, job.id, observation, now=NOW)).safe_code == 'native_trial'
