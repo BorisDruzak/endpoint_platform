@@ -69,6 +69,44 @@ records the follow-up fixes and tests on the signed Windows artifacts.
 The [Windows 3.2.282 Lab receipt](../verification/2026-11-28-windows-3.2.282-lab.md)
 records the signed candidate, VM coverage and original incident evidence.
 
+## November 30 follow-up — Support diagnostics after an upgrade
+
+**VM548 evidence.** During the stock .277 → .290 Lab trial, the provider
+rejected ordinary registration on a card whose previous Support keys had been
+revoked on uninstall. The guest recorded `support_install_failed`. The
+approved manual recovery subsequently returned `ENDPT-LAB491` over SSH with
+exit 0 and the temporary access was closed. The original receipts are
+`vm548-stock277-to-frozen290-support-metadata.json` and
+`vm548-support-one-time-recovery-closed-readback.json` in
+`C:/endpoint-platform-wix-build/lab-delayed-native-ack-548-290-20261130/`.
+
+**Windows Setup.** A separate regression reproduced the loss of a terminal
+HTTP 409 from the accepted-upgrade registration endpoint after a late MSI
+ACK. The sender now writes `support_registration_conflict` to
+`support-install-result.json`, consumes that intent, and preserves the
+receipt on replay. A 409 at this endpoint can also mean that the server
+rejected the upgrade proof. The code does not identify a specific key
+failure. HTTP 403 and 410 retain the generic terminal failure and HTTP 503
+retains the transient retry. The conflict conveys no reset authority.
+
+**Console.** The device card previously recommended installing Support whenever
+the status endpoint returned 404 after device platform discovery. A service
+can already be installed and awaiting registration. The card now shows that
+the server has no registration and, on Windows, gives the path to the local
+Setup report. A platform lookup failure, HTTP 403 or a network error still
+appears as a load error.
+
+| Local commit | Files and verification |
+| --- | --- |
+| `9caf8fb882f0eef86e3211668931d652403fd9b0` · fix(support): report deferred registration conflicts after native ACK | Windows `support_access.py`, `support_upgrade_ack.py`, `test_support_access.py` and `test_support_upgrade_ack.py`. Two new assertions reproduced the original loss. The wider Windows and server run passed 579 tests, with three skips and two warnings. Log: `C:/Temp/endpoint-late-ack-diag-9caf8fb8-windows.log`. |
+| `cf3977c1a483440703a3ea48503d70e10f241d58` · fix(console): clarify missing Support registration on the device card | `webapp/src/SupportAccess.tsx` and `SupportAccess.test.tsx`. All 150 frontend tests passed, including the rendered Windows and Linux 404 cases. TypeScript passed. Two existing Linux Chromium checks passed. |
+
+**Release status.** These are development changes. The signed .290 bytes on
+VM548 predate them. The upgrade-specific 409 was reproduced locally. The
+Lab SSH receipt above belongs to the ordinary registration case after manual
+recovery. Automatic Support restoration on that reinstall history and formal
+production qualification on C1-ARHIT-S7 remain open.
+
 ## Windows 3.2.290 production preparation, November 30, 2026
 
 At 10:08:32 UTC production switched from provider `d2a01f9fba95` to
