@@ -23,7 +23,19 @@ CAPABILITIES = ('OpenSSH.Client~~~~0.0.1.0', 'OpenSSH.Server~~~~0.0.1.0')
 ROLES = {'ssh': 'ssh.exe', 'sshd': 'sshd.exe', 'keygen': 'ssh-keygen.exe'}
 _BOOT_ID = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7}Z')
 _UNINSTALL_TERMINAL = frozenset({'complete', 'failed', 'reboot_required', 'conflict', 'installed_unverified'})
-_CLEANUP_AUTHORIZATION = 'os-servicing-support-cleanup.json'
+CLEANUP_AUTHORIZATION_NAME = 'os-servicing-support-cleanup.json'
+
+
+def read_cleanup_authorization(path, verify_private):
+    verify_private(path)
+    with path.open('rb') as stream:
+        record = read_json(stream.read(8193), 8192)
+    if (set(record) != {'schema_version', 'receipt_sha256', 'config_sha256'}
+            or type(record['schema_version']) is not int or record['schema_version'] != 1
+            or not isinstance(record['config_sha256'], str)
+            or not re.fullmatch('[0-9a-f]{64}', record['config_sha256'])):
+        raise ValueError('support_dependency_recovery_required')
+    return record
 
 # Exact local PersistentStore snapshots observed after OpenSSH Server FoD Add.
 # Unknown fields and alternate defaults fail closed. Only localized Status text
@@ -568,7 +580,7 @@ $listeners = @(Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort 
         from .support_access_native import WindowsSupportOps, assert_private, atomic_write, reject_links
 
         config_path = self.root/'support.json'
-        authorization = self.root/_CLEANUP_AUTHORIZATION
+        authorization = self.root/CLEANUP_AUTHORIZATION_NAME
         reject_links(config_path)
         reject_links(authorization)
         config = None
@@ -583,14 +595,7 @@ $listeners = @(Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort 
             'config_sha256': hashlib.sha256(config).hexdigest() if config is not None else None,
         }
         if authorization.exists():
-            assert_private(authorization)
-            with authorization.open('rb') as stream:
-                prior = read_json(stream.read(8193), 8192)
-            prior_config = prior.get('config_sha256')
-            if (set(prior) != set(expected) or type(prior['schema_version']) is not int
-                    or prior['schema_version'] != 1 or not isinstance(prior_config, str)
-                    or not re.fullmatch('[0-9a-f]{64}', prior_config)):
-                raise ValueError('support_dependency_recovery_required')
+            prior = read_cleanup_authorization(authorization, assert_private)
             if prior['receipt_sha256'] == receipt_digest and (config is None or prior == expected):
                 return True
             if config is None:

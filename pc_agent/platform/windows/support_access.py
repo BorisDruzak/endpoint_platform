@@ -441,6 +441,7 @@ def _deferred_file_digests(ops, root):
 
 def _empty_support_namespace(ops, root, program, *, staged=None):
     from .support_access_native import reject_links
+    from .support_access_os import CLEANUP_AUTHORIZATION_NAME, read_cleanup_authorization
 
     for directory in (root, program):
         reject_links(directory)
@@ -452,10 +453,22 @@ def _empty_support_namespace(ops, root, program, *, staged=None):
         if receipt not in entries:
             return not entries
         ops.private(receipt)
-        if not 0 < receipt.stat().st_size <= 16384:
+        with receipt.open('rb') as stream:
+            receipt_bytes = stream.read(16385)
+        if not 0 < len(receipt_bytes) <= 16384:
             return False
-        operation_id = json.loads(receipt.read_bytes()).get('operation_id')
+        operation_id = json.loads(receipt_bytes).get('operation_id')
         entries.remove(receipt)
+        cleanup = root / CLEANUP_AUTHORIZATION_NAME
+        if cleanup in entries:
+            reject_links(cleanup)
+            try:
+                authorization = read_cleanup_authorization(cleanup, ops.private)
+            except (OSError, ValueError):
+                return False
+            if authorization['receipt_sha256'] != hashlib.sha256(receipt_bytes).hexdigest():
+                return False
+            entries.remove(cleanup)
         if entries:
             if not isinstance(operation_id, str) or not re.fullmatch('[0-9a-f]{32}', operation_id):
                 return False

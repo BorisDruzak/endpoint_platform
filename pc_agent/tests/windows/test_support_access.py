@@ -1,5 +1,7 @@
 from datetime import datetime, timezone, timedelta
+import hashlib
 import importlib
+import json
 import uuid
 
 import pytest
@@ -972,6 +974,63 @@ def test_deferred_preparation_and_registration_are_distinct_and_idempotent(defer
     assert client.calls == [({'tunnel_public_key': KEY, 'host_public_key': KEY[:-4] + 'AQID',
                              'component_version': support.COMPONENT_VERSION}, binding)]
     assert ops.events == ['payload', 'dependencies', 'tunnel_ed25519', 'host_ed25519', 'start-passive']
+
+
+@pytest.mark.parametrize('history', ['exact', 'wrong_receipt', 'invalid_schema', 'unrelated_file',
+                                      'nonempty_operation', 'missing_receipt', 'changed_during_preparation'])
+def test_deferred_preparation_preserves_proven_servicing_cleanup_history(deferred_prepared, history):
+    from contextlib import contextmanager
+    from pc_agent.platform.windows.support_access_os import CAPABILITIES
+
+    support, paths, intent, binding, root, ops = deferred_prepared
+    receipt = root / 'os-servicing.json'
+    receipt.write_text(json.dumps({
+        'schema_version': 2, 'state': 'servicing', 'operation_id': 'a' * 32, 'nonce': 'c' * 32,
+        'boot_id': '2026-11-29T07:00:00.0000000Z', 'capabilities': [CAPABILITIES[1]],
+        'firewall_reservation_name': 'OpenSSH-Server-In-TCP',
+        'firewall_reservation_description': 'Endpoint Support OpenSSH preparation ' + 'a' * 32,
+    }))
+    prior = root / 'os-servicing-support-cleanup.json'
+    prior.write_text(json.dumps({
+        'schema_version': True if history == 'invalid_schema' else 1,
+        'receipt_sha256': '0' * 64 if history == 'wrong_receipt' else hashlib.sha256(receipt.read_bytes()).hexdigest(),
+        'config_sha256': 'b' * 64,
+    }))
+    if history == 'unrelated_file':
+        (root / 'unrelated.json').write_text('{}')
+    if history == 'nonempty_operation':
+        (root / ('os-servicing-' + 'a' * 32) / 'worker.lock').write_text('held')
+    if history == 'missing_receipt':
+        receipt.unlink()
+    before = {path: path.read_bytes() for path in root.rglob('*') if path.is_file()}
+    if history == 'changed_during_preparation':
+        original = ops.prepare_payload
+
+        @contextmanager
+        def mutate_after_staging(source, target):
+            with original(source, target) as activation:
+                activation_file = prior.read_bytes()
+                try:
+                    prior.write_text('{}')
+                    yield activation
+                finally:
+                    prior.write_bytes(activation_file)
+
+        ops.prepare_payload = mutate_after_staging
+
+    prepared = support.prepare_deferred_upgrade(paths, intent, _ops=ops)
+
+    if history == 'exact':
+        assert prepared is not None
+        assert not (root / 'support.json').exists()
+        client = DeferredRegistrationClient()
+        intent['support_preparation'] = prepared
+        assert support.complete_deferred_registration(paths, intent, binding, _ops=ops, _client=client)
+        assert len(client.calls) == 1
+    else:
+        assert prepared is None
+        assert ops.events == (['payload'] if history == 'changed_during_preparation' else [])
+    assert {path: path.read_bytes() for path in before} == before
 
 
 def test_deferred_preparation_preserves_existing_stopped_service(deferred_prepared):
