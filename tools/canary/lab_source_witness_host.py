@@ -22,6 +22,14 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
 TARGET = "bf83e5b2ce23c599c7791bc4b71081bc1fc5269f2dfb9ee3d0f8e240803969e2"
+TARGETS = {"3.2.287": TARGET, "3.2.290": "2c88f4c86f432c3b24c9993c449ade88c748fa76573b288206cd73d8a2951e22"}
+VM548_290_BINDING = (
+    548, "E", "3.2.277", "6a8b4cd4fdd77837344a4b6ee3e61c0fa61970626af5acc56412a09810b11125",
+    "4c7850af-a160-4d0f-8b9c-6f2223d722b1", "ac5431f8-aaf5-4d4f-8f0a-2574914f312b",
+    "4b5536e6-1a09-53f2-b3b0-8c3e71e7c889", "894f9f83-f5d5-48ce-a93c-fe7ed30dab71",
+    "3e159644-6852-4816-bdc1-d1ff525e9f05",
+)
+VM548_290_COLLECTOR_SOURCE_SHA256 = "b8ef6ed8cabf5538b6fcad9f9361959febb68311d470aca95b95cd24779a01da"
 SOURCES = {
     "3.2.205": ("1.0.11", "689e1d9dc0dcbd0e1943e98f27cfa88cc36fe99dbf9316e58e54d4292a1fc26f"),
     "3.2.277": ("1.0.13", "1a611f6b6435d5cc644490af59ba6fcc8e70342bb1a0000651da75c5ee7c3f82"),
@@ -42,6 +50,7 @@ class Binding:
     generation_id: str
     dmi_uuid: str
     release_id: str
+    target: str = "3.2.287"
 
     def __post_init__(self):
         if not (100 <= self.vmid <= 999999999 and re.fullmatch("[D-Z]", self.drive)
@@ -49,6 +58,13 @@ class Binding:
             raise ValueError("invalid Lab guest or collector binding")
         for field in ("environment_id", "device_id", "generation_id", "dmi_uuid", "release_id"):
             canonical_uuid(getattr(self, field))
+        if self.target not in TARGETS:
+            raise ValueError("unknown Lab target")
+        if self.target == "3.2.290" and (
+            self.vmid, self.drive, self.source, self.collector_sha256, self.environment_id, self.device_id,
+            self.generation_id, self.dmi_uuid, self.release_id,
+        ) != VM548_290_BINDING:
+            raise ValueError("Setup 3.2.290 requires the exact VM548/549 Lab binding")
 
 
 def canonical_uuid(value):
@@ -56,13 +72,20 @@ def canonical_uuid(value):
         raise ValueError("invalid UUID")
 
 
+def collector_body_sha256(binding, path):
+    raw = path.read_bytes()
+    if binding.target == "3.2.290" and hashlib.sha256(raw).hexdigest() != VM548_290_COLLECTOR_SOURCE_SHA256:
+        raise ValueError("adjacent collector source differs from the reviewed VM548 source")
+    reviewed = raw.decode("utf-8-sig").replace("\r\n", "\n").rstrip("\n")
+    return hashlib.sha256(reviewed.encode("utf-8")).hexdigest()
+
+
 def measure(binding):
     config = subprocess.run(["/usr/sbin/qm", "config", str(binding.vmid), "--current"],
                             capture_output=True, check=True, timeout=15, text=True).stdout
     if not re.search(r"^smbios1: (?:[^\n]*,)?uuid=" + re.escape(binding.dmi_uuid) + r"(?:,|$)", config, re.M):
         raise ValueError("hypervisor DMI does not match binding")
-    reviewed = Path(__file__).with_name(COLLECTOR).read_text(encoding="utf-8-sig").rstrip("\n")
-    body_sha = hashlib.sha256(reviewed.encode("utf-8")).hexdigest()
+    body_sha = collector_body_sha256(binding, Path(__file__).with_name(COLLECTOR))
     # Drive and both hashes are strictly bounded before use. No challenge data
     # is interpolated into the guest command and the collector takes no input.
     command = r"""
@@ -118,7 +141,7 @@ class Witness:
         issued = challenge["issued_at"]
         sequence = challenge["sequence"]
         if (type(issued) is not int or not 0 <= time.time() - issued <= 90 or
-                type(sequence) is not int or sequence < 1 or challenge["target_sha256"] != TARGET):
+                type(sequence) is not int or sequence < 1 or challenge["target_sha256"] != TARGETS[binding.target]):
             raise ValueError("challenge is stale or does not identify the target")
         sample = measure(binding)
         collected = int(time.time())
@@ -136,6 +159,8 @@ class Witness:
         if (not isinstance(edition, str) or not re.fullmatch(r"[A-Za-z0-9]{1,64}", edition)
                 or not isinstance(build, str) or not re.fullmatch(r"[1-9][0-9]{0,8}\.(?:0|[1-9][0-9]{0,8})", build)):
             raise ValueError("invalid observed Windows profile")
+        if binding.target == "3.2.290" and (edition, build) != ("Professional", "19045.6456"):
+            raise ValueError("guest Windows profile differs from the reviewed VM548 profile")
         evidence = dict(challenge, **expected, windows_edition=edition, windows_build=build,
                         schema_version="windows_setup_lab_source_v1", collected_at=collected)
         canonical = json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode("ascii")
@@ -145,6 +170,7 @@ class Witness:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vmid", required=True, type=int)
+    parser.add_argument("--target", choices=tuple(TARGETS), default="3.2.287")
     for field in ("drive", "collector-sha256", "source", "environment-id", "device-id", "generation-id",
                   "dmi-uuid", "release-id"):
         parser.add_argument("--" + field, required=True)

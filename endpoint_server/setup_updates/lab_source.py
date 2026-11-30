@@ -1,7 +1,7 @@
 """Isolated Lab source attestation for stock observers without profile fields."""
 import json
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -25,15 +25,48 @@ TARGET_SIZE = 187278536
 TARGET_MSI_SHA256 = 'f4c3184c53a3f09637e2b9cc056b95787e1029e01f5343783879c8c204a76a24'
 TARGET_SOURCE_REVISION = '2dfb0be749b4e3fdc18b7749e1d1b3895963bc12'
 TARGET_PRODUCT_CODE = '{F5C295CF-2C9D-4CD5-8C52-73DD84946FC2}'
+VM548_DEVICE = UUID('ac5431f8-aaf5-4d4f-8f0a-2574914f312b')
+VM548_GENERATION = UUID('4b5536e6-1a09-53f2-b3b0-8c3e71e7c889')
+VM548_DMI = UUID('894f9f83-f5d5-48ce-a93c-fe7ed30dab71')
+VM549_ENVIRONMENT = UUID('4c7850af-a160-4d0f-8b9c-6f2223d722b1')
+VM549_TARGET290_RELEASE = UUID('3e159644-6852-4816-bdc1-d1ff525e9f05')
+TARGET290_SHA256 = '2c88f4c86f432c3b24c9993c449ade88c748fa76573b288206cd73d8a2951e22'
+TARGET290_PRODUCT_CODE = '{4649A858-0D2E-4542-BA07-CA88E3D44FF6}'
+TARGET290_MANIFEST = (
+    '3.2.290', TARGET290_SHA256, 194800712,
+    'cc572d641f64b67b2aa320aa5eafca2bd2554c8b48a669809cf445ee72002400',
+    'c212bcb703b4656848299fd62cecf7d4deb16269',
+)
+VM548_STOCK277 = (
+    '3.2.277', '1a611f6b6435d5cc644490af59ba6fcc8e70342bb1a0000651da75c5ee7c3f82',
+    'ca68540ebf91a41cdb510e0727eaeef7e3b1e02b', '{16571AA2-8CEE-4DEA-B5F6-E137E862B17E}',
+)
+VM548_WINDOWS_PROFILE = ('Professional', '19045.6456')
 SOURCE_OBSERVERS = {'3.2.205': '1.0.11', '3.2.277': '1.0.13'}
 FRESHNESS = timedelta(seconds=120)
 
 
 def lab_target(config, device_id, release):
-    return bool(config and device_id in config.devices and release
-                and config.target_sha256 == TARGET_SHA256
-                and (release.version, release.sha256, release.size, release.msi_sha256, release.source_revision) ==
-                    (TARGET_VERSION, TARGET_SHA256, TARGET_SIZE, TARGET_MSI_SHA256, TARGET_SOURCE_REVISION))
+    if not (config and release and device_id in config.devices and config.target_sha256 == release.sha256):
+        return False
+    exact = (release.version, release.sha256, release.size, release.msi_sha256, release.source_revision)
+    if exact == (TARGET_VERSION, TARGET_SHA256, TARGET_SIZE, TARGET_MSI_SHA256, TARGET_SOURCE_REVISION):
+        return True
+    card = config.devices[device_id]
+    return (exact == TARGET290_MANIFEST
+            and (config.environment_id, device_id, card.generation_id, card.dmi_uuid, release.id) ==
+                (VM549_ENVIRONMENT, VM548_DEVICE, VM548_GENERATION, VM548_DMI, VM549_TARGET290_RELEASE)
+            and (release.release_identifier, release.artifact_name, release.tray_sha256, release.sensor_sha256) == (
+                'endpoint-windows-setup-3.2.290-lab-late-ack', 'EndpointAgentSetup-3.2.290-x64.exe',
+                '40d4311e84c2861b450cde21c44fadf1d545eea5cf8caa465ae5a2436594a84d',
+                '68d1c25fd077ca8a68f5568d3e0b960605b5d3081bc5e273f645dbea22ee5d84'))
+
+
+def require_stock_source(release, native):
+    if (native.version not in SOURCE_OBSERVERS
+            or (release.sha256 == TARGET290_SHA256
+                and (native.version, native.msi_sha256, native.source_revision, native.product_code) != VM548_STOCK277)):
+        raise SetupConflict('Exact stock Lab source required')
 
 
 async def current_installation(session, device_id, generation_id, now):
@@ -70,8 +103,7 @@ async def issue_challenge(session, config, device_id, body, *, now=None):
     now = now_utc(now)
     card = config.devices[device_id]
     event, native = await current_installation(session, device_id, card.generation_id, now)
-    if native.version not in SOURCE_OBSERVERS:
-        raise SetupConflict('Exact stock Lab source required')
+    require_stock_source(release, native)
     if body.assignment_id:
         job = await session.get(SetupAssignment, body.assignment_id, populate_existing=True)
         if (job is None or (job.device_id, job.release_id) != (device_id, release.id)
@@ -109,6 +141,10 @@ def configured_evidence(config, release, evidence):
     if (evidence.environment_id != config.environment_id or evidence.generation_id != card.generation_id
             or evidence.dmi_uuid != card.dmi_uuid or evidence.target_sha256 != release.sha256):
         raise SetupConflict('Lab witness pin differs')
+    if release.sha256 == TARGET290_SHA256 and (
+        evidence.windows_edition, evidence.windows_build
+    ) != VM548_WINDOWS_PROFILE:
+        raise SetupConflict('Lab witness differs from the reviewed VM548 Windows profile')
 
 
 async def validate_live_source(session, config, release, row, evidence, now):
@@ -116,6 +152,7 @@ async def validate_live_source(session, config, release, row, evidence, now):
     if not evidence_fresh(row, evidence, now):
         raise SetupConflict('Lab source evidence has expired')
     event, native = await current_installation(session, evidence.device_id, evidence.generation_id, now)
+    require_stock_source(release, native)
     observer = SOURCE_OBSERVERS.get(native.version)
     if ((event.id, event.sequence) != (evidence.event_id, evidence.sequence)
             or (native.version, native.version, observer, native.msi_sha256) !=
@@ -236,9 +273,10 @@ async def require_lab_qualification(session, config, job, release, now):
         raise SetupConflict('Lab source installation changed after assignment')
     event, native = await current_installation(session, job.device_id, evidence.generation_id, now)
     source = await session.get(InstallationEvent, evidence.event_id)
+    product_code = TARGET290_PRODUCT_CODE if release.sha256 == TARGET290_SHA256 else TARGET_PRODUCT_CODE
     if (source is None or event.source_credential_id != source.source_credential_id
             or event.sequence != evidence.sequence + 1 or event.previous_event_id != evidence.event_id
             or utc(event.received_at) <= utc(job.started_at)
             or (native.version, native.source_revision, native.msi_sha256, native.product_code) !=
-               (release.version, release.source_revision, release.msi_sha256, TARGET_PRODUCT_CODE)):
+               (release.version, release.source_revision, release.msi_sha256, product_code)):
         raise SetupConflict('Fresh exact target native event and ACK required')

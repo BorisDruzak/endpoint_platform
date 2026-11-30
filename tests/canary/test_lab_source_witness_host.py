@@ -1,4 +1,6 @@
 import json
+from pathlib import Path
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
@@ -35,3 +37,46 @@ def test_witness_signs_measured_facts_after_challenge(monkeypatch):
         monkeypatch.setattr(host, "measure", lambda _, f=field, w=wrong: {**sample, f:w})
         with pytest.raises(ValueError):
             witness.respond(challenge)
+
+
+def test_290_host_is_pinned_to_exact_vm548_source_and_target(monkeypatch, tmp_path):
+    from tools.canary import lab_source_witness_host as host
+
+    binding = host.Binding(
+        vmid=548, drive="E", source="3.2.277", target="3.2.290",
+        collector_sha256="6a8b4cd4fdd77837344a4b6ee3e61c0fa61970626af5acc56412a09810b11125",
+        environment_id="4c7850af-a160-4d0f-8b9c-6f2223d722b1",
+        device_id="ac5431f8-aaf5-4d4f-8f0a-2574914f312b",
+        generation_id="4b5536e6-1a09-53f2-b3b0-8c3e71e7c889",
+        dmi_uuid="894f9f83-f5d5-48ce-a93c-fe7ed30dab71",
+        release_id="3e159644-6852-4816-bdc1-d1ff525e9f05",
+    )
+    challenge = {key: getattr(binding, key) for key in
+                 ("environment_id", "device_id", "generation_id", "dmi_uuid", "release_id")}
+    challenge.update(nonce=str(uuid4()), phase="assignment", issued_at=100, sequence=6, event_id=str(uuid4()),
+                     target_sha256="2c88f4c86f432c3b24c9993c449ade88c748fa76573b288206cd73d8a2951e22",
+                     assignment_id=None)
+    sample = {k: challenge[k] for k in ("device_id", "generation_id", "dmi_uuid", "event_id", "sequence")}
+    sample.update(foundation_version=binding.source, core_version=binding.source, observer_version="1.0.13",
+                  foundation_msi_sha256=host.SOURCES[binding.source][1], windows_edition="Professional",
+                  windows_build="19045.6456")
+    monkeypatch.setattr(host, "measure", lambda _: sample.copy())
+    monkeypatch.setattr(host.time, "time", lambda: 103)
+    witness = host.Witness(binding)
+    assert witness.respond(challenge)["evidence"]["target_sha256"] == host.TARGETS["3.2.290"]
+    for change in ({"vmid": 549}, {"drive": "F"}, {"source": "3.2.205"},
+                   {"collector_sha256": "a4df9d6f34edf920115c2bf4f051fced2d014aeaa6edb24a44c8dc75ffa7dee3"},
+                   {"release_id": str(uuid4())}, {"generation_id": str(uuid4())}, {"dmi_uuid": str(uuid4())}):
+        with pytest.raises(ValueError, match="exact VM548/549"):
+            replace(binding, **change)
+    with pytest.raises(ValueError, match="does not identify the target"):
+        witness.respond(dict(challenge, target_sha256=host.TARGET))
+    sample["windows_edition"] = "EnterpriseS"
+    with pytest.raises(ValueError, match="reviewed VM548 profile"):
+        witness.respond(challenge)
+    collector = Path(host.__file__).with_name(host.COLLECTOR)
+    assert len(host.collector_body_sha256(binding, collector)) == 64
+    tampered = tmp_path / host.COLLECTOR
+    tampered.write_bytes(collector.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="adjacent collector source differs"):
+        host.collector_body_sha256(binding, tampered)
