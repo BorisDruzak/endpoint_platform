@@ -982,7 +982,7 @@ def test_deferred_preparation_preserves_existing_stopped_service(deferred_prepar
     assert not (root / support.DEFERRED_MARKER).exists()
 
 
-@pytest.mark.parametrize('status,terminal', [(409, True), (503, False)])
+@pytest.mark.parametrize('status,terminal', [(403, True), (409, True), (410, True), (503, False)])
 def test_deferred_rejection_or_transient_loss_retains_passive_state(deferred_prepared, status, terminal):
     support, paths, intent, binding, root, ops = deferred_prepared
     intent['support_preparation'] = support.prepare_deferred_upgrade(paths, intent, _ops=ops)
@@ -995,7 +995,12 @@ def test_deferred_rejection_or_transient_loss_retains_passive_state(deferred_pre
     def complete():
         return support.complete_deferred_registration(paths, intent, binding, _ops=ops, _client=Reject())
 
-    if terminal:
+    if status == 409:
+        with pytest.raises(support.SupportRegistrationConflict) as conflict:
+            complete()
+        assert conflict.value.reset_device_id is None
+        assert not (root / 'credential').exists()
+    elif terminal:
         assert complete() is False
     else:
         with pytest.raises(support.SupportHTTPError):

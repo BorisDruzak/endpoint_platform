@@ -355,7 +355,7 @@ def finish_after_ack(paths, fact, *, verified_live_job=None):
         return False
     if result == 'acknowledged':
         from .setup_entry import _write_support_install_result
-        from .support_access import complete_deferred_registration
+        from .support_access import SupportRegistrationConflict, complete_deferred_registration
 
         binding = AcceptedSupportUpgrade(event_id, intent['assignment_id'], intent['attempt_id'])
         data_root = paths.pending_path.parents[1]
@@ -365,8 +365,12 @@ def finish_after_ack(paths, fact, *, verified_live_job=None):
                     pinned.enter_context(durable_state._pinned_copy_source(data_root / name))
             if _private_hashes(paths) != intent['private_sha256']:
                 return True
-            installed = complete_deferred_registration(paths, intent, binding)
-            _write_support_install_result(installed, None if installed else 'support_install_failed')
+            try:
+                installed = complete_deferred_registration(paths, intent, binding)
+            except SupportRegistrationConflict as conflict:
+                _write_support_install_result(False, conflict.public_code)
+            else:
+                _write_support_install_result(installed, None if installed else 'support_install_failed')
     else:
         _log_preparation(paths, 'UNAVAILABLE', 'ACK_BINDING_CONFLICT')
     path.unlink(missing_ok=True)

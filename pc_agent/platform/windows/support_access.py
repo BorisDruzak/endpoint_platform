@@ -578,7 +578,11 @@ def complete_deferred_registration(paths, intent, binding, *, _ops=None, _client
             result = client.register_accepted_upgrade(dict(tunnel_public_key=tunnel, host_public_key=host,
                 component_version=COMPONENT_VERSION), binding)
         except SupportHTTPError as error:
-            if error.status in {400, 401, 403, 404, 409, 410, 422}:
+            if error.status == 409:
+                # The accepted-upgrade endpoint reports several conflicts with 409.
+                # Its response never authorizes the ordinary key-reset path.
+                raise SupportRegistrationConflict() from None
+            if error.status in {400, 401, 403, 404, 410, 422}:
                 return False
             raise
         try:

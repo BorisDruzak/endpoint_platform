@@ -49,7 +49,9 @@ def test_live_setup_binds_owner_and_signed_media(monkeypatch, tmp_path, defect):
     assert closed == ([] if defect in {'pid', 'exited'} else ['token', 'process'])
 
 
-@pytest.mark.parametrize('first_state', ['pending', 'acknowledged', 'conflict', 'waiting_for_setup'])
+@pytest.mark.parametrize('first_state', [
+    'pending', 'acknowledged', 'conflict', 'waiting_for_setup', 'registration_conflict',
+])
 def test_finish_after_ack_completes_only_passive_registration_once(monkeypatch, tmp_path, first_state):
     from pc_agent.platform.windows import setup_entry, support_access, support_upgrade_ack as worker
 
@@ -65,34 +67,45 @@ def test_finish_after_ack_completes_only_passive_registration_once(monkeypatch, 
     intent_path.parent.mkdir(parents=True)
     intent_path.touch()
     calls = []
-    results = []
+    receipt = tmp_path / 'support-install-result.json'
     pinned = []
     monkeypatch.setattr(worker, '_load_intent', lambda *a: dict(intent))
-    monkeypatch.setattr(worker, '_worker_state', lambda *a, **kw: first_state)
+    state = 'acknowledged' if first_state == 'registration_conflict' else first_state
+    monkeypatch.setattr(worker, '_worker_state', lambda *a, **kw: state)
     monkeypatch.setattr(worker, '_private_hashes', lambda _: intent['private_sha256'])
     monkeypatch.setattr(worker.durable_state, '_pinned_copy_source', lambda path: pinned.append(path) or nullcontext())
-    monkeypatch.setattr(support_access, 'complete_deferred_registration', lambda actual, prep, binding:
-        calls.append((actual, prep, binding)) or True)
+    def register(actual, prep, binding):
+        calls.append((actual, prep, binding))
+        if first_state == 'registration_conflict':
+            raise support_access.SupportRegistrationConflict()
+        return True
+
+    monkeypatch.setattr(support_access, 'complete_deferred_registration', register)
     monkeypatch.setattr(support_access, 'prepare_deferred_upgrade', lambda *a: pytest.fail('late SCM preparation'))
     monkeypatch.setattr(support_access, 'install_support_access', lambda *a: pytest.fail('late Support install'))
-    monkeypatch.setattr(setup_entry, '_write_support_install_result', lambda *a: results.append(a))
+    monkeypatch.setattr(setup_entry, '_prepare_diagnostics_root', lambda: tmp_path)
 
     assert worker.finish_after_ack(paths, fact) is True
-    assert intent_path.exists() and not calls and not results
+    assert intent_path.exists() and not calls and not receipt.exists()
     fact['ack'] = {'event_id': event}
     if first_state in {'pending', 'waiting_for_setup'}:
         assert worker.finish_after_ack(paths, fact) is False
-        assert intent_path.exists() and not calls and not results
+        assert intent_path.exists() and not calls and not receipt.exists()
         monkeypatch.setattr(worker, '_worker_state', lambda *a, **kw: 'acknowledged')
     assert worker.finish_after_ack(paths, fact) is True
     assert not intent_path.exists()
     if first_state == 'conflict':
-        assert not calls and not results and not pinned
+        assert not calls and not receipt.exists() and not pinned
     else:
         assert calls == [(paths, intent, support_access.AcceptedSupportUpgrade(event, assignment, attempt))]
-        assert results == [(True, None)]
+        record = json.loads(receipt.read_text(encoding='utf-8'))
+        installed = first_state != 'registration_conflict'
+        assert record['installed'] is installed
+        assert record['error_code'] == (None if installed else 'support_registration_conflict')
         assert pinned == [paths.pending_path.parents[1] / 'device-credential']
+    saved_receipt = receipt.read_bytes() if receipt.exists() else None
     assert worker.finish_after_ack(paths, fact) is True
+    assert (receipt.read_bytes() if receipt.exists() else None) == saved_receipt
     assert len(calls) <= 1
 
 
