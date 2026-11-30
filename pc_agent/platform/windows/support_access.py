@@ -229,6 +229,13 @@ class SupportHTTPError(RuntimeError):
         super().__init__('support_http_error')
 
 
+class SupportRegistrationConflict(SupportHTTPError):
+    public_code = 'support_registration_conflict'
+
+    def __init__(self, *, reset_device_id: str | None = None):
+        super().__init__(409, reset_device_id=reset_device_id)
+
+
 def validate_origin(origin: str):
     from urllib.parse import urlsplit
     import ipaddress
@@ -354,7 +361,12 @@ def install_support_access(data_root: Path, install_root: Path, *, origin: str,
         client = _client or SupportHTTPClient(origin, root/'ca.pem', device_token, bootstrap=True)
         def register():
             body = dict(tunnel_public_key=tunnel_key, host_public_key=host_key, component_version=COMPONENT_VERSION)
-            return client.register(body)
+            try:
+                return client.register(body)
+            except SupportHTTPError as error:
+                if error.status != 409:
+                    raise
+                raise SupportRegistrationConflict(reset_device_id=error.reset_device_id) from None
         try:
             result=register()
         except SupportHTTPError as error:

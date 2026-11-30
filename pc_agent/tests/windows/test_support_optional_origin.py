@@ -82,6 +82,53 @@ def test_setup_result_retains_safe_code_and_drops_untrusted_text(monkeypatch,tmp
         assert result['error_code']==(code if code.startswith('support_dependency_') else 'support_install_failed')
 
 
+@pytest.mark.parametrize(('status', 'expected'), [
+    (409, 'support_registration_conflict'), (403, 'support_install_failed'),
+    (None, 'support_install_failed'),
+])
+def test_final_registration_failure_reaches_setup_result(tmp_path, monkeypatch, capsys, status, expected):
+    import sys
+    import subprocess
+    from pc_agent.platform.windows import installation_notification, provision, setup_entry, update_paths
+    from pc_agent.platform.windows import support_access, support_access_service
+
+    monkeypatch.setattr(sys, 'argv', ['EndpointSupportAccess.exe', '--install'])
+    monkeypatch.setattr(update_paths, '_native_folder', lambda folder: tmp_path / ('data' if folder == 0x23 else 'program'))
+    data = tmp_path / 'data/Endpoint Platform/Agent'
+    executable = tmp_path / 'program/Endpoint Platform/Agent/EndpointSupportAccess.exe'
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    monkeypatch.setattr(installation_notification, 'sync_enrolled_installation', lambda _: 'delivered')
+    monkeypatch.setattr(setup_entry, '_prepare_diagnostics_root', lambda: tmp_path)
+
+    def install():
+        if status == 409:
+            raise support_access.SupportRegistrationConflict(reset_device_id=DEVICE)
+        if status is not None:
+            raise support_access.SupportHTTPError(status, reset_device_id=DEVICE)
+        raise ValueError('support_registration_conflict')
+
+    calls = []
+
+    def run_helper(*args, **kwargs):
+        returncode = support_access_service.main()
+        output = capsys.readouterr()
+        calls.append((args[0], returncode, output.out, output.err))
+        return SimpleNamespace(returncode=returncode, stdout=output.out, stderr=output.err)
+
+    monkeypatch.setattr(support_access_service, 'install_from_enrollment', install)
+    monkeypatch.setattr(subprocess, 'run', run_helper)
+    setup_entry._install_support_after_native(data)
+    [(command, returncode, stdout, stderr)] = calls
+    assert command == [str(executable), '--install']
+    assert returncode == 1
+    assert json.loads(stdout) == {'installed': False, 'error': expected}
+    assert not stderr
+    result = json.loads((tmp_path / 'support-install-result.json').read_text())
+    assert result['error_code'] == expected
+    assert result['installed'] is False
+
+
 def test_missing_origin_parent_is_not_optional(tmp_path):
     from pc_agent.platform.windows import support_access_service as service
     with pytest.raises(FileNotFoundError):service._enrollment_origin(tmp_path/'missing-agent')

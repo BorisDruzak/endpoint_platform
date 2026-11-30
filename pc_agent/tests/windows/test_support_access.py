@@ -503,8 +503,8 @@ def test_real_pywin32_binds_enabled_local_administrator_status_and_sid():
         assert native.validate_windows_admin(qualified)==name.lower()
 
 
-@pytest.mark.parametrize('marker',[DEVICE,str(uuid.uuid4()),None])
-def test_registration_rotation_requires_authenticated_own_device_reset_marker(tmp_path,marker):
+@pytest.mark.parametrize('marker,retry_conflict',[(DEVICE,False),(DEVICE,True),(str(uuid.uuid4()),False),(None,False)])
+def test_registration_rotation_requires_authenticated_own_device_reset_marker(tmp_path,marker,retry_conflict):
     support=module()
     native=importlib.import_module('pc_agent.platform.windows.support_access_native')
     events=[]
@@ -525,6 +525,7 @@ def test_registration_rotation_requires_authenticated_own_device_reset_marker(tm
             self.calls+=1
             if self.calls==1:raise support.SupportHTTPError(409,reset_device_id=marker)
             assert body['tunnel_public_key']==new_tunnel and body['host_public_key']==new_host
+            if retry_conflict:raise support.SupportHTTPError(409,reset_device_id=marker)
             return dict(device_id=DEVICE,credential_id=CREDENTIAL_ID,support_token=TOKEN)
     client=Client()
     exe=tmp_path/'signed.exe';exe.write_bytes(b'fixture')
@@ -532,11 +533,14 @@ def test_registration_rotation_requires_authenticated_own_device_reset_marker(tm
         origin='https://endpoint.sosnadmin.local',ca_pem='CA',device_id=DEVICE,device_token='c'*43,
         service_executable=exe,_ops=Ops(),_client=client)
     if marker==DEVICE:
-        assert install()['installed']
+        if retry_conflict:
+            with pytest.raises(support.SupportRegistrationConflict):install()
+        else:
+            assert install()['installed']
         assert events.index('stop')<events.index('rotate')
         assert events.count('rotate')==1 and client.calls==2
     else:
-        with pytest.raises(support.SupportHTTPError):install()
+        with pytest.raises(support.SupportRegistrationConflict):install()
         assert events==[] and client.calls==1
 
 @pytest.mark.parametrize('status,marker,bootstrap,expected',[(409,DEVICE,True,DEVICE),(409,'bad',True,None),(403,DEVICE,True,None),(409,DEVICE,False,None)])

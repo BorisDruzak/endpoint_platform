@@ -209,6 +209,9 @@ def main():
     if sys.argv[1:] == ['--install']:
         try:
             result = install_from_enrollment()
+        except support_access.SupportRegistrationConflict as error:
+            print(json.dumps({'installed': False, 'error': error.public_code}))
+            return 1
         except Exception as error:
             from pc_agent.platform.windows.support_access_os import MissingServicingWorkerLock
 
