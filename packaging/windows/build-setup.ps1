@@ -7,6 +7,7 @@ param(
     [string]$Version,
     [ValidateRange(1, 65535)]
     [int]$SetupRevision,
+    [string]$RetainedSetupSha256,
     [Parameter(Mandatory)][string]$EndpointOrigin,
     [Parameter(Mandatory)][string]$EndpointCaFile,
     [string]$InitialRuntimeManifest,
@@ -87,13 +88,17 @@ VSVersionInfo(
 }
 
 function Resolve-SetupReleaseId {
-    param([string]$AgentVersion, [int]$Revision, [bool]$HasNativeMedia, [bool]$IsolatedOutput)
+    param([string]$AgentVersion, [int]$Revision, [bool]$HasNativeMedia, [bool]$IsolatedOutput,
+          [string]$RetainedSetupSha256)
     if ($Revision -eq 0) { return $AgentVersion }
     if (-not $HasNativeMedia) {
         throw 'A Setup revision requires the existing MSI, MSI manifest, and Core archive.'
     }
     if (-not $IsolatedOutput) {
         throw 'A Setup revision requires its own empty output directory.'
+    }
+    if ($RetainedSetupSha256 -cnotmatch '^[0-9a-f]{64}$') {
+        throw 'A Setup revision requires the original signed recovery EXE SHA-256.'
     }
     return "$AgentVersion-setup.$Revision"
 }
@@ -259,7 +264,8 @@ if ($hasExistingMsi -ne $hasExistingMsiManifest) {
 }
 $releaseId = Resolve-SetupReleaseId -AgentVersion $Version -Revision $SetupRevision `
     -HasNativeMedia ($hasExistingMsi -and -not [string]::IsNullOrWhiteSpace($ExistingCoreArchive)) `
-    -IsolatedOutput (-not [string]::IsNullOrWhiteSpace($WixBuildRoot) -and -not (Test-Path -LiteralPath $effectiveWixBuildRoot))
+    -IsolatedOutput (-not [string]::IsNullOrWhiteSpace($WixBuildRoot) -and -not (Test-Path -LiteralPath $effectiveWixBuildRoot)) `
+    -RetainedSetupSha256 $RetainedSetupSha256
 if (-not (Test-Path -LiteralPath $EndpointCaFile -PathType Leaf)) {
     throw "Endpoint CA file is missing."
 }
@@ -387,12 +393,16 @@ Write-SetupVersionResource -Version $Version -Path $setupVersionFile
 Copy-Item -LiteralPath $msiPath -Destination $setupMsi -Force
 Copy-Item -LiteralPath $EndpointCaFile -Destination $setupCa -Force
 Copy-Item -LiteralPath $releaseMsiManifestPath -Destination $setupMsiReleaseManifest -Force
-Write-Utf8NoBom $setupConfig (@{
+$setupConfigValues = @{
     schema_version = 'endpoint_windows_setup_config_v1'
     endpoint_origin = $EndpointOrigin.TrimEnd('/')
     installer_version = $Version
     installer_release_id = $releaseId
-} | ConvertTo-Json -Compress)
+}
+if ($SetupRevision) {
+    $setupConfigValues['retained_setup_sha256'] = $RetainedSetupSha256
+}
+Write-Utf8NoBom $setupConfig ($setupConfigValues | ConvertTo-Json -Compress)
 
 $previousMsi = $env:ENDPOINT_SETUP_MSI
 $previousCoreArchive = $env:ENDPOINT_SETUP_CORE_ARCHIVE

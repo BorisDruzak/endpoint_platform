@@ -973,6 +973,46 @@ def test_embedded_msi_installation_is_silent_and_windowless(
     assert captured["kwargs"]["creationflags"] == 4242
 
 
+@pytest.mark.parametrize("cached", ["retained", "different", "missing"])
+def test_frozen_setup_revision_reuses_only_its_pinned_legacy_recovery_image(tmp_path, monkeypatch, cached):
+    from pc_agent.platform.windows import installer_fence
+
+    _write_public_payload(tmp_path)
+    msi = tmp_path / "EndpointAgent.msi"
+    config = tmp_path / "setup-config.json"
+    metadata = json.loads(config.read_bytes())
+    metadata["installer_release_id"] = metadata["installer_version"] + "-setup.2"
+    original = b"original recovery Setup"
+    metadata["retained_setup_sha256"] = hashlib.sha256(original).hexdigest()
+    config.write_text(json.dumps(metadata))
+    digest = hashlib.sha256(msi.read_bytes()).hexdigest()
+    legacy = tmp_path / "installer-cache" / ("msi-" + digest) / "EndpointAgentSetup.exe"
+    legacy.parent.mkdir(parents=True)
+    if cached != "missing":
+        legacy.write_bytes(original if cached == "retained" else b"different signed wrapper")
+    current = tmp_path / "current-Setup.exe"
+    security_checks = []
+    calls = []
+    install = runpy.run_path(setup_entry.__file__)["_install_embedded_msi"]
+    assert not install.__globals__["__package__"]
+    monkeypatch.setattr(setup_entry.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(setup_entry.sys, "executable", str(current))
+    paths = SimpleNamespace(install_root=tmp_path / "Agent")
+    monkeypatch.setattr(setup_entry.WindowsUpdatePaths, "production", lambda: paths)
+    monkeypatch.setitem(install.__globals__, "_embedded_recovery_operation", lambda _: None)
+    monkeypatch.setattr(installer_fence, "assert_state_security",
+        lambda path, *, secret: security_checks.append((path, secret)))
+    monkeypatch.setattr(setup_entry.subprocess, "run",
+        lambda command, **kwargs: calls.append(command) or SimpleNamespace(returncode=0))
+
+    assert install(msi) == 0
+    expected = legacy if cached == "retained" else current
+    assert calls[0][calls[0].index("-SetupImagePath") + 1] == str(expected)
+    assert security_checks == ([(legacy, True)] if cached != "missing" else [])
+    if cached != "missing":
+        assert legacy.read_bytes() == (original if cached == "retained" else b"different signed wrapper")
+
+
 def test_provisioner_is_started_without_a_console_window(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

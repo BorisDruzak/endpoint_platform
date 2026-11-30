@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Sequence
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -149,13 +150,20 @@ def _read_public_setup_config(path: Path) -> dict[str, str]:
         "installer_version",
         "installer_release_id",
     }
-    if not isinstance(payload, dict) or set(payload) != required:
+    if not isinstance(payload, dict) or not required <= payload.keys() <= required | {"retained_setup_sha256"}:
         raise ValueError("Windows Setup configuration is invalid")
     if payload.get("schema_version") != "endpoint_windows_setup_config_v1":
         raise ValueError("Windows Setup configuration is invalid")
     values = {name: payload[name] for name in required if name != "schema_version"}
     if not all(isinstance(value, str) and value for value in values.values()):
         raise ValueError("Windows Setup configuration is invalid")
+    if "retained_setup_sha256" in payload:
+        retained = payload["retained_setup_sha256"]
+        if (not isinstance(retained, str) or re.fullmatch(r"[0-9a-f]{64}", retained) is None
+                or not re.fullmatch(re.escape(values["installer_version"]) + r"-setup\.[1-9][0-9]{0,4}",
+                                    values["installer_release_id"])):
+            raise ValueError("Windows Setup configuration is invalid")
+        values["retained_setup_sha256"] = retained
     return values
 
 
@@ -235,6 +243,35 @@ def _embedded_recovery_operation(msi_path: Path) -> str | None:
     return None
 
 
+@contextmanager
+def _recovery_setup_image(msi_path: Path, manifest_path: Path):
+    """Keep the original pinned recovery EXE when a revised wrapper reuses its MSI."""
+    from pc_agent.platform.windows import durable_state, installer_fence
+
+    image = Path(sys.executable).absolute()
+    expected = _read_public_setup_config(msi_path.with_name("setup-config.json")).get("retained_setup_sha256")
+    if expected is not None:
+        digest = json.loads(manifest_path.read_bytes())["package_sha256"]
+        paths = WindowsUpdatePaths.production()
+        retained = paths.install_root.parent / "installer-cache" / ("msi-" + digest) / "EndpointAgentSetup.exe"
+        if os.path.lexists(retained):
+            try:
+                installer_fence.assert_state_security(retained, secret=True)
+            except (OSError, ValueError) as error:
+                raise SetupInstallError("PROVENANCE_CONFLICT") from error
+            with durable_state._pinned_copy_source(retained) as descriptor:
+                size = os.fstat(descriptor).st_size
+                if 0 < size <= MAX_ARTIFACT_BYTES:
+                    try:
+                        durable_state._verify_copy_bytes(descriptor, size, expected)
+                    except ValueError:
+                        pass  # The native cache still requires the live wrapper's exact bytes.
+                    else:
+                        yield retained
+                        return
+    yield image
+
+
 def _install_embedded_msi(
     msi_path: Path, *, inventory_fresh_only: bool = False, recover_failed_core: bool = False,
 ) -> int:
@@ -252,8 +289,6 @@ def _install_embedded_msi(
     core_archive = msi_path.with_name('EndpointCore.zip')
     if core_archive.is_file():
         operation += ['-CoreArchivePath', str(core_archive)]
-    if getattr(sys, "frozen", False):
-        operation += ["-SetupImagePath", str(Path(sys.executable).absolute())]
     windows_powershell = (
         Path(os.environ.get("SystemRoot", r"C:\Windows"))
         / "System32" / "WindowsPowerShell" / "v1.0"
@@ -263,20 +298,24 @@ def _install_embedded_msi(
     # A frozen Python process can inherit PowerShell 7's module path. Windows
     # PowerShell 5.1 then cannot autoload its own Get-FileHash/JSON modules.
     environment["PSModulePath"] = str(windows_powershell / "Modules")
+    setup_image = _recovery_setup_image(msi_path, manifest_path) if getattr(sys, "frozen", False) else nullcontext()
     try:
-        completed = subprocess.run(
-            [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive",
-             "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File",
-             str(wrapper_path), "-MsiPath", str(msi_path),
-             "-ReleaseManifest", str(manifest_path), *operation],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-            shell=False,
-            env=environment,
-            creationflags=_windowless_creation_flags(),
-        )
+        with setup_image as image:
+            if image is not None:
+                operation += ["-SetupImagePath", str(image)]
+            completed = subprocess.run(
+                [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive",
+                 "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File",
+                 str(wrapper_path), "-MsiPath", str(msi_path),
+                 "-ReleaseManifest", str(manifest_path), *operation],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                shell=False,
+                env=environment,
+                creationflags=_windowless_creation_flags(),
+            )
     except OSError as error:
         raise SetupInstallError("MSI_EVIDENCE_FAILED") from error
     if completed.returncode == EXIT_REPAIR_REQUIRED:

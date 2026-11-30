@@ -226,6 +226,9 @@ Use `-SetupRevision 1` with a fresh `-WixBuildRoot` to build a distinct
 Setup-only release such as `3.2.290-setup.1`. Its installer release ID
 and EXE filename identify the new wrapper. The native version remains
 `3.2.290` and the Console release still binds the original MSI revision.
+Pass the original signed recovery EXE's recorded SHA-256 with
+`-RetainedSetupSha256`. When the MSI cache already holds that exact EXE,
+the revised wrapper uses it for recovery and leaves the existing cache intact.
 
 The Setup manifest's source revision is the frozen native MSI/Core revision;
 record a newer EXE-wrapper commit separately. Credentials, CA deployment inputs
