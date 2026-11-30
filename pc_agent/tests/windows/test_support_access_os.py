@@ -709,3 +709,186 @@ def test_payload_changed_during_slow_preflight_refuses_before_backup_or_stop(tmp
             activation.apply(reload=True)
     assert target.read_bytes()==b'changed during servicing'
     assert not target.with_suffix('.previous.exe').exists()
+
+@pytest.mark.parametrize('history', ['missing_lock', 'terminal_failed'])
+@pytest.mark.parametrize('condition', ['safe', 'busy', 'boundary_changed', 'server_pending',
+                                       'same_boot', 'untrusted_evidence', 'boot_unknown'])
+def test_native_setup_bundle_recovery_preserves_servicing_evidence(durable_files, monkeypatch,
+                                                                 history, condition):
+    from pc_agent.platform.windows import support_access_bundle as bundled
+    from pc_agent.platform.windows import support_access_native as native
+
+    os_runtime = module()
+    fod, folder, proof = durable_files
+    request = dict(proof['request'], boot_id='2026-11-27T00:00:00.0000000Z')
+    receipt = dict(request, state='servicing' if history == 'missing_lock' else 'failed',
+                   firewall_reservation_name='OpenSSH-Server-In-TCP',
+                   firewall_reservation_description='Endpoint Support OpenSSH preparation ' + request['operation_id'])
+    fod.path.write_text(json.dumps(receipt))
+    if history == 'missing_lock':
+        for path in folder.iterdir():
+            path.unlink()
+        if condition == 'untrusted_evidence':
+            (folder / 'baseline.json').touch()
+    else:
+        import hashlib
+
+        raw = json.dumps(dict(request=request, service=None, rule=None)).encode()
+        (folder / 'baseline.json').write_bytes(raw)
+        proof = dict(request=request,
+                     baseline_sha256=hashlib.sha256(raw).hexdigest(),
+                     result={'completed': False, 'restart_needed': False, 'boundary_preserved': True})
+        if condition == 'untrusted_evidence':
+            proof['result']['boundary_preserved'] = False
+        (folder / 'completion.json').write_text(json.dumps(proof))
+    evidence = {path: path.read_bytes() for path in [fod.path, *folder.iterdir()]}
+    calls = []
+    boot = receipt['boot_id'] if condition == 'same_boot' else '2026-11-28T00:00:00.0000000Z'
+    pending = condition == 'busy'
+    def host_state(*, require_idle):
+        calls.append('idle' if require_idle else 'recheck')
+        return dict(boot_id=None if condition == 'boot_unknown' else boot,
+                    settled=not pending and (require_idle or condition != 'boundary_changed'))
+    monkeypatch.setattr(fod, 'isolated_host_state', host_state, raising=False)
+    def capabilities():
+        calls.append('query')
+        return {CLIENT: 'Installed', SERVER: 'InstallPending' if condition == 'server_pending' else 'NotPresent'}
+    monkeypatch.setattr(fod, 'capabilities', capabilities)
+    monkeypatch.setattr(os_runtime, 'WindowsFOD', lambda _: fod)
+    monkeypatch.setattr(native, 'production_roots', lambda: (fod.root, fod.root / 'program'))
+    monkeypatch.setattr(native, '_windows_build', lambda: 19045 if history == 'missing_lock' else 26300)
+    monkeypatch.setattr(fod, 'write_receipt', lambda *_: pytest.fail('historical receipt rewritten'))
+    monkeypatch.setattr(fod, 'install', lambda *_: pytest.fail('historical worker replayed'))
+    monkeypatch.setattr(fod, 'verify', lambda: pytest.fail('inbox OpenSSH selected'))
+    profile = {'profile': bundled.PROFILE, 'keygen': 'verified-app-local-keygen'}
+    monkeypatch.setattr(bundled, 'install', lambda: calls.append('bundle') or profile)
+    monkeypatch.setattr(bundled, 'verify_profile', lambda value: value)
+    ops = native.WindowsSupportOps()
+    allowed = condition == 'safe' or (condition == 'same_boot' and history == 'terminal_failed')
+    if allowed:
+        assert ops.dependencies() == profile
+        assert ops._keygen == profile['keygen']
+        assert calls == ['idle', 'query', 'recheck', 'bundle']
+        calls.clear()
+        assert ops.dependencies(previous=profile, existing=True) == profile
+        assert calls == ['idle', 'query', 'recheck', 'bundle']
+        from pc_agent.platform.windows import support_access
+        from pc_agent.tests.windows.test_support_access import _PayloadTestOps
+
+        (fod.root / 'support.json').write_text(json.dumps({'dependencies': profile}))
+        monkeypatch.setattr(bundled, 'profile', lambda _: profile)
+        monkeypatch.setattr(native.WindowsSupportOps, 'protect', lambda *_: None)
+        class RemovalOps(_PayloadTestOps):
+            def remove_service(self):
+                calls.append('stop')
+
+            def remove_runtime(self):
+                calls.append('remove-runtime')
+
+            def remove_payload(self, _):
+                calls.append('remove-payload')
+                return False
+
+        class AlreadyRevoked:
+            def unregister(self):
+                calls.append('unregister')
+                raise support_access.SupportHTTPError(403)
+
+        calls.clear()
+        assert support_access.uninstall_support_access(_ops=RemovalOps(), _client=AlreadyRevoked())['revoked']
+        assert calls == ['unregister', 'stop', 'remove-runtime', 'remove-payload']
+        assert not (fod.root / 'support.json').exists()
+        calls.clear()
+        assert not support_access.uninstall_support_access(_ops=RemovalOps())['installed']
+        assert calls == ['stop', 'remove-runtime', 'remove-payload']
+    else:
+        with pytest.raises(ValueError, match='support_dependency_recovery_required'):
+            ops.dependencies()
+        assert 'bundle' not in calls
+    assert {path: path.read_bytes() for path in [fod.path, *folder.iterdir()]} == evidence
+
+
+def test_existing_inbox_activation_can_verify_its_prior_external_audit(durable_files, monkeypatch):
+    from pc_agent.platform.windows import support_access_bundle as bundled
+    from pc_agent.platform.windows import support_access_external_audit as audit
+    from pc_agent.platform.windows import support_access_native as native
+
+    fod, _, _ = durable_files
+    fod.path.write_text(json.dumps(fod._metadata))
+    (fod.root / audit.AUDIT_NAME).touch()
+    profile = {'profile': module().PROFILE, 'keygen': 'verified-inbox-keygen'}
+    monkeypatch.setattr(module(), 'WindowsFOD', lambda _: fod)
+    monkeypatch.setattr(native, 'production_roots', lambda: (fod.root, fod.root / 'program'))
+    monkeypatch.setattr(native, '_windows_build', lambda: 19045)
+    monkeypatch.setattr(bundled, 'install', lambda: pytest.fail('already provisioned inbox migrated'))
+    monkeypatch.setattr(audit, 'verify_prior_activation', lambda root: profile if root == fod.root else None)
+    ops = native.WindowsSupportOps()
+    assert ops.dependencies(previous=profile, existing=True) == profile
+    assert ops._keygen == profile['keygen']
+
+
+@pytest.mark.parametrize('condition', ['exact', 'wrong_dmi', 'wrong_receipt', 'worker_present'])
+def test_remove_audited_inbox_activation_preserves_unknown_servicing(durable_files, monkeypatch, condition):
+    import hashlib
+    from pc_agent.platform.windows import support_access, support_access_native as native
+    from pc_agent.platform.windows import support_access_external_audit as audit
+    from pc_agent.tests.windows.test_support_access import _PayloadTestOps
+
+    fod, folder, _ = durable_files
+    for leaf in folder.iterdir():
+        leaf.unlink()
+    boot = '2026-11-27T00:00:00.0000000Z'
+    activation_boot = '2026-11-28T00:00:00.0000000Z'
+    receipt = dict(fod._metadata, boot_id=boot, firewall_reservation_name='OpenSSH-Server-In-TCP',
+                   firewall_reservation_description='Endpoint Support OpenSSH preparation ' + fod._metadata['operation_id'])
+    fod.path.write_text(json.dumps(receipt))
+    if condition == 'worker_present':
+        (folder / 'worker.lock').touch()
+    device_id = 'd97f056d-1d33-48c0-ace9-8ed0332e2c36'
+    dmi = 'c2c29140-4892-4a23-af23-cc3cdf9c3255'
+    (fod.root / 'support.json').write_text(json.dumps({'device_id': device_id, 'dependencies': {'profile': module().PROFILE}}))
+    audit_path = fod.root / audit.AUDIT_NAME
+    audit_path.write_text(json.dumps(dict(
+        schema_version=1, installed=True, device_id=device_id, dmi_uuid=dmi,
+        receipt_sha256=hashlib.sha256(fod.path.read_bytes()).hexdigest() if condition != 'wrong_receipt' else 'd'*64,
+        payload_sha256='c'*64,
+        component_version='1.1.11', historical_servicing='unresolved',
+        dependency_source='externally_provisioned_inbox', operation_id=receipt['operation_id'],
+        boot_id=activation_boot, recorded_at='2026-11-28T00:01:00+00:00')))
+    evidence = {path: path.read_bytes() for path in (fod.path, audit_path)}
+    monkeypatch.setattr(native, 'production_roots', lambda: (fod.root, fod.root / 'program'))
+    monkeypatch.setattr(native.WindowsSupportOps, 'protect', lambda *_: None)
+    monkeypatch.setattr(audit, 'assert_private', native.assert_private)
+    monkeypatch.setattr(audit, 'enrolled_device_id', lambda _: device_id)
+    monkeypatch.setattr(audit, 'run_fixed_powershell', lambda *_: {
+        'dmi_uuid': dmi if condition != 'wrong_dmi' else 'wrong'})
+    monkeypatch.setattr(module().WindowsFOD, 'capabilities', lambda _: pytest.fail('uninstall queried FoD'))
+    calls = []
+
+    class RemovalOps(_PayloadTestOps):
+        def remove_service(self):
+            calls.append('stop')
+
+        def remove_runtime(self):
+            calls.append('remove-runtime')
+
+        def remove_payload(self, _):
+            calls.append('remove-payload')
+            if calls.count('remove-payload') == 1:
+                raise OSError('payload cleanup interrupted')
+            return False
+
+    if condition != 'exact':
+        with pytest.raises((RuntimeError, ValueError), match='support_'):
+            support_access.uninstall_support_access(_ops=RemovalOps())
+        assert not calls
+    else:
+        with pytest.raises(OSError, match='payload cleanup interrupted'):
+            support_access.uninstall_support_access(_ops=RemovalOps())
+        assert (fod.root / 'support.json').exists()
+        monkeypatch.setattr(audit, 'run_fixed_powershell', lambda *_: pytest.fail('continuation queried host'))
+        for _ in range(2):
+            assert not support_access.uninstall_support_access(_ops=RemovalOps())['installed']
+        assert not (fod.root / 'support.json').exists()
+        assert calls == ['stop', 'remove-runtime', 'remove-payload'] * 3
+    assert {path: path.read_bytes() for path in evidence} == evidence

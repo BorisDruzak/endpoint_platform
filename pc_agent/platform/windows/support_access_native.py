@@ -586,6 +586,7 @@ $v=(Get-Item -LiteralPath $p).VersionInfo
 
     def dependencies(self, *, previous=None, existing=False):
         from . import support_access_bundle as bundled
+        from .support_access_external_audit import AUDIT_NAME, verify_prior_activation
         from .support_access_os import PROFILE,WindowsFOD,ensure_inbox_openssh
         if previous and previous.get('profile') not in {None,PROFILE,bundled.PROFILE}:
             raise ValueError('support_dependency_migration_unsupported')
@@ -593,8 +594,19 @@ $v=(Get-Item -LiteralPath $p).VersionInfo
             bundled.verify_profile(previous)  # Retain the exact old compensation input.
         build = _windows_build()
         legacy_server = build == 9600 and sys.getwindowsversion().product_type in (2, 3)
-        result = ensure_inbox_openssh(WindowsFOD(production_roots()[0]),
-            unavailable_fallback=bundled.install if build == 14393 or legacy_server else None)
+        root = production_roots()[0]
+        fod = WindowsFOD(root)
+        audit = root / AUDIT_NAME
+        reject_links(audit)
+        if existing and previous and previous.get('profile') == PROFILE and audit.exists():
+            receipt = fod.read_receipt()
+            if receipt and receipt.get('state') == 'servicing':
+                result = verify_prior_activation(root)
+                self._keygen = result['keygen']
+                return result
+        result = ensure_inbox_openssh(fod,
+            unavailable_fallback=bundled.install if build == 14393 or legacy_server else None,
+            isolated_fallback=bundled.install if build >= 19045 and sys.getwindowsversion().product_type == 1 else None)
         self._keygen=result['keygen']
         return result
 

@@ -23,6 +23,7 @@ CAPABILITIES = ('OpenSSH.Client~~~~0.0.1.0', 'OpenSSH.Server~~~~0.0.1.0')
 ROLES = {'ssh': 'ssh.exe', 'sshd': 'sshd.exe', 'keygen': 'ssh-keygen.exe'}
 _BOOT_ID = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7}Z')
 _UNINSTALL_TERMINAL = frozenset({'complete', 'failed', 'reboot_required', 'conflict', 'installed_unverified'})
+_CLEANUP_AUTHORIZATION = 'os-servicing-support-cleanup.json'
 
 # Exact local PersistentStore snapshots observed after OpenSSH Server FoD Add.
 # Unknown fields and alternate defaults fail closed. Only localized Status text
@@ -122,14 +123,21 @@ def _verify_after_reboot(ops, receipt, missing, *, completion=None):
     return dependencies
 
 
-def ensure_inbox_openssh(ops, *, unavailable_fallback=None):
-    capabilities = ops.capabilities()
+def ensure_inbox_openssh(ops, *, unavailable_fallback=None, isolated_fallback=None):
+    previous = ops.read_receipt() if isolated_fallback is not None else None
+    if previous and ops.isolated_recovery_candidate(previous):
+        capabilities = ops.isolated_recovery_capabilities(previous)
+        if capabilities[CAPABILITIES[1]] == 'NotPresent':
+            return isolated_fallback()
+    else:
+        capabilities = ops.capabilities()
     if capabilities == {} and unavailable_fallback is not None:
-        if ops.read_receipt() is not None:
+        if previous is not None or ops.read_receipt() is not None:
             raise ValueError('support_dependency_recovery_required')
         return unavailable_fallback()
     missing = _capabilities(capabilities)
-    previous = ops.read_receipt()
+    if isolated_fallback is None:
+        previous = ops.read_receipt()
     if previous and previous.get('state')=='installed_unverified':
         if missing:raise ValueError('support_dependency_recovery_required')
         dependencies=ops.verify()
@@ -449,20 +457,159 @@ $out=@();foreach($name in @('OpenSSH.Client~~~~0.0.1.0','OpenSSH.Server~~~~0.0.1
     def read_receipt(self):
         return self._read_receipt()
 
+    def isolated_recovery_candidate(self, receipt):
+        """Identify the interrupted or failed Server request without settling it."""
+        from .support_access_native import assert_private
+
+        fields = {'schema_version', 'state', 'operation_id', 'nonce', 'boot_id', 'capabilities',
+                  'firewall_reservation_name', 'firewall_reservation_description'}
+        if (not receipt or set(receipt) != fields or receipt['schema_version'] != 2
+                or receipt['capabilities'] != [CAPABILITIES[1]]
+                or receipt['firewall_reservation_name'] != _STOCK_RULE_ID
+                or receipt['firewall_reservation_description'] !=
+                    'Endpoint Support OpenSSH preparation ' + receipt['operation_id']):
+            return False
+        if receipt['state'] == 'failed':
+            # read_receipt already checked the protected, unheld worker's
+            # exact failed completion and absence of a restart requirement.
+            return True
+        if receipt['state'] != 'servicing':
+            return False
+        try:
+            self.completed_operation(receipt)
+        except MissingServicingWorkerLock:
+            operation = self.operation_root(receipt)
+            assert_private(operation)
+            if operation.is_dir() and next(operation.iterdir(), None) is None:
+                return True
+            raise
+        return False
+
+    def isolated_host_state(self, *, require_idle):
+        return run_fixed_powershell(r'''
+$os = Get-CimInstance -ClassName Win32_OperatingSystem
+$cbs = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing'
+$pending = (Test-Path -LiteralPath (Join-Path $cbs 'RebootPending')) -or
+    (Test-Path -LiteralPath (Join-Path $cbs 'PackagesPending')) -or
+    (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+$workers = @(if ($env:ENDPOINT_SUPPORT_REQUIRE_IDLE -eq '1') {
+    Get-CimInstance -ClassName Win32_Process -Filter "Name='dism.exe' OR Name='DismHost.exe' OR Name='TiWorker.exe'"
+})
+$service = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='sshd'")
+$systemSshd = Join-Path ([Environment]::GetFolderPath('System')) 'OpenSSH\sshd.exe'
+$globalProcesses = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='sshd.exe'" |
+    Where-Object { !$_.ExecutablePath -or $_.ExecutablePath -ieq $systemSshd })
+$rules = @(foreach ($store in @('ActiveStore','PersistentStore')) {
+    Get-NetFirewallRule -PolicyStore $store | Where-Object { $_.Name -eq 'OpenSSH-Server-In-TCP' }
+})
+$listeners = @(Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -eq 22 })
+@{
+    boot_id = $os.LastBootUpTime.ToUniversalTime().ToString('o')
+    settled = [bool](-not $pending -and $workers.Count -eq 0 -and $service.Count -eq 0 -and
+        $globalProcesses.Count -eq 0 -and $rules.Count -eq 0 -and $listeners.Count -eq 0)
+} | ConvertTo-Json -Compress
+''', variables={'ENDPOINT_SUPPORT_REQUIRE_IDLE': '1' if require_idle else '0'})
+
+    def isolated_recovery_capabilities(self, receipt):
+        # Get-WindowsCapability may start a servicing worker. Establish idle
+        # first and repeat the non-worker boundary checks after the read.
+        before = self.isolated_host_state(require_idle=True)
+        capabilities = self.capabilities()
+        if receipt['state'] == 'failed' and capabilities == dict.fromkeys(CAPABILITIES, 'Installed'):
+            return capabilities  # Preserve ordinary recovery with healthy FoD.
+        try:
+            after = self.isolated_host_state(require_idle=False)
+            old_boot, boot = receipt['boot_id'], before['boot_id']
+            if (before['settled'] is not True or after != before
+                    or any(not isinstance(value, str) or not _BOOT_ID.fullmatch(value)
+                           for value in (old_boot, boot))):
+                raise ValueError()
+            for value in (old_boot, boot):
+                datetime.fromisoformat(value)
+            if (boot < old_boot or (receipt['state'] == 'servicing' and boot == old_boot)
+                    or capabilities != {CAPABILITIES[0]: 'Installed', CAPABILITIES[1]: 'NotPresent'}):
+                raise ValueError()
+        except (ValueError, TypeError, KeyError):
+            if receipt['state'] == 'servicing':
+                raise MissingServicingWorkerLock() from None
+            raise ValueError('support_dependency_recovery_required') from None
+        return capabilities
+
     def verify_uninstall(self):
+        """Return whether normal Support cleanup must retain the OS receipt."""
         try:
             record = self._read_receipt(legacy_uninstall=True)
             if record is None:
-                return
-            if not isinstance(record.get('state'), str) or record['state'] not in _UNINSTALL_TERMINAL:
+                return False
+            state = record.get('state')
+            if (state in ('servicing', 'failed') and self.isolated_recovery_candidate(record)
+                    and self._authorize_isolated_cleanup(record)):
+                return True
+            if not isinstance(state, str) or state not in _UNINSTALL_TERMINAL:
                 raise ValueError('support_dependency_recovery_required')
-            if record['schema_version'] == 2 and record['state'] != 'failed':
+            if record['schema_version'] == 2 and state != 'failed':
                 # Failed v2 receipts were verified while reading them.
                 self.completed_operation(record)
+            return False
         except ValueError as error:
             if str(error) != 'support_dependency_recovery_required':
                 raise
             raise RuntimeError('support_dependency_recovery_required') from error
+
+    def _authorize_isolated_cleanup(self, receipt):
+        from . import support_access_bundle as bundled
+        from .support_access_external_audit import verify_prior_cleanup
+        from .support_access_native import WindowsSupportOps, assert_private, atomic_write, reject_links
+
+        config_path = self.root/'support.json'
+        authorization = self.root/_CLEANUP_AUTHORIZATION
+        reject_links(config_path)
+        reject_links(authorization)
+        config = None
+        if config_path.exists():
+            assert_private(config_path)
+            with config_path.open('rb') as stream:
+                config = stream.read(65537)
+        with self.path.open('rb') as stream:
+            receipt_digest = hashlib.sha256(stream.read(8193)).hexdigest()
+        expected = {
+            'schema_version': 1, 'receipt_sha256': receipt_digest,
+            'config_sha256': hashlib.sha256(config).hexdigest() if config is not None else None,
+        }
+        if authorization.exists():
+            assert_private(authorization)
+            with authorization.open('rb') as stream:
+                prior = read_json(stream.read(8193), 8192)
+            prior_config = prior.get('config_sha256')
+            if (set(prior) != set(expected) or type(prior['schema_version']) is not int
+                    or prior['schema_version'] != 1 or not isinstance(prior_config, str)
+                    or not re.fullmatch('[0-9a-f]{64}', prior_config)):
+                raise ValueError('support_dependency_recovery_required')
+            if prior['receipt_sha256'] == receipt_digest and (config is None or prior == expected):
+                return True
+            if config is None:
+                raise ValueError('support_dependency_recovery_required')
+        if config is None:
+            return False
+        configuration = read_json(config, 65536)
+        dependencies = configuration.get('dependencies')
+        if not isinstance(dependencies, dict):
+            return False
+        if dependencies.get('profile') == bundled.PROFILE:
+            if dependencies != bundled.profile(bundled.load_manifest()):
+                raise ValueError('support_dependency_recovery_required')
+        elif dependencies.get('profile') == PROFILE and receipt['state'] == 'servicing':
+            verify_prior_cleanup(self.root, configuration.get('device_id'), receipt, receipt_digest)
+        else:
+            return False
+
+        # Publish a protected continuation before any removal. The servicing
+        # receipt and worker folder remain untouched even after configuration is gone.
+        pending = authorization.with_suffix('.pending')
+        atomic_write(pending, json.dumps(expected, sort_keys=True))
+        WindowsSupportOps().protect(pending)
+        os.replace(pending, authorization)
+        return True
 
     def _read_receipt(self, *, legacy_uninstall=False):
         from .support_access_native import assert_private, reject_links

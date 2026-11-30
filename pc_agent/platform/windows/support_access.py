@@ -372,10 +372,11 @@ def uninstall_support_access(*, _ops=None, _client=None) -> dict:
     ops = _ops or WindowsSupportOps()
     with ops.activation_lock():
         revoked = False
+        preserve_servicing_receipt = False
         if root.exists():
             assert_private(root)
             from .support_access_os import WindowsFOD
-            WindowsFOD(root).verify_uninstall()
+            preserve_servicing_receipt = WindowsFOD(root).verify_uninstall()
             try:
                 if _client is None:
                     for name in ('support.json','credential','ca.pem'):
@@ -390,16 +391,21 @@ def uninstall_support_access(*, _ops=None, _client=None) -> dict:
                 pass
         ops.remove_service()
         ops.remove_runtime()
-        for name in ('credential','support.json','ca.pem','host_ed25519','host_ed25519.pub',
+        payload_removal_required = ops.remove_payload(program)
+        for name in ('credential','ca.pem','host_ed25519','host_ed25519.pub',
                      'tunnel_ed25519','tunnel_ed25519.pub','authorized_keys','known_hosts','sshd_config','sshd.pid','tunnel.log',
-                     'os-servicing.json','readiness-request.json','readiness.json'):
+                     'readiness-request.json','readiness.json','support.json'):
             path = root/name
             if path.exists():
                 assert_private(path)
                 path.unlink()
+        servicing_receipt = root/'os-servicing.json'
+        if not preserve_servicing_receipt and servicing_receipt.exists():
+            assert_private(servicing_receipt)
+            servicing_receipt.unlink()
         if root.exists():
             try:
                 root.rmdir()
             except OSError:
                 pass
-        return dict(installed=False,revoked=revoked,payload_removal_required=ops.remove_payload(program))
+        return dict(installed=False,revoked=revoked,payload_removal_required=payload_removal_required)
