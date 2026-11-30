@@ -1157,6 +1157,30 @@
         "request_id": "edc16775-b6b0-4430-be91-61397237e652",
         "version": "3.2.287"
       }
+    },
+    {
+      "after": "3.2.287",
+      "inventories": {
+        "production": {
+          "observed_at": "2026-11-30T05:12:53.549649+00:00",
+          "sha256": "379b62667afef43eea90269b3bb3b332f6ac1a58ecbef7832063ade3ac83f466"
+        },
+        "signing_hosts": {
+          "observed_at": "2026-11-30T05:14:37.728369+00:00",
+          "sha256": "068aaf3e5411998cfdde7d0bb5c421db11ce4d2df04cd846f98e3edd6b93615f"
+        },
+        "staging": {
+          "observed_at": "2026-11-30T05:12:56.111494+00:00",
+          "sha256": "28bc60241c671e991a0ff7f4136c32dafc68c7b210ee0be1e5c44028483956df"
+        }
+      },
+      "ledger_ref": "refs/heads/codex/agent-release-reservations",
+      "platform": "windows",
+      "request_id": "3cfc79d9-ff95-45aa-8b2e-da29edbd097d",
+      "reserved_at": "2026-11-30T05:15:07.117211+00:00",
+      "source_revision": "090327713706c1122a43daa68c819837d56aaa9f",
+      "state": "reserved",
+      "version": "3.2.288"
     }
   ],
   "schema_version": 1
