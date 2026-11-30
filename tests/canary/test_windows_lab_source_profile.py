@@ -4,7 +4,7 @@ import os
 import hashlib
 import json
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 
 import pytest
 
@@ -141,7 +141,9 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
 @pytest.mark.parametrize("fault", [None, "active", "missing_complete", "changed_ready", "unrelated_request",
     "unrelated_stage", "changed_binding", "different_copy", "native_hold", "wrong_successor",
     "candidate_tree", "msi_tree", "live_owner", "child_transaction", "standalone", "standalone_missing",
-    "standalone_unrelated", "standalone_changed", "standalone_bad_tree", "standalone_active", "standalone_wrong_ack", "standalone_unlinked_ack", "standalone_unrelated_stage"])
+    "standalone_unrelated", "standalone_changed", "standalone_bad_tree", "standalone_active", "standalone_wrong_ack", "standalone_unlinked_ack", "standalone_unrelated_stage",
+    "standalone_missing_outer", "standalone_outer_native", "standalone_outer_action", "standalone_removed_tx",
+    "standalone_reused_tx", "standalone_ack_schema", "standalone_current_ack"])
 def test_stock_277_retained_native_records_require_exact_completed_chain(tmp_path, fault):
     state = tmp_path / "installer-state"
     state.mkdir()
@@ -262,21 +264,51 @@ def test_stock_277_retained_native_records_require_exact_completed_chain(tmp_pat
             write(state / "transaction.json", {})
         journal = state / "installation-events" / "journal.json"
         journal.parent.mkdir()
-        device, generation, install_event, removal_event = (str(uuid4()) for _ in range(4))
-        previous_facts = []
-        for action, sequence, event_id, predecessor, tx in (
-            ("installed", 4, install_event, str(uuid4()), barrier["new_transaction_id"]),
-            ("removed", 5, removal_event, install_event, str(uuid4())),
+        device, generation = (str(uuid4()) for _ in range(2))
+        namespace = UUID("847e53a8-25cd-47b4-832c-34b203231aed")
+        previous = str(uuid4())
+        facts = []
+        for action, sequence, tx in (
+            ("installed", 4, barrier["new_transaction_id"]), ("removed", 5, str(uuid4())),
+            ("installed", 6, transaction),
         ):
+            event_id = str(uuid5(namespace, f"{tx}:{action}"))
             identity = dict(device_id=device, generation_id=generation, event_id=event_id, sequence=sequence)
-            previous_facts.append(dict(transaction_id=tx, delivery="delivered", event=dict(identity, action=action,
-                previous_event_id=predecessor, cleanup=dict(support="complete", browser="complete"), native=dict(
-                    exit_code=0, version="3.2.290", msi_sha256=msi290, product_code=product290, source_revision=rev290)),
-                ack=dict(identity, state=action, received_at="2026-11-30T00:00:00Z")))
-        write(journal, dict(facts=[*previous_facts, dict(
-            transaction_id=str(uuid4()) if fault == "standalone_wrong_ack" else transaction, event=dict(
-                sequence=6, device_id=device, generation_id=generation,
-                previous_event_id=str(uuid4()) if fault == "standalone_unlinked_ack" else removal_event))]))
+            native = dict(exit_code=0, version="3.2.290", msi_sha256=msi290,
+                          product_code=product290, source_revision=rev290)
+            if sequence == 6:
+                native.update(version="3.2.277", msi_sha256="2"*64, product_code=product, source_revision=revision)
+            cleanup = {field: "complete" if action == "removed" else "not_applicable"
+                       for field in ("support", "browser")}
+            facts.append(dict(transaction_id=tx, delivery="delivered", action=action, device_id=device,
+                native=native.copy(), cleanup=cleanup.copy(), occurred_at="2026-11-30T00:00:00.123456+00:00",
+                event=dict(identity, schema_version="endpoint_installation_event_v1", action=action,
+                    previous_event_id=previous, cleanup=cleanup, native=native, occurred_at="2026-11-30T00:00:00.123456Z"),
+                ack=dict(identity, schema_version="endpoint_installation_event_ack_v1", state=action,
+                    received_at="2026-11-30T00:00:01Z")))
+            previous = event_id
+        if fault == "standalone_wrong_ack":
+            facts[2]["transaction_id"] = str(uuid4())
+        if fault == "standalone_unlinked_ack":
+            facts[2]["event"]["previous_event_id"] = str(uuid4())
+        if fault == "standalone_missing_outer":
+            del facts[1]["native"]
+        if fault == "standalone_outer_native":
+            facts[1]["native"]["msi_sha256"] = "f"*64
+        if fault == "standalone_outer_action":
+            facts[1]["action"] = "installed"
+        if fault == "standalone_removed_tx":
+            facts[1]["transaction_id"] = str(uuid4())
+        if fault == "standalone_reused_tx":
+            facts[1]["transaction_id"] = facts[0]["transaction_id"]
+            facts[1]["event"]["event_id"] = str(uuid5(namespace, f"{facts[1]['transaction_id']}:removed"))
+            facts[1]["ack"]["event_id"] = facts[1]["event"]["event_id"]
+            facts[2]["event"]["previous_event_id"] = facts[1]["event"]["event_id"]
+        if fault == "standalone_ack_schema":
+            facts[1]["ack"]["schema_version"] = "wrong"
+        if fault == "standalone_current_ack":
+            facts[2]["ack"]["sequence"] = 5
+        write(journal, dict(schema_version=1, facts=facts))
 
     command = r"""
 $ErrorActionPreference = 'Stop'

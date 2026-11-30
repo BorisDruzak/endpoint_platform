@@ -178,6 +178,70 @@ function Assert-RetainedRuntimeTrees($Expected, $MsiTree, $CandidateTree) {
     }
 }
 
+function Get-LifecycleEventId([string]$TransactionId, [string]$Action) {
+    # UUIDv5 over the frozen installation-event namespace in network byte order.
+    [byte[]]$namespace = 0x84,0x7e,0x53,0xa8,0x25,0xcd,0x47,0xb4,0x83,0x2c,0x34,0xb2,0x03,0x23,0x1a,0xed
+    $sha = [Security.Cryptography.SHA1]::Create()
+    try { $hash = $sha.ComputeHash($namespace + [Text.Encoding]::UTF8.GetBytes("${TransactionId}:$Action")) }
+    finally { $sha.Dispose() }
+    $hash[6] = ($hash[6] -band 0x0f) -bor 0x50
+    $hash[8] = ($hash[8] -band 0x3f) -bor 0x80
+    $hex = [BitConverter]::ToString($hash, 0, 16).Replace('-', '')
+    ([guid]::ParseExact($hex, 'N')).ToString('D')
+}
+
+function Read-LifecycleTimestamp($Value) {
+    $stamp = [DateTimeOffset]::MinValue
+    if ($Value -isnot [string] -or $Value -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?(Z|[+-]\d{2}:\d{2})$' -or
+        ![DateTimeOffset]::TryParse($Value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$stamp)) {
+        throw 'lab_source_native_state_active'
+    }
+    $stamp
+}
+
+function Assert-DeliveredLifecycleFact($Fact, $Action, $Release) {
+    $event = $Fact.event
+    $ack = $Fact.ack
+    Assert-FactFields $Fact @('transaction_id','action','occurred_at','native','cleanup','device_id','event','ack','delivery')
+    Assert-FactFields $event @('schema_version','device_id','event_id','generation_id','sequence',
+        'previous_event_id','action','occurred_at','native','cleanup')
+    Assert-FactFields $ack @('schema_version','device_id','event_id','generation_id','sequence','state','received_at')
+    $nativeFields = @('version','product_code','source_revision','msi_sha256','exit_code')
+    $cleanupFields = @('support','browser')
+    Assert-FactFields $Fact.native $nativeFields
+    Assert-FactFields $event.native $nativeFields
+    Assert-FactFields $Fact.cleanup $cleanupFields
+    Assert-FactFields $event.cleanup $cleanupFields
+    if (!(Test-NativeUuid $Fact.transaction_id) -or !(Test-NativeUuid $event.device_id) -or
+        !(Test-NativeUuid $event.generation_id) -or !(Test-NativeUuid $event.previous_event_id) -or
+        $Fact.delivery -cne 'delivered' -or $Fact.action -cne $Action -or $event.action -cne $Action -or $ack.state -cne $Action -or
+        $event.schema_version -cne 'endpoint_installation_event_v1' -or $ack.schema_version -cne 'endpoint_installation_event_ack_v1' -or
+        $event.event_id -cne (Get-LifecycleEventId $Fact.transaction_id $Action) -or $event.previous_event_id -ceq $event.event_id -or
+        $Fact.device_id -cne $event.device_id -or $ack.device_id -cne $event.device_id -or
+        $ack.generation_id -cne $event.generation_id -or $ack.event_id -cne $event.event_id -or
+        !(Test-NativeInteger $event.sequence) -or !(Test-NativeInteger $ack.sequence) -or
+        $event.sequence -lt 2 -or $event.sequence -gt [int]::MaxValue -or $ack.sequence -ne $event.sequence -or
+        !(Test-NativeInteger $event.native.exit_code) -or $event.native.exit_code -ne 0 -or
+        $event.native.version -cne $Release.version -or $event.native.msi_sha256 -cne $Release.msi -or
+        $event.native.product_code -cne $Release.product -or $event.native.source_revision -cne $Release.revision -or
+        (Read-LifecycleTimestamp $Fact.occurred_at) -ne (Read-LifecycleTimestamp $event.occurred_at)) {
+        throw 'lab_source_native_state_active'
+    }
+    $null = Read-LifecycleTimestamp $ack.received_at
+    $cleanup = if ($Action -ceq 'removed') { 'complete' } else { 'not_applicable' }
+    foreach ($field in $cleanupFields) {
+        if ($Fact.cleanup.$field -cne $cleanup -or $event.cleanup.$field -cne $cleanup) {
+            throw 'lab_source_native_state_active'
+        }
+    }
+    foreach ($field in $nativeFields) {
+        if ($null -eq $Fact.native.$field -or $Fact.native.$field.GetType() -ne $event.native.$field.GetType() -or
+            $Fact.native.$field -cne $event.native.$field) {
+            throw 'lab_source_native_state_active'
+        }
+    }
+}
+
 function Assert-StandaloneStock277($Expected, $Barrier, $ReadyDigest, $Successor, $StageOperation) {
     $lifecycle = Read-Fact (Join-Path $state 'standalone-lifecycle.json') 4096
     Assert-FactFields $lifecycle @('schema_version','transaction_id','operation','package',
@@ -201,37 +265,35 @@ function Assert-StandaloneStock277($Expected, $Barrier, $ReadyDigest, $Successor
         'selected','previous','service_states','service_startup','startup_restored','sequence','helpers')
     Assert-FactFields $completed.package @('sha256','product_code','package_code','version','source_revision')
     $journal = Read-Fact (Join-Path $state 'installation-events\journal.json') 4194304
+    Assert-FactFields $journal @('schema_version','facts')
     if ($receipt.digest -cne $lifecycle.receipt_sha256 -or !(Test-NativeInteger $completed.schema_version) -or
         $completed.schema_version -ne 1 -or $completed.transaction_id -cne $lifecycle.transaction_id -or
         $completed.operation -cne 'install' -or $completed.phase -cne 'complete' -or
         $completed.startup_restored -isnot [bool] -or !$completed.startup_restored -or
         $completed.package.sha256 -cne $Expected.msi -or $completed.package.version -cne $Expected.version -or
         $completed.package.product_code -cne $Expected.product -or $completed.package.source_revision -cne $Expected.revision -or
-        !$journal.facts -or $journal.facts.Count -lt 3 -or $journal.facts.Count -gt 4096 -or
+        !(Test-NativeInteger $journal.schema_version) -or $journal.schema_version -ne 1 -or
+        $journal.facts -isnot [array] -or $journal.facts.Count -lt 3 -or $journal.facts.Count -gt 4096 -or
         @($journal.facts)[-1].transaction_id -cne $lifecycle.transaction_id) {
         throw 'lab_source_native_state_active'
     }
     $installed290, $removed290, $installed277 = @($journal.facts)[-3..-1]
+    Assert-DeliveredLifecycleFact $installed290 'installed' $Successor
+    Assert-DeliveredLifecycleFact $removed290 'removed' $Successor
+    Assert-DeliveredLifecycleFact $installed277 'installed' $Expected
     if ($installed290.transaction_id -cne $Barrier.new_transaction_id -or
         $installed290.transaction_id -cne $StageOperation -or
+        $removed290.transaction_id -ceq $installed290.transaction_id -or
+        $removed290.transaction_id -ceq $installed277.transaction_id -or
+        $installed277.transaction_id -ceq $installed290.transaction_id -or
         $removed290.event.previous_event_id -cne $installed290.event.event_id -or
         $installed277.event.previous_event_id -cne $removed290.event.event_id -or
         $removed290.event.sequence -ne ($installed290.event.sequence + 1) -or
-        $installed277.event.sequence -ne ($removed290.event.sequence + 1) -or
-        $removed290.event.cleanup.support -cne 'complete' -or $removed290.event.cleanup.browser -cne 'complete') {
+        $installed277.event.sequence -ne ($removed290.event.sequence + 1)) {
         throw 'lab_source_native_state_active'
     }
     foreach ($fact in @($installed290, $removed290)) {
-        $action = if ($fact -eq $installed290) { 'installed' } else { 'removed' }
-        $event = $fact.event
-        $ack = $fact.ack
-        if ($fact.delivery -cne 'delivered' -or $event.action -cne $action -or $ack.state -cne $action -or
-            $event.native.exit_code -ne 0 -or $event.native.version -cne $Successor.version -or
-            $event.native.msi_sha256 -cne $Successor.msi -or $event.native.product_code -cne $Successor.product -or
-            $event.native.source_revision -cne $Successor.revision -or !(Test-NativeUuid $event.event_id) -or
-            $event.device_id -cne $installed277.event.device_id -or $event.generation_id -cne $installed277.event.generation_id -or
-            $ack.device_id -cne $event.device_id -or $ack.generation_id -cne $event.generation_id -or
-            $ack.event_id -cne $event.event_id -or $ack.sequence -ne $event.sequence -or !$ack.received_at) {
+        if ($fact.device_id -cne $installed277.device_id -or $fact.event.generation_id -cne $installed277.event.generation_id) {
             throw 'lab_source_native_state_active'
         }
     }
