@@ -32,8 +32,14 @@ def reviewed_receipts() -> tuple[VerifiedSetupReceipt, ...]:
 
 
 def claimed_receipt(manifest: SetupReleaseManifestV1) -> VerifiedSetupReceipt | None:
+    receipts = reviewed_receipts()
+    for receipt in receipts:
+        if receipt.manifest == manifest:
+            return receipt
+    # Keep the protected version and artifact identities reserved for reviewed
+    # manifests, including when multiple Setup builds install that version.
     names = ('release_identifier', 'version', 'artifact_name', 'sha256')
-    return next((receipt for receipt in reviewed_receipts()
+    return next((receipt for receipt in receipts
         if any(getattr(receipt.manifest, key) == getattr(manifest, key) for key in names)), None)
 
 
@@ -64,12 +70,13 @@ def _matches_pe(path: Path, manifest: SetupReleaseManifestV1, *, verify_sha256: 
 
 async def require_reviewed_native(session, receipt: VerifiedSetupReceipt, *, artifact_root, lock: bool) -> None:
     manifest = receipt.manifest
-    query = select(WindowsSetupRelease).where(WindowsSetupRelease.version == manifest.version)
+    query = select(WindowsSetupRelease).where(WindowsSetupRelease.artifact_identifier == manifest.artifact_name)
     if lock:
         query = query.with_for_update()
     native = await session.scalar(query)
     if (native is None or native.retired_at is not None
-            or native.filename != manifest.artifact_name or native.artifact_identifier != manifest.artifact_name
+            or native.filename != manifest.artifact_name
+            or native.filename != f'EndpointAgentSetup-{native.version}-x64.exe'
             or native.agent_version != manifest.version or native.setup_sha256 != manifest.sha256
             or native.source_commit != manifest.source_revision or native.msi_source_commit != manifest.source_revision
             or native.msi_sha256 != manifest.msi_sha256 or native.product_code != receipt.product_code

@@ -14,5 +14,21 @@
     },
     "product_code": "{4649A858-0D2E-4542-BA07-CA88E3D44FF6}",
     "publisher": "CN=Endpoint Platform Code Signing, OU=IT, O=Sosnadmin, L=Sosnovsky, S=Chelyabinsk, C=RU"
+  },
+  {
+    "manifest": {
+      "schema_version": "windows_setup_release_v1",
+      "release_identifier": "win-x64-setup-3.2.290-setup.5",
+      "version": "3.2.290",
+      "artifact_name": "EndpointAgentSetup-3.2.290-setup.5-x64.exe",
+      "sha256": "8daac711ed4b11dea562ac568c646ab54e616f6b53cd6854e42245d696d4043b",
+      "size": 194217464,
+      "source_revision": "9bdb75d6bcf52f2cde3656edd9590e52b77d35bb",
+      "msi_sha256": "af87e1f005187d96a4e836e29cd084fedc3991a675aa7546fe2dfecb1483d738",
+      "tray_sha256": "cc7796f1909b76fe2b28e7809b0d6f4e2e7cd4313bd0b73ff765aa7b74b24af3",
+      "sensor_sha256": "570c8beefc92597a4fbd4b4cfa4842043012aaec907eb6351352dd5922689433"
+    },
+    "product_code": "{5E959658-C70B-4A8F-BDED-BE1AD4C14045}",
+    "publisher": "CN=Endpoint Platform Code Signing, OU=IT, O=Sosnadmin, L=Sosnovsky, S=Chelyabinsk, C=RU"
   }
 ]

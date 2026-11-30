@@ -34,14 +34,16 @@ def pe_fixture():
 CASES = [
     'hidden', 'published', 'native_absent', 'retired', 'unsigned', 'wrong_source',
     'wrong_msi', 'wrong_size', 'wrong_sha', 'non_pe', 'payload_tamper', 'unknown_receipt',
-    'csrf_missing', 'readonly',
+    'csrf_missing', 'readonly', 'revised',
 ]
+SUCCESS_CASES = ('hidden', 'published', 'revised')
 
 
 @pytest.mark.parametrize('case', CASES)
 async def test_registered_release_is_bound_to_reviewed_native_receipt(fleet_database, tmp_path, monkeypatch, case):
     version = f'3.2.{900 + CASES.index(case)}'
-    filename = f'EndpointAgentSetup-{version}-x64.exe'
+    setup_version = f'{version}-setup.5' if case == 'revised' else version
+    filename = f'EndpointAgentSetup-{setup_version}-x64.exe'
     binary = b'Wrong format despite matching hash' if case == 'non_pe' else pe_fixture()
     (tmp_path / filename).write_bytes(binary)
     manifest = SetupReleaseManifestV1(schema_version='windows_setup_release_v1',
@@ -51,7 +53,18 @@ async def test_registered_release_is_bound_to_reviewed_native_receipt(fleet_data
     publisher = 'CN=Reviewed fixture'
     product = '{26162E0F-4890-4ED8-8DF8-3BFE692A448B}'
     receipt = verified_releases.VerifiedSetupReceipt(manifest=manifest, product_code=product, publisher=publisher)
-    monkeypatch.setattr(verified_releases, 'reviewed_receipts', lambda: (receipt,))
+    previous_binary = binary + b'original'
+    previous = manifest.model_copy(update={
+        'release_identifier': f'verified-setup-original-{version}',
+        'artifact_name': f'EndpointAgentSetup-{version}-x64.exe',
+        'sha256': sha256(previous_binary).hexdigest(),
+        'size': len(previous_binary),
+    })
+    receipts = (receipt,)
+    if case == 'revised':
+        (tmp_path / previous.artifact_name).write_bytes(previous_binary)
+        receipts = (receipt.model_copy(update={'manifest': previous}), receipt)
+    monkeypatch.setattr(verified_releases, 'reviewed_receipts', lambda: receipts)
     if case == 'wrong_size':
         (tmp_path / filename).write_bytes(binary + b'X')
     if case == 'wrong_sha':
@@ -60,7 +73,7 @@ async def test_registered_release_is_bound_to_reviewed_native_receipt(fleet_data
     try:
         settings = replace(_settings(tmp_path), database_url=fleet_database[0])
         async with provider() as db:
-            native = WindowsSetupRelease(id=uuid4(), version=manifest.version, agent_version=manifest.version,
+            native = WindowsSetupRelease(id=uuid4(), version=setup_version, agent_version=manifest.version,
                 artifact_identifier=filename, filename=filename, setup_sha256=manifest.sha256,
                 msi_sha256='e' * 64 if case == 'wrong_msi' else manifest.msi_sha256,
                 source_commit='f' * 40 if case == 'wrong_source' else manifest.source_revision,
@@ -90,9 +103,9 @@ async def test_registered_release_is_bound_to_reviewed_native_receipt(fleet_data
             if case == 'payload_tamper':
                 body['sensor_sha256'] = '0' * 64
             response = await client.post(path, json=body, headers=headers)
-            expected = 201 if case in ('hidden', 'published') else 403 if case in ('csrf_missing', 'readonly') else 422 if case == 'payload_tamper' else 409
+            expected = 201 if case in SUCCESS_CASES else 403 if case in ('csrf_missing', 'readonly') else 422 if case == 'payload_tamper' else 409
             assert response.status_code == expected, response.text
-            if case in ('hidden', 'published'):
+            if case in SUCCESS_CASES:
                 assert listing.json()['data'] == [manifest.model_dump()]
                 data = response.json()['data']
                 assert data['tray_sha256'] == manifest.tray_sha256 and data['sensor_sha256'] == manifest.sensor_sha256
@@ -100,14 +113,24 @@ async def test_registered_release_is_bound_to_reviewed_native_receipt(fleet_data
                 assert (await client.post(path, json=body, headers=headers)).json()['data']['id'] == data['id']
             elif case in ('native_absent', 'retired', 'unsigned', 'wrong_source', 'wrong_msi', 'wrong_size', 'wrong_sha', 'non_pe'):
                 assert listing.json()['data'] == []
-            if case == 'hidden':
+            if case in ('hidden', 'revised'):
                 altered = manifest.model_copy(update={'tray_sha256': '1' * 64})
                 assert (await client.post('/api/admin/setup-updates/releases', json=altered.model_dump(),
                                           headers=headers)).status_code == 409
+            if case == 'revised':
+                manual_path = '/api/admin/setup-updates/releases'
+                assert (await client.post(manual_path, json=manifest.model_dump(), headers=headers)).status_code == 201
+                unreviewed_binary = previous_binary + b'unknown'
+                (tmp_path / 'unreviewed.exe').write_bytes(unreviewed_binary)
+                unreviewed = manifest.model_copy(update={
+                    'release_identifier': 'unreviewed-revision', 'artifact_name': 'unreviewed.exe',
+                    'sha256': sha256(unreviewed_binary).hexdigest(), 'size': len(unreviewed_binary),
+                })
+                assert (await client.post(manual_path, json=unreviewed.model_dump(), headers=headers)).status_code == 409
         async with provider() as db:
             release = await db.scalar(select(SetupRelease).where(SetupRelease.release_identifier == manifest.release_identifier))
             audit = (await db.scalars(select(AuditEvent).where(AuditEvent.action == 'setup_updates.release_registered', AuditEvent.actor_identifier == str(user.id)))).all()
-            if case in ('hidden', 'published'):
+            if case in SUCCESS_CASES:
                 assert release is not None and len(audit) == 1 and audit[0].actor_identifier == str(user.id)
                 assert (await db.get(WindowsSetupRelease, native.id)).download_published == (case == 'published')
             else:
