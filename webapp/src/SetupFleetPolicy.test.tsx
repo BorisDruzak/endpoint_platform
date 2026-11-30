@@ -57,6 +57,32 @@ it('keeps unqualified fleet disabled and does not offer mutation to read-only us
   await screen.findByText(/Версия политики: 4/)
   expect(screen.queryByRole('button', { name: 'Сохранить политику' })).toBeNull()
 })
+
+it('shows retained evidence without allowing automatic delivery', async () => {
+  vi.mocked(request).mockResolvedValue({ data: policy, qualifications: { release: [
+    { ...qualification, evidence_issue: 'support_required' },
+    { ...qualification, evidence_issue: 'lab_only', evidence_assignment_id: 'lab' },
+  ] }, active_chains: 0, decisions: [] })
+  render(<SetupFleetPolicy canWrite releases={releases} devices={devices} revision={0} />)
+  expect(await screen.findByText(/Требуется подтверждение работы Support Access/)).toBeTruthy()
+  expect(screen.getByText(/Квалификация только для лаборатории/)).toBeTruthy()
+  expect((screen.getByLabelText('Включить автоматическое обновление') as HTMLInputElement).disabled).toBe(true)
+})
+
+it.each([
+  ['windows_support_qualification_required', 'свежий отчёт Support Access'],
+  ['windows_support_reset_during_setup', 'регистрацию Support Access сбросили вручную'],
+])('explains the qualification conflict %s', async (code, message) => {
+  fixtures(false)
+  const fallback = vi.mocked(request).getMockImplementation()!
+  vi.mocked(request).mockImplementation((path, options) => path.endsWith('/qualifications')
+    ? Promise.reject(new ApiError(409, 'conflict', code)) : fallback(path, options))
+  render(<SetupFleetPolicy canWrite releases={releases} devices={devices} revision={0}
+    renderCanary={(_, qualify) => <button onClick={() => void qualify('applied')}>Квалифицировать</button>} />)
+  await screen.findByText(/Версия политики: 4/)
+  fireEvent.click(screen.getByRole('button', { name: 'Квалифицировать' }))
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent', expect.stringContaining(message))
+})
 it('retains draft and explains optimistic conflict instead of claiming a save', async () => {
   fixtures(); const implementation = vi.mocked(request).getMockImplementation()!
   vi.mocked(request).mockImplementation((path, options) => options?.method === 'PUT' ? Promise.reject(new ApiError(409, 'conflict')) : implementation(path, options))

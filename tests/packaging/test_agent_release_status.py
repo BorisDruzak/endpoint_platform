@@ -110,7 +110,18 @@ def test_status_combines_current_provider_facts_with_repository_pointers(tmp_pat
         "release_planning": {
             "enrollment_sources": [active_source, candidate_source, retired_source],
             "pending_enrollments": [],
-            "windows_qualifications": [{"qualification_id": "qualification", "sha256": "b" * 64}],
+            "windows_targets": [
+                {"release_id": "delivery", "version": "3.2.264", "sha256": "b" * 64},
+                {"release_id": "next", "version": "3.2.290", "sha256": "c" * 64},
+            ],
+            "windows_qualifications": [
+                {"qualification_id": "qualification", "release_id": "delivery", "sha256": "b" * 64,
+                 "lab_only": False, "evidence_code": "native0_sensor_source_verified"},
+                {"qualification_id": "obsolete", "release_id": "next", "sha256": "c" * 64,
+                 "lab_only": False, "evidence_code": "native0_sensor_source_verified"},
+                {"qualification_id": "support", "release_id": "next", "sha256": "c" * 64,
+                 "lab_only": False, "evidence_code": "native0_sensor_source_support_verified"},
+            ],
         },
     }
     path = tmp_path / "production.json"
@@ -126,4 +137,4 @@ def test_status_combines_current_provider_facts_with_repository_pointers(tmp_pat
     assert production["accepted_native_installations"][0]["accepted_devices"] == 10
     assert production["registered_installer_sources"] == [active_source, candidate_source, retired_source]
     assert production["active_enrollment_sources"] == [active_source]
-    assert production["windows_active_qualifications"][0]["qualification_id"] == "qualification"
+    assert [item["qualification_id"] for item in production["windows_active_qualifications"]] == ["qualification", "support"]

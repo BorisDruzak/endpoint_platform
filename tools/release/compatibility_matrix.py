@@ -6,7 +6,13 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
+import sys
 from uuid import UUID
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from endpoint_contracts.setup_qualification import windows_qualification_evidence_code
 
 
 VERSION = re.compile(r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}")
@@ -230,9 +236,11 @@ def _reuse_windows_evidence(cases, planning, target, preview, reviewed, environm
     if target["platform"] != "windows" or preview is None or not SHA256.fullmatch(environment or ""):
         raise ValueError("Windows Lab evidence requires an exact Windows preview and qualification environment SHA-256")
     _observed_at(reviewed, now)
+    target_version = tuple(map(int, target['version'].split('.')))
+    evidence_code = windows_qualification_evidence_code(target_version)
     active = {row["qualification_id"]: row for row in _array(planning, "windows_qualifications")
               if row["release_id"] == preview["release_id"] and row["sha256"] == target["sha256"]
-              and row.get("evidence_code") == "native0_sensor_source_verified" and row.get("lab_only") is False
+              and row.get("evidence_code") == evidence_code and row.get("lab_only") is False
               and datetime.fromisoformat(row["qualified_at"]) <= now <= datetime.fromisoformat(row["expires_at"])}
     reviewed_ids = set()
     by_profile = {}

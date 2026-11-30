@@ -301,6 +301,58 @@ async def test_new_qualification_rejects_sensor_absence_before_writing_record(db
         SetupFleetQualification.evidence_assignment_id == job.id)) is None
 
 
+@pytest.mark.parametrize('support_state', ['missing', 'stale', 'before_completion', 'obsolete', 'failed', 'revoked',
+    'credential_revoked', 'manual_reset', 'pending_reset', 'disabled_healthy'])
+async def test_setup_290_qualification_requires_fresh_independent_support(db, fleet, support_state):
+    from endpoint_server.audit.service import append_audit_event
+    from endpoint_server.db.models import DeviceCredential
+    from endpoint_server.setup_updates.policy import qualifications
+    from endpoint_server.support_access.models import SupportAccess
+
+    device, release, policy, _ = fleet
+    release.version = '3.2.290'
+    job, _ = await qualification_evidence(db, fleet)
+    if support_state == 'stale':
+        job.started_at = NOW - timedelta(minutes=9)
+        job.finished_at = NOW - timedelta(minutes=5)
+    assert await qualifications(db, release.id, now=NOW) == []
+    if support_state != 'missing':
+        credential = DeviceCredential(id=uuid4(), device_id=device.id,
+            credential_identifier='canary', token_digest='fixture-support-credential',
+            revoked_at=NOW if support_state == 'credential_revoked' else None)
+        db.add(credential)
+        await db.flush()
+        report_time = NOW - {'stale': timedelta(minutes=5), 'before_completion': timedelta(seconds=1)}.get(
+            support_state, timedelta())
+        support = SupportAccess(id=uuid4(), device_id=device.id, source_credential_id=credential.id,
+            tunnel_public_key='fixture-tunnel-key', host_public_key='fixture-host-key', remote_port=32000,
+            component_version='1.1.12' if support_state == 'obsolete' else '1.1.14', enabled=False, installed=True,
+            reported_at=report_time,
+            last_error_code='support_service_not_ready' if support_state == 'failed' else None,
+            revoked_at=NOW if support_state in ('revoked', 'pending_reset') else None,
+            reset_registration_allowed=support_state == 'pending_reset')
+        db.add(support)
+        if support_state in ('manual_reset', 'pending_reset'):
+            await append_audit_event(db, actor_kind='admin', actor_identifier='test-admin',
+                action='support_access.registration_reset_authorized', object_kind='support_access',
+                object_identifier=str(support.id), request_id='reset', details={}, occurred_at=NOW-timedelta(seconds=15))
+        await db.flush()
+    policy.enabled = False
+    if support_state == 'disabled_healthy':
+        qualification = await qualify_release(db, release.id, job.id, actor='test-admin', request_id='qualify', now=NOW)
+        assert qualification.evidence_assignment_id == job.id
+        assert await qualifications(db, release.id, now=NOW) == [qualification]
+    else:
+        expected = ('Support registration was manually reset' if support_state in ('manual_reset', 'pending_reset')
+                    else 'Fresh independent Windows Support Access required')
+        with pytest.raises(SetupConflict, match=expected):
+            await qualify_release(db, release.id, job.id, actor='test-admin', request_id='qualify', now=NOW)
+        assert await db.scalar(select(SetupFleetQualification).where(
+            SetupFleetQualification.evidence_assignment_id == job.id)) is None
+    assert job.status == 'applied'
+    assert policy.enabled is False
+
+
 async def test_scheduler_requests_canonical_job_once_across_restart_and_policy_revision(db, fleet):
     device, release, policy, _ = fleet
     await schedule_one(db, now=NOW)

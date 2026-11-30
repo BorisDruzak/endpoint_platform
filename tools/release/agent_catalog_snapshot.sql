@@ -230,7 +230,11 @@ SELECT jsonb_build_object(
             JOIN setup_update_releases r ON r.id = q.release_id AND r.sha256 = q.sha256
             JOIN setup_update_assignments j ON j.id = q.evidence_assignment_id AND j.release_id = r.id
             WHERE j.status = 'applied' AND j.source_foundation_version = q.source_foundation
-              AND q.evidence_code = 'native0_sensor_source_verified'
+              -- Match the evidence identifiers and version boundary in setup_qualification.py.
+              AND q.evidence_code = CASE WHEN r.version ~ '^[0-9]+[.][0-9]+[.][0-9]+$' THEN
+                  CASE WHEN string_to_array(r.version, '.')::numeric[] >= ARRAY[3, 2, 290]::numeric[]
+                       THEN 'native0_sensor_source_support_verified' ELSE 'native0_sensor_source_verified' END
+              END
               AND NOT coalesce((to_jsonb(q)->>'lab_only')::boolean, false)
               AND j.source_core_version = (to_jsonb(q)->>'source_core')
               AND (to_jsonb(j)->>'source_msi_sha256') = (to_jsonb(q)->>'source_msi_sha256')

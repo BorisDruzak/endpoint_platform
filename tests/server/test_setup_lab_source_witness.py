@@ -10,6 +10,7 @@ from sqlalchemy import select
 from endpoint_server.db.models import DeviceInstance, DeviceSession, DeviceCredential, PolicySensorHealthCurrent
 from endpoint_server.installation_lifecycle.models import InstallationEvent, InstallationState
 from endpoint_server.setup_updates.service import SetupConflict, record_presence, record_progress, utc
+from endpoint_server.support_access.models import SupportAccess
 from tests.server.test_setup_update_service import NOW, db, progress, proof, state
 
 
@@ -193,6 +194,13 @@ async def test_lab_source_witness_is_bound_to_the_pending_assignment(db, lab, fa
         with pytest.raises(SetupConflict):
             await qualify_release(db, release.id, job.id, **qualify_args)
         return
+    if release.version == '3.2.290':
+        with pytest.raises(SetupConflict, match='Fresh independent Windows Support Access required'):
+            await qualify_release(db, release.id, job.id, **qualify_args)
+        db.add(SupportAccess(id=uuid4(), device_id=device.id, source_credential_id=source_event.source_credential_id,
+            tunnel_public_key='lab-tunnel-key', host_public_key='lab-host-key', remote_port=32000,
+            component_version='1.1.14', installed=True, reported_at=finished))
+        await db.flush()
     qualified = await qualify_release(db, release.id, job.id, **qualify_args)
     assert qualified.evidence_code == 'lab_native0_sensor_source_verified'
     assert qualified.lab_only

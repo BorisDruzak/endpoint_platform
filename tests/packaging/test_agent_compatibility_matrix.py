@@ -13,12 +13,12 @@ SOURCE = "b" * 40
 TIME = datetime.now(timezone.utc).isoformat()
 
 
-def run(tmp_path, snapshot, platform="windows", *options):
+def run(tmp_path, snapshot, platform="windows", *options, target_version="3.2.278"):
     path = tmp_path / "snapshot.json"
     path.write_text(json.dumps(snapshot), encoding="utf-8")
     return subprocess.run(
         [sys.executable, str(CLI), "--snapshot", str(path), "--platform", platform,
-         "--target-version", "3.2.278", "--target-sha256", SHA, *options],
+         "--target-version", target_version, "--target-sha256", SHA, *options],
         capture_output=True, text=True, encoding="utf-8", timeout=20,
     )
 
@@ -255,7 +255,7 @@ def test_reuse_requires_current_provider_proof_and_the_exact_reviewed_profile(tm
            "target_sha256": SHA, "source": row["native"], "profile": profile, "native_route": route,
            "environment_sha256": environment, "receipt_sha256": "e" * 64}
 
-    def matrix(*, evidence=lab, live=qualification, other_live=(), other_reviews=()):
+    def matrix(*, evidence=lab, live=qualification, other_live=(), other_reviews=(), target_version="3.2.278"):
         planning["windows_qualifications"] = [live, *other_live]
         files = {"windows-preview": preview, "profile-evidence": profiles,
                  "windows-lab-evidence": {"observed_at": TIME, "qualifications": [evidence, *other_reviews]}}
@@ -264,7 +264,7 @@ def test_reuse_requires_current_provider_proof_and_the_exact_reviewed_profile(tm
             path = tmp_path / f"{name}.json"
             path.write_text(json.dumps(content), encoding="utf-8")
             options.extend([f"--{name}", str(path)])
-        result = run(tmp_path, provider, "windows", *options)
+        result = run(tmp_path, provider, "windows", *options, target_version=target_version)
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)["cases"]
 
@@ -277,6 +277,11 @@ def test_reuse_requires_current_provider_proof_and_the_exact_reviewed_profile(tm
         "receipt_sha256": lab["receipt_sha256"], "expires_at": qualification["expires_at"],
     }
     assert sum(case["category"] == "REQUIRED" for case in cases) == 3
+    planning["windows_targets"][0]["version"] = "3.2.290"
+    supported = {**qualification, "evidence_code": "native0_sensor_source_support_verified"}
+    assert all("satisfied_by" not in case for case in matrix(target_version="3.2.290"))
+    assert sum("satisfied_by" in case for case in matrix(live=supported, target_version="3.2.290")) == 1
+    planning["windows_targets"][0]["version"] = "3.2.278"
     for provenance in ({"lab_only": True}, {"evidence_code": "lab_native0_sensor_source_verified"},
                        {"evidence_code": None}, {"lab_only": None}):
         assert all("satisfied_by" not in case for case in matrix(live={**qualification, **provenance}))

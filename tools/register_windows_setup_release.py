@@ -19,13 +19,14 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from endpoint_contracts.setup_qualification import SUPPORT_QUALIFICATION_FROM
 from endpoint_server.audit.service import append_audit_event
 from endpoint_server.console.installer import _sha256
 from endpoint_server.db.models import WindowsSetupRelease
 from endpoint_server.db.session import create_session_provider
 from endpoint_server.enrollment.default_campaign import include_windows_release, preview_windows_release_inclusion
 from endpoint_server.setup_updates.models import SetupAssignment, SetupFleetQualification, SetupRelease
-from endpoint_server.setup_updates.policy import valid_qualification
+from endpoint_server.setup_updates.policy import valid_qualification, version
 from endpoint_server.setup_updates.service import now_utc
 
 
@@ -201,6 +202,9 @@ async def register_release(metadata: SetupSidecar, setup: Path, *, database_url:
                 return existing
             if promotion_qualification_id is not None:
                 raise ValueError('Promotion requires an existing installer candidate')
+            if not candidate_only and max(version(metadata.version) or (),
+                                          version(metadata.agent_version) or ()) >= SUPPORT_QUALIFICATION_FROM:
+                raise ValueError('Register this Setup as a hidden candidate first')
             target = root / metadata.filename
             if target.exists():
                 if not target.is_file() or target.is_symlink() or _sha256(target) != metadata.setup_sha256:

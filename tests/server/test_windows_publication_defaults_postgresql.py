@@ -66,6 +66,26 @@ def test_publication_adds_new_signed_release_and_idempotent_retry(publication_ur
     asyncio.run(run())
 
 
+@pytest.mark.parametrize('agent_version', ['3.2.290', 'legacy'])
+def test_setup_290_requires_hidden_registration_before_primary_publication(publication_url, tmp_path, agent_version):
+    async def run():
+        cid = await fresh_campaign(publication_url)
+        meta, file = artifact(tmp_path, '3.2.290')
+        meta = meta.model_copy(update={'agent_version': agent_version,
+            'product_code': '{12345678-1234-1234-1234-123456789ABC}'})
+        store = tmp_path/'store'
+        store.mkdir()
+        with pytest.raises(ValueError, match='Register this Setup as a hidden candidate first'):
+            await register_release(meta, file, database_url=publication_url, artifact_root=store, default_campaign_id=cid)
+        assert list(store.iterdir()) == []
+        hidden = await register_release(meta, file, database_url=publication_url, artifact_root=store,
+            default_campaign_id=cid, candidate_only=True, include_in_auto_campaign=False)
+        assert not hidden.download_published
+        with pytest.raises(ValueError, match='active native Setup qualification'):
+            await register_release(meta, file, database_url=publication_url, artifact_root=store, default_campaign_id=cid)
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize('fault',['ambiguous','disabled','unsigned','capacity','exhausted','no_expiry'])
 def test_invalid_auto_campaign_does_not_commit_release(publication_url,tmp_path,fault):
     async def run():

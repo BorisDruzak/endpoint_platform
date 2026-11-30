@@ -24,7 +24,7 @@ export type UpdateObservability = {
 }
 
 export class ApiError extends Error {
-  constructor(public readonly status: number, message: string) {
+  constructor(public readonly status: number, message: string, public readonly code?: string) {
     super(message)
   }
 }
@@ -88,6 +88,12 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     throw new ApiError(401, 'Сеанс завершён. Войдите снова')
   }
   if (response.status === 403) throw new ApiError(403, 'Недостаточно прав для действия')
+  if (response.status === 409) {
+    const payload = await response.json().catch(() => null)
+    const detail: unknown = payload?.detail
+    const code = typeof detail === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(detail) ? detail : undefined
+    throw new ApiError(409, 'Не удалось выполнить запрос', code)
+  }
   if (!response.ok) throw new ApiError(
     response.status,
     response.status >= 500 ? 'Сервер временно недоступен' : 'Не удалось выполнить запрос',

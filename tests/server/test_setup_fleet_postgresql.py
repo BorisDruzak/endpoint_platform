@@ -2,8 +2,11 @@
 import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+import json
+from pathlib import Path
 from uuid import uuid4
 
+import asyncpg
 import httpx
 import pytest
 from alembic import command
@@ -66,6 +69,50 @@ async def seed(session, *, count=2):
         max_parallel=1, reason='Isolated fleet race'), actor='test-admin', request_id=uuid4().hex, now=now)
     await session.commit()
     return release, devices, policy, now
+
+
+def test_catalog_snapshot_filters_windows_qualification_evidence(fleet_database):
+    async def scenario():
+        url, plain = fleet_database
+        provider = AsyncSessionProvider(url)
+        controls = [
+            ('3.2.289', 'native0_sensor_source_verified', False, True),
+            ('3.2.290', 'native0_sensor_source_verified', False, False),
+            ('3.2.290', 'native0_sensor_source_support_verified', False, True),
+            ('3.2.300', 'native0_sensor_source_support_verified', True, False),
+        ]
+        expected = set()
+        inserted = set()
+        try:
+            async with provider() as db:
+                for version, code, lab_only, eligible in controls:
+                    release, *_ = await seed(db, count=1)
+                    proof = await db.scalar(select(SetupFleetQualification).where(
+                        SetupFleetQualification.release_id == release.id))
+                    job = await db.get(SetupAssignment, proof.evidence_assignment_id)
+                    release.version = version
+                    proof.evidence_code, proof.lab_only = code, lab_only
+                    job.source_foundation_version, job.source_core_version = proof.source_foundation, proof.source_core
+                    job.source_msi_sha256 = proof.source_msi_sha256
+                    job.windows_edition, job.windows_build = proof.windows_edition, proof.windows_build
+                    inserted.add(str(proof.id))
+                    if eligible:
+                        expected.add(str(proof.id))
+                    await db.commit()
+            sql = (Path(__file__).resolve().parents[2] / 'tools/release/agent_catalog_snapshot.sql').read_text(encoding='utf-8')
+            statement = sql.split(';', 2)[2].rsplit(';', 2)[0]
+            connection = await asyncpg.connect(plain)
+            try:
+                async with connection.transaction(readonly=True, isolation='repeatable_read'):
+                    captured = json.loads(await connection.fetchval(statement))
+            finally:
+                await connection.close()
+            exported = {row['qualification_id'] for row in captured['release_planning']['windows_qualifications']}
+            assert exported & inserted == expected
+        finally:
+            await provider.close()
+
+    asyncio.run(scenario())
 
 
 def test_same_core_version_uses_latest_platform_for_full_setup_selection(fleet_database):

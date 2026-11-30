@@ -15,6 +15,7 @@ from uuid import UUID
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from endpoint_contracts.setup_qualification import windows_qualification_evidence_code
 from tools.release import (
     agent_alt_download, agent_alt_native, agent_alt_publication, agent_alt_qualification,
     agent_promotion, agent_qualification, agent_reservations, compatibility_matrix, windows_setup_timing,
@@ -176,6 +177,13 @@ def _provider_status(path: Path, now: datetime) -> dict:
     compatibility_matrix._observed_at(snapshot, now)
     planning = snapshot["release_planning"]
     installer_sources = planning["enrollment_sources"]
+    target_evidence = {
+        row["release_id"]: (row["sha256"], windows_qualification_evidence_code(tuple(map(int, row["version"].split(".")))))
+        for row in planning.get("windows_targets", []) if AGENT_VERSION.fullmatch(row["version"])
+    }
+    qualifications = [row for row in planning["windows_qualifications"]
+                      if row.get("lab_only") is False and target_evidence.get(row.get("release_id"))
+                      == (row.get("sha256"), row.get("evidence_code"))]
     return {
         "database_name": snapshot["database_name"],
         "database_revision": snapshot["database_revision"],
@@ -187,7 +195,7 @@ def _provider_status(path: Path, now: datetime) -> dict:
         "registered_installer_sources": installer_sources,
         "active_enrollment_sources": [row for row in installer_sources if row["catalog_campaign_count"]],
         "pending_enrollments": planning["pending_enrollments"],
-        "windows_active_qualifications": planning["windows_qualifications"],
+        "windows_active_qualifications": qualifications,
     }
 
 

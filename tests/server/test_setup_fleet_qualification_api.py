@@ -8,10 +8,11 @@ import pytest
 from sqlalchemy import select
 
 from endpoint_server.auth.admin_sessions import ADMIN_SESSION_COOKIE, issue_admin_session
-from endpoint_server.db.models import AdminUser, AuditEvent, DeviceInstance
+from endpoint_server.db.models import AdminUser, AuditEvent, DeviceCredential, DeviceInstance
 from endpoint_server.db.session import AsyncSessionProvider
 from endpoint_server.main import create_app
 from endpoint_server.setup_updates.models import SetupFleetQualification
+from endpoint_server.support_access.models import SupportAccess
 from tests.server.test_setup_fleet_postgresql import fleet_database, seed, update_migration_database_urls
 from tests.server.test_update_agent_api import _settings
 from tests.server import test_setup_fleet_policy as evidence_fixtures
@@ -19,7 +20,8 @@ from tests.server import test_setup_fleet_policy as evidence_fixtures
 pytestmark = pytest.mark.usefixtures('preserve_migration_loggers')
 
 
-@pytest.mark.parametrize('fault', ['none', 'missing', 'foreign', 'stale', 'sensor', 'zero_sensor', 'unprofiled', 'browser_proof', 'revoked_after_wait'])
+@pytest.mark.parametrize('fault', ['none', 'missing', 'foreign', 'stale', 'sensor', 'zero_sensor', 'unprofiled',
+    'browser_proof', 'revoked_after_wait', 'support_missing', 'support_healthy'])
 def test_console_qualification_native_proof_and_transactional_authority(fleet_database, tmp_path, monkeypatch, fault):
     async def scenario():
         provider = AsyncSessionProvider(fleet_database[0])
@@ -29,11 +31,21 @@ def test_console_qualification_native_proof_and_transactional_authority(fleet_da
             async with provider() as db:
                 release, devices, policy, now = await seed(db, count=2 if fault == 'none' else 1)
                 policy.enabled = False
+                if fault in ('support_missing', 'support_healthy'):
+                    release.version = '3.2.290'
                 instance = await db.scalar(select(DeviceInstance).where(DeviceInstance.device_id == devices[0].id))
                 monkeypatch.setattr(evidence_fixtures, 'NOW', now)
                 job, health = await evidence_fixtures.qualification_evidence(db, (devices[0], release, policy, instance))
                 if fault == 'none':
                     job.source_core_version = '3.2.156'
+                if fault == 'support_healthy':
+                    credential = DeviceCredential(id=uuid4(), device_id=devices[0].id,
+                        credential_identifier='canary', token_digest=uuid4().hex)
+                    db.add(credential)
+                    await db.flush()
+                    db.add(SupportAccess(id=uuid4(), device_id=devices[0].id, source_credential_id=credential.id,
+                        tunnel_public_key=f'tunnel-{uuid4()}', host_public_key=f'host-{uuid4()}', remote_port=32000,
+                        component_version='1.1.14', enabled=False, installed=True, reported_at=now))
                 user = AdminUser(id=uuid4(), username='qualification-'+uuid4().hex, password_digest='fixture', scopes=['updates:write'])
                 db.add(user); await db.flush()
                 issued = issue_admin_session(user.id, settings.session_secret)
@@ -91,8 +103,10 @@ def test_console_qualification_native_proof_and_transactional_authority(fleet_da
                     fleet = await client.get('/api/admin/setup-updates/fleet')
                     assert fleet.status_code == 200
                     assert {item['source_core'] for item in fleet.json()['qualifications'][str(release_id)]} == {'3.2.156'}
-            expected = 200 if fault == 'none' else 422 if fault == 'browser_proof' else 403 if fault == 'revoked_after_wait' else 409
+            expected = 200 if fault in ('none', 'support_healthy') else 422 if fault == 'browser_proof' else 403 if fault == 'revoked_after_wait' else 409
             assert response.status_code == expected, response.text
+            if fault == 'support_missing':
+                assert response.json()['detail'] == 'windows_support_qualification_required'
             async with provider() as db:
                 qualification = await db.scalar(select(SetupFleetQualification).where(SetupFleetQualification.evidence_assignment_id == evidence_id))
                 audit = await db.scalar(select(AuditEvent).where(AuditEvent.action == 'setup_updates.fleet_release_qualified', AuditEvent.actor_identifier == str(user_id)))
@@ -104,6 +118,11 @@ def test_console_qualification_native_proof_and_transactional_authority(fleet_da
                     assert response.json()['data']['source_core'] == qualification.source_core == '3.2.156'
                     assert response.json()['data']['source_msi_sha256'] == qualification.source_msi_sha256 == '1' * 64
                     assert audit.details['evidence_assignment_id'] == str(evidence_id)
+                elif fault == 'support_healthy':
+                    code = 'native0_sensor_source_support_verified'
+                    assert response.json()['data']['evidence_code'] == code
+                    assert qualification is not None and qualification.evidence_code == code
+                    assert audit is not None and audit.details['support_component_version'] == '1.1.14'
                 else:
                     assert qualification is None and audit is None
                 from endpoint_server.setup_updates.models import SetupFleetPolicy

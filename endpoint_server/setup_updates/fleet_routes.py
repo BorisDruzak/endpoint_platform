@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy import select
 
@@ -13,7 +13,8 @@ from endpoint_server.auth.admin_sessions import AdminPrincipal, require_admin, r
 from endpoint_server.db.models import Device
 from .models import SetupFleetPolicy, SetupFleetDecision, SetupRelease
 from .policy import (FleetPolicyUpdate, update_policy, qualification_records, qualify_release, active_chain_devices,
-                     load_device_facts, evaluate_device, describe_setup_route, current_windows_profile)
+                     load_device_facts, evaluate_device, describe_setup_route, current_windows_profile,
+                     qualification_evidence_issue, SupportQualificationRequired)
 from .preparation import preparation_builds
 from .routes import mutate_admin
 from .service import now_utc
@@ -32,9 +33,12 @@ async def qualify(body: FleetQualificationRequest, request: Request,
                   principal: Annotated[AdminPrincipal, Depends(require_admin_update_scope)]):
     async def operation(session):
         lab_config = request.app.state.settings.setup_lab_source_witness
-        row = await qualify_release(session, body.release_id, body.evidence_assignment_id,
-            actor=principal.user.id, request_id=audit_request_id(request),
-            **({'lab_config': lab_config} if lab_config is not None else {}))
+        try:
+            row = await qualify_release(session, body.release_id, body.evidence_assignment_id,
+                actor=principal.user.id, request_id=audit_request_id(request),
+                **({'lab_config': lab_config} if lab_config is not None else {}))
+        except SupportQualificationRequired as error:
+            raise HTTPException(409, error.code) from error
         return {'data': {key: getattr(row, key) for key in ('id', 'release_id', 'source_foundation',
             'source_core', 'source_msi_sha256',
             'evidence_assignment_id', 'qualified_at', 'expires_at', 'windows_edition', 'windows_build',
@@ -62,6 +66,7 @@ async def fleet_status(request: Request, _: Annotated[AdminPrincipal, Depends(re
                 source_core=q.source_core, source_msi_sha256=q.source_msi_sha256,
                 windows_edition=q.windows_edition, windows_build=q.windows_build,
                 qualified_at=q.qualified_at, expires_at=q.expires_at, evidence_code=q.evidence_code, lab_only=q.lab_only,
+                evidence_issue=qualification_evidence_issue(q, release),
                 evidence_assignment_id=q.evidence_assignment_id) for q in items]
         decisions = []
         if row:
