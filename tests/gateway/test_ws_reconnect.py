@@ -149,6 +149,46 @@ async def test_unacknowledged_command_replays_only_after_reconnect(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("message", ["AGENT_COMMAND_INTERRUPTED_BEFORE_START", "AGENT_COMMAND_OUTCOME_UNKNOWN"])
+async def test_missing_recovered_command_settles_without_creating_server_result(session_provider, message):
+    device = await seed_device(session_provider)
+    instance_id = uuid4()
+    old = await _open_session(session_provider, device.id, instance_id)
+    current = await _open_session(session_provider, device.id, instance_id)
+    result = AgentResultV1(
+        schema_version="agent_result_v1", command_id=uuid4(), device_id=device.id,
+        status="failed", message=message, completed_at=datetime.now(UTC),
+    )
+    service = CommandService(session_provider)
+
+    ack, has_work = await service.record_result_with_work_hint(
+        device_id=device.id, device_instance_id=current.device_instance_id,
+        session_id=current.session_id, result_sequence=12, result=result,
+        allowed_capabilities=frozenset(), durable_replay=True,
+    )
+    assert ack.payload.command_id == result.command_id
+    assert ack.payload.result_sequence == 12
+    assert has_work
+
+    for session_id, replay, candidate in (
+        (old.session_id, True, result),
+        (current.session_id, False, result),
+        (current.session_id, True, result.model_copy(update={"message": "command failed"})),
+        (current.session_id, True, result.model_copy(update={"result_items": ["unexpected"]})),
+    ):
+        with pytest.raises(CommandStateRejected, match="ownership is unavailable"):
+            await service.record_result_with_work_hint(
+                device_id=device.id, device_instance_id=current.device_instance_id,
+                session_id=session_id, result_sequence=13, result=candidate,
+                allowed_capabilities=frozenset(), durable_replay=replay,
+            )
+    async with session_provider() as session:
+        assert await session.get(Command, result.command_id) is None
+        assert await session.scalar(select(CommandResult).where(CommandResult.command_id == result.command_id)) is None
+        assert await session.scalar(select(CommandDelivery).where(CommandDelivery.command_id == result.command_id)) is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("pending_owner", ["current", "previous", "unassigned", "current_with_queued"])
 async def test_replayed_result_checks_for_delivery_to_current_session(session_provider, pending_owner):
     device = await seed_device(session_provider)

@@ -1263,7 +1263,20 @@ class CommandService:
                         wss_work_available(device_id, allowed_capabilities, current_session_id=session_id),
                     ))).one_or_none()
                     command, has_work = (None, True) if row is None else row
-                if gateway_session is None or instance is None or command is None:
+                if gateway_session is None or instance is None:
+                    raise CommandStateRejected("result ownership is unavailable")
+                if command is None:
+                    if (
+                        durable_replay and result.status == "failed" and not result.result_items
+                        and result.message in {
+                            "AGENT_COMMAND_INTERRUPTED_BEFORE_START", "AGENT_COMMAND_OUTCOME_UNKNOWN",
+                        }
+                    ):
+                        # The agent recovered a journal entry for which this device
+                        # has no server command. Settle transport delivery without
+                        # recording a command outcome or changing device ownership.
+                        await session.rollback()
+                        return acknowledgement, True
                     raise CommandStateRejected("result ownership is unavailable")
 
                 delivery = await session.scalar(
