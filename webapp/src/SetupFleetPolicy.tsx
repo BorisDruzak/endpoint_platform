@@ -21,7 +21,13 @@ export const setupStartBlockReasons: Record<string, string> = {
   setup_observer_destination_conflict: 'Setup заблокирован до запуска MSI. Проверьте содержимое и права доступа к каталогу Setup Observer.',
   setup_observer_archive_invalid: 'Setup заблокирован до запуска MSI. В подписанном пакете повреждён или отсутствует Setup Observer.',
 }
-type Qualification = SetupSource & { qualified_at?: string | null; expires_at?: string | null; evidence_assignment_id: string }
+type Qualification = SetupSource & {
+  qualified_at?: string | null
+  expires_at?: string | null
+  evidence_assignment_id: string
+  lab_only?: boolean
+  evidence_issue?: 'lab_only' | 'support_required' | null
+}
 type SourceProfile = WindowsProfile & {
   code: string
   source_msi_sha256?: string | null
@@ -49,6 +55,8 @@ export function hasExactSetupSource(source: SetupSource) {
 }
 
 function qualificationStatus(qualification: Qualification, now: number) {
+  if (qualification.evidence_issue) return qualification.evidence_issue
+  if (qualification.lab_only) return 'lab_only'
   if (!hasExactSetupSource(qualification)) return 'incomplete'
   const start = Date.parse(qualification.qualified_at ?? '')
   const end = Date.parse(qualification.expires_at ?? '')
@@ -60,6 +68,8 @@ function qualificationStatus(qualification: Qualification, now: number) {
 }
 
 const qualificationStatusLabels = {
+  lab_only: 'Квалификация только для лаборатории',
+  support_required: 'Требуется подтверждение работы Support Access',
   incomplete: 'Историческое подтверждение с неполным исходным состоянием',
   start_unknown: 'Дата начала квалификации неизвестна',
   end_unknown: 'Срок квалификации неизвестен',
@@ -68,6 +78,11 @@ const qualificationStatusLabels = {
   expired: 'Срок квалификации истёк',
   active: 'Действующая квалификация',
 }
+
+const qualificationConflicts = new Map([
+  ['windows_support_qualification_required', 'Для квалификации нужен свежий отчёт Support Access после завершения Setup. Проверьте службу Support Access на устройстве и повторите квалификацию.'],
+  ['windows_support_reset_during_setup', 'Во время пилота регистрацию Support Access сбросили вручную. Для квалификации нужен пилот со штатным восстановлением службы.'],
+])
 
 function qualificationDate(value?: string | null) {
   if (!value) return null
@@ -182,7 +197,11 @@ export function SetupFleetPolicy({ canWrite, releases, devices, revision, render
       const result = await request<Status>('/api/admin/setup-updates/fleet')
       setStatus(result)
       if (currentGeneration === generation.current) setNotice('Сервер квалифицировал точный Setup и сохранённое сочетание исходных Foundation, Core, MSI и профиля Windows.')
-    } catch (e) { setError(e instanceof ApiError && e.status === 409 ? 'Результат не прошёл квалификацию. Проверьте исходные Foundation, Core и MSI, профиль Windows до и после установки, подключение и датчик пользователя.' : e instanceof Error ? e.message : 'Не удалось квалифицировать выпуск') }
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) {
+        setError(qualificationConflicts.get(e.code ?? '') ?? 'Результат не прошёл квалификацию. Проверьте исходные Foundation, Core и MSI, профиль Windows до и после установки, подключение и датчик пользователя.')
+      } else setError(e instanceof Error ? e.message : 'Не удалось квалифицировать выпуск')
+    }
     finally { setBusy(false) }
   }
   async function save(event: FormEvent) {
