@@ -9,9 +9,11 @@ from alembic import command
 import pytest
 from sqlalchemy import select, delete
 
+from endpoint_contracts.setup_qualification import NATIVE_QUALIFICATION_EVIDENCE, SUPPORT_QUALIFICATION_EVIDENCE
 from endpoint_server.db.session import AsyncSessionProvider
-from endpoint_server.db.models import EnrollmentCampaign, WindowsSetupRelease, AuditEvent
+from endpoint_server.db.models import EnrollmentCampaign, WindowsSetupRelease, AuditEvent, Device
 from endpoint_server.enrollment.default_campaign import include_windows_release, lock_campaign_set
+from endpoint_server.setup_updates.models import SetupAssignment, SetupFleetQualification, SetupRelease
 from tools.register_windows_setup_release import SetupSidecar, register_release
 from tests.server.test_update_postgresql import update_migration_database_urls, _alembic_config
 
@@ -234,4 +236,65 @@ def test_concurrent_promotions_emit_one_transition(publication_url, tmp_path):
                 AuditEvent.action == 'windows_setup_release.download_published'))).all()
             assert len(events) == 1
         await p.close()
+    asyncio.run(run())
+
+
+def test_setup_revision_requires_exact_support_backed_qualification(publication_url, tmp_path):
+    async def run():
+        await fresh_campaign(publication_url)
+        meta, file = artifact(tmp_path, '3.2.290-setup.5')
+        meta = meta.model_copy(update={
+            'agent_version': '3.2.290', 'product_code': '{12345678-1234-1234-1234-123456789ABC}',
+        })
+        store = tmp_path / 'store'
+        store.mkdir()
+        args = dict(database_url=publication_url, artifact_root=store, include_in_auto_campaign=False)
+        with pytest.raises(ValueError, match='Register this Setup as a hidden candidate first'):
+            await register_release(meta, file, **args)
+        candidate = await register_release(meta, file, **args, candidate_only=True)
+        with pytest.raises(ValueError, match='active native Setup qualification'):
+            await register_release(meta, file, **args)
+
+        now = datetime.now(UTC)
+        provider = AsyncSessionProvider(publication_url)
+        try:
+            async with provider() as session:
+                device = Device(id=uuid4(), device_identifier=uuid4().hex)
+                target = SetupRelease(
+                    id=uuid4(), release_identifier=uuid4().hex, version=meta.agent_version,
+                    artifact_name=meta.filename, sha256=meta.setup_sha256, size=file.stat().st_size,
+                    source_revision=meta.msi_source_commit, msi_sha256=meta.msi_sha256,
+                    tray_sha256='d' * 64, sensor_sha256='e' * 64,
+                )
+                session.add_all((device, target))
+                await session.flush()
+                job = SetupAssignment(
+                    id=uuid4(), release_id=target.id, device_id=device.id, status='applied',
+                    reason='Native fixture', assigned_at=now-timedelta(minutes=10),
+                    started_at=now-timedelta(minutes=8), finished_at=now-timedelta(minutes=2),
+                    updated_at=now, attempt_id=uuid4(), source_foundation_version='3.2.277',
+                )
+                session.add(job)
+                await session.flush()
+                qualification_id = uuid4()
+                session.add(SetupFleetQualification(
+                    id=qualification_id, release_id=target.id, sha256=target.sha256,
+                    source_foundation='3.2.277', source_core='3.2.277', source_msi_sha256='1' * 64,
+                    windows_edition='Professional', windows_build='19045.6456', evidence_assignment_id=job.id,
+                    qualified_by='fixture', qualified_at=now, expires_at=now+timedelta(days=30),
+                    evidence_code=NATIVE_QUALIFICATION_EVIDENCE,
+                ))
+                await session.commit()
+            with pytest.raises(ValueError, match='active qualification for this exact Setup'):
+                await register_release(meta, file, **args, promotion_qualification_id=qualification_id)
+            async with provider() as session:
+                assert not (await session.get(WindowsSetupRelease, candidate.id)).download_published
+                qualification = await session.get(SetupFleetQualification, qualification_id)
+                qualification.evidence_code = SUPPORT_QUALIFICATION_EVIDENCE
+                await session.commit()
+            published = await register_release(meta, file, **args, promotion_qualification_id=qualification_id)
+            assert published.id == candidate.id and published.download_published
+        finally:
+            await provider.close()
+
     asyncio.run(run())

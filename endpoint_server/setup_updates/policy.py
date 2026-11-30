@@ -7,12 +7,18 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select, text
 
+from endpoint_contracts.setup_qualification import (
+    SUPPORT_QUALIFICATION_EVIDENCE, SUPPORT_QUALIFICATION_FROM, windows_qualification_evidence_code,
+)
 from endpoint_contracts.setup_updates import (
     ACTIVE_SETUP_PHASES, PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS, QUALIFIED_SETUP_CLIENT_VERSIONS, SetupProgressV1,
 )
 from endpoint_contracts.update_safety import validate_public_update_prose
 from endpoint_server.audit.service import append_audit_event
-from endpoint_server.db.models import Device, UpdateBuild, UpdateTarget
+from endpoint_server.db.models import AuditEvent, Device, UpdateBuild, UpdateTarget
+from endpoint_server.support_access.models import SupportAccess
+from endpoint_server.support_access.platforms import WINDOWS
+from endpoint_server.support_access.service import source_active
 from .models import (SetupRelease, SetupAssignment, SetupPreparation, SetupClientPresence,
                      SetupFleetPolicy, SetupFleetDecision, SetupFleetQualification)
 from .preparation import (
@@ -20,12 +26,22 @@ from .preparation import (
     bootstrap_observer_absent, direct_setup_ready, legacy_preparation_builds,
     modern_bootstrap_source, ready as setup_client_ready,
 )
-from .service import SetupConflict, fresh_setup_wss, latest_setup_wss, now_utc, utc, require_new_wss
+from .service import SetupConflict, fresh_setup_wss, latest_setup_wss, lock_device, now_utc, utc, require_new_wss
 
 FLEET_LOCK = 735306158
 QUALIFIED_BRIDGE = 'endpoint-windows-core-3.2.163-setup-client'
 SOURCE156_RETURN = 'endpoint-windows-core-3.2.155-setup-source-725739f'
 SOURCE157_RETURN = 'endpoint-windows-core-3.2.157-setup-source'
+MIN_QUALIFIED_SUPPORT_VERSION = (1, 1, 14)
+
+
+class SupportQualificationRequired(SetupConflict):
+    """The canary lacks a healthy independent Windows Support report."""
+
+    def __init__(self, message, *, manually_reset=False):
+        super().__init__(message)
+        self.code = ('windows_support_reset_during_setup' if manually_reset
+                     else 'windows_support_qualification_required')
 
 
 class FleetPolicyUpdate(BaseModel):
@@ -78,8 +94,19 @@ def product_release(release):
         and release.artifact_name.endswith('.exe'))
 
 
+def qualification_evidence_issue(qualification, release):
+    code = qualification.evidence_code
+    if code == 'lab_native0_sensor_source_verified':
+        return 'lab_only'
+    release_version = version(release.version)
+    if release_version and release_version >= SUPPORT_QUALIFICATION_FROM and code != SUPPORT_QUALIFICATION_EVIDENCE:
+        return 'support_required'
+    return None
+
+
 def valid_qualification(qualification, release, now):
-    return bool(qualification and qualification.sha256 == release.sha256
+    return bool(qualification and version(release.version) and qualification.sha256 == release.sha256
+        and qualification_evidence_issue(qualification, release) is None
         and qualification.source_core and qualification.source_msi_sha256 and has_windows_profile(qualification)
         and utc(qualification.qualified_at) <= now <= utc(qualification.expires_at))
 
@@ -127,6 +154,29 @@ async def qualifications(session, release_id, *, now):
     return [row for row in await qualification_records(session, release_id) if valid_qualification(row, release, now)]
 
 
+async def require_healthy_support(session, job, now):
+    support = await session.scalar(select(SupportAccess).where(
+        SupportAccess.device_id == job.device_id, SupportAccess.platform == WINDOWS
+    ).with_for_update().execution_options(populate_existing=True))
+    if support is None:
+        raise SupportQualificationRequired('Fresh independent Windows Support Access required')
+    reset = await session.scalar(select(AuditEvent.id).where(
+        AuditEvent.object_kind == 'support_access', AuditEvent.object_identifier == str(support.id),
+        AuditEvent.action.in_(('support_access.registration_reset_authorized',
+                               'support_access.registration_reset_consumed')),
+        AuditEvent.created_at >= job.started_at).limit(1))
+    if reset is not None:
+        raise SupportQualificationRequired('Support registration was manually reset during the canary', manually_reset=True)
+    if (not support.installed or support.revoked_at is not None or support.reset_registration_allowed
+            or support.last_error_code is not None
+            or (version(support.component_version) or ()) < MIN_QUALIFIED_SUPPORT_VERSION
+            or support.reported_at is None or utc(support.reported_at) < utc(job.finished_at)
+            or not -timedelta(seconds=30) <= now - utc(support.reported_at) <= timedelta(seconds=90)
+            or not await source_active(session, support, now)):
+        raise SupportQualificationRequired('Fresh independent Windows Support Access required')
+    return support
+
+
 async def qualify_release(session, release_id, evidence_assignment_id, *, actor, request_id, now=None):
     """Qualify an exact full target and persisted source profile after native proof.
 
@@ -141,6 +191,10 @@ async def qualify_release(session, release_id, evidence_assignment_id, *, actor,
             or job.release_id != release_id or job.status != 'applied' or job.finished_at is None
             or not timedelta(0) <= now - utc(job.finished_at) <= timedelta(days=1)):
         raise SetupConflict('Fresh applied native evidence required')
+    release_version = version(release.version)
+    requires_support = release_version >= SUPPORT_QUALIFICATION_FROM
+    if requires_support:
+        await lock_device(session, job.device_id)
     source_foundation, source_core = version(job.source_foundation_version), version(job.source_core_version)
     if (job.source_client_version not in PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS or source_foundation is None or source_core is None
             or not job.source_msi_sha256
@@ -177,6 +231,7 @@ async def qualify_release(session, release_id, evidence_assignment_id, *, actor,
             or not -timedelta(seconds=30) <= now-utc(health.received_at) <= timedelta(seconds=150)
             or not -timedelta(seconds=30) <= now-utc(health.user_sensor_last_seen_at) <= timedelta(seconds=150)):
         raise SetupConflict('Fresh active user sensor health required')
+    support = await require_healthy_support(session, job, now) if requires_support else None
     prep = await session.scalar(select(SetupPreparation).where(
         SetupPreparation.assignment_id == job.id, SetupPreparation.device_id == job.device_id,
         SetupPreparation.release_id == release_id))
@@ -215,7 +270,8 @@ async def qualify_release(session, release_id, evidence_assignment_id, *, actor,
         session.add(row)
     row.evidence_assignment_id = job.id
     row.qualified_at, row.expires_at = now, now + timedelta(days=30)
-    row.qualified_by, row.evidence_code = str(actor), 'native0_sensor_source_verified'
+    row.qualified_by = str(actor)
+    row.evidence_code = windows_qualification_evidence_code(release_version)
     await session.flush()
     await append_audit_event(session, actor_kind='operator', actor_identifier=str(actor),
         action='setup_updates.fleet_release_qualified', object_kind='setup_fleet_qualification',
@@ -223,7 +279,9 @@ async def qualify_release(session, release_id, evidence_assignment_id, *, actor,
         details={'release_id': str(release_id), 'sha256': release.sha256,
             'source_foundation': row.source_foundation, 'evidence_assignment_id': str(job.id),
             'source_core': row.source_core, 'source_msi_sha256': row.source_msi_sha256,
-            'windows_edition': row.windows_edition, 'windows_build': row.windows_build})
+            'windows_edition': row.windows_edition, 'windows_build': row.windows_build,
+            **({'support_component_version': support.component_version,
+                'support_reported_at': utc(support.reported_at).isoformat()} if support is not None else {})})
     return row
 
 

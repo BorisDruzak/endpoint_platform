@@ -19,11 +19,15 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from endpoint_contracts.setup_qualification import SUPPORT_QUALIFICATION_FROM
 from endpoint_server.audit.service import append_audit_event
 from endpoint_server.console.installer import _sha256
 from endpoint_server.db.models import WindowsSetupRelease
 from endpoint_server.db.session import create_session_provider
 from endpoint_server.enrollment.default_campaign import include_windows_release
+from endpoint_server.setup_updates.models import SetupAssignment, SetupFleetQualification, SetupRelease
+from endpoint_server.setup_updates.policy import valid_qualification, version
+from endpoint_server.setup_updates.service import now_utc
 
 
 _VERSION_RE = r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$"
@@ -85,9 +89,62 @@ def validate_release_inputs(sidecar: Path, setup: Path, msi: Path, msi_manifest:
     return metadata
 
 
+async def _require_promotion_qualification(session, candidate: WindowsSetupRelease,
+        qualification_id: UUID | None, *, lock: bool) -> tuple[SetupRelease, SetupFleetQualification]:
+    if qualification_id is None:
+        raise ValueError('An active native Setup qualification is required to promote a hidden candidate')
+    query = (
+        select(SetupFleetQualification, SetupRelease, SetupAssignment)
+        .join(SetupRelease, SetupRelease.id == SetupFleetQualification.release_id)
+        .join(SetupAssignment, SetupAssignment.id == SetupFleetQualification.evidence_assignment_id)
+        .where(SetupFleetQualification.id == qualification_id)
+    )
+    if lock:
+        query = query.with_for_update(of=(SetupFleetQualification, SetupAssignment))
+    proof = (await session.execute(query)).one_or_none()
+    if proof is None:
+        raise ValueError('Native Setup qualification was not found in this provider')
+    qualification, target, assignment = proof
+    if (not valid_qualification(qualification, target, now_utc())
+            or (target.artifact_name, target.sha256, target.version, target.msi_sha256, target.source_revision) != (
+                candidate.filename, candidate.setup_sha256, candidate.agent_version,
+                candidate.msi_sha256, candidate.msi_source_commit)
+            or assignment.release_id != target.id or assignment.status != 'applied'
+            or assignment.finished_at is None or assignment.attempt_id is None
+            or assignment.source_foundation_version != qualification.source_foundation):
+        raise ValueError('An active qualification for this exact Setup and its applied native source is required')
+    return target, qualification
+
+
+def _require_matching_metadata(existing: WindowsSetupRelease, metadata: SetupSidecar) -> None:
+    if any(getattr(existing, name) != value for name, value in
+           metadata.model_dump(exclude={'schema_version'}).items()):
+        raise ValueError('release version already has different immutable metadata or digest')
+
+
+def _verify_stored_setup(root: Path, release: WindowsSetupRelease, size: int | None) -> None:
+    artifact = root / release.filename
+    if (not artifact.is_file() or artifact.is_symlink() or (size is not None and artifact.stat().st_size != size)
+            or _sha256(artifact) != release.setup_sha256):
+        raise ValueError('Stored Setup artifact differs from the registered release')
+
+
+async def _validate_promotion(session, release, root, qualification_id, *, lock):
+    if release.retired_at is not None:
+        raise ValueError('A retired installer cannot be promoted')
+    target, qualification = await _require_promotion_qualification(session, release, qualification_id, lock=lock)
+    _verify_stored_setup(root, release, target.size)
+    return now_utc(qualification.expires_at)
+
+
 async def register_release(metadata: SetupSidecar, setup: Path, *, database_url: str, artifact_root: Path,
         default_campaign_id: UUID | None = None, include_in_auto_campaign: bool = True,
-        candidate_only: bool = False) -> WindowsSetupRelease:
+        candidate_only: bool = False, promotion_qualification_id: UUID | None = None) -> WindowsSetupRelease:
+    if candidate_only and promotion_qualification_id is not None:
+        raise ValueError('Candidate registration cannot request promotion')
+    requires_native_qualification = max(
+        version(metadata.version) or (), version(metadata.agent_version) or (),
+    ) >= SUPPORT_QUALIFICATION_FROM
     if candidate_only and (
         metadata.product_code is None or metadata.authenticode_status != 'valid'
         or metadata.msi_authenticode_status != 'valid' or not metadata.authenticode_publisher
@@ -103,17 +160,27 @@ async def register_release(metadata: SetupSidecar, setup: Path, *, database_url:
             existing = await session.scalar(select(WindowsSetupRelease).where(
                 WindowsSetupRelease.version == metadata.version).with_for_update())
             if existing is not None:
-                if any(getattr(existing, name) != value for name, value in
-                       metadata.model_dump(exclude={'schema_version'}).items()):
-                    raise ValueError("release version already has different immutable metadata or digest")
+                _require_matching_metadata(existing, metadata)
+                promoting = not candidate_only and not existing.download_published
+                expires = None
+                if (promoting and requires_native_qualification) or promotion_qualification_id is not None:
+                    expires = await _validate_promotion(session, existing, root, promotion_qualification_id, lock=True)
+                elif not candidate_only:
+                    _verify_stored_setup(root, existing, None)
                 if include_in_auto_campaign:
                     await include_windows_release(session, existing, campaign_id=default_campaign_id)
-                if not candidate_only and not existing.download_published:
+                if expires is not None and now_utc() > expires:
+                    raise ValueError('Native Setup qualification expired during publication')
+                if promoting:
                     existing.download_published = True
                     await _audit_publication(session, existing, 'windows_setup_release.download_published',
-                                             include_in_auto_campaign=include_in_auto_campaign)
+                        include_in_auto_campaign=include_in_auto_campaign, qualification_id=promotion_qualification_id)
                 await session.commit()
                 return existing
+            if promotion_qualification_id is not None:
+                raise ValueError('Promotion requires an existing installer candidate')
+            if not candidate_only and requires_native_qualification:
+                raise ValueError('Register this Setup as a hidden candidate first')
             target = root / metadata.filename
             if target.exists():
                 if not target.is_file() or target.is_symlink() or _sha256(target) != metadata.setup_sha256:
@@ -152,7 +219,7 @@ async def register_release(metadata: SetupSidecar, setup: Path, *, database_url:
 
 
 async def _audit_publication(session, release: WindowsSetupRelease, action: str, *,
-                             include_in_auto_campaign: bool) -> None:
+                             include_in_auto_campaign: bool, qualification_id: UUID | None = None) -> None:
     await append_audit_event(session, actor_kind='operator', actor_identifier='windows-release-publisher',
         action=action, object_kind='windows_setup_release', object_identifier=str(release.id),
         request_id=f'publish-{release.id}', details={
@@ -160,6 +227,7 @@ async def _audit_publication(session, release: WindowsSetupRelease, action: str,
             'setup_sha256': release.setup_sha256, 'msi_sha256': release.msi_sha256,
             'source_commit': release.source_commit, 'msi_source_commit': release.msi_source_commit,
             'product_code': release.product_code, 'include_in_auto_campaign': include_in_auto_campaign,
+            **({'qualification_id': str(qualification_id)} if qualification_id is not None else {}),
         })
 
 
@@ -173,18 +241,20 @@ def main() -> int:
     parser.add_argument('--default-campaign-id', type=UUID)
     parser.add_argument('--candidate-only', action='store_true',
         help='Register trusted native proof and default AUTO eligibility without primary download publication')
+    parser.add_argument('--promotion-qualification-id', type=UUID,
+        help='Current provider qualification required to promote an existing hidden installer')
     parser.add_argument('--without-auto-enrollment', action='store_true',
         help='Explicit diagnostic publication exception; published releases normally join the default campaign')
     args = parser.parse_args()
     metadata = validate_release_inputs(args.sidecar, args.setup, args.msi, args.msi_manifest, args.expected_publisher,
-                                      candidate_only=args.candidate_only)
+                                      candidate_only=args.candidate_only or args.promotion_qualification_id is not None)
     database_url = os.environ.get("DATABASE_URL", "")
     artifact_root = os.environ.get("ARTIFACT_ROOT", "")
     if not database_url or not artifact_root:
         raise ValueError("DATABASE_URL and ARTIFACT_ROOT are required")
     release = asyncio.run(register_release(metadata, args.setup, database_url=database_url, artifact_root=Path(artifact_root),
         default_campaign_id=args.default_campaign_id, include_in_auto_campaign=not args.without_auto_enrollment,
-        candidate_only=args.candidate_only))
+        candidate_only=args.candidate_only, promotion_qualification_id=args.promotion_qualification_id))
     print(f"registered Windows Setup release {release.version} ({release.id})")
     return 0
 
