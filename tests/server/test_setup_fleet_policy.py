@@ -505,7 +505,6 @@ def test_core_only_build_is_not_a_full_setup_target_even_if_number_is_newer():
 @pytest.mark.parametrize(('source', 'target', 'client_version'), [
     ('3.2.158', '3.2.169', '1.0.14'),
     ('3.2.236', '3.2.237', '1.0.14'),
-    ('3.2.287', '3.2.290', '1.0.16'),
 ])
 async def test_qualified_client_accepts_direct_native_proof_without_enabling_fleet(db, fleet, source, target, client_version):
     from endpoint_server.setup_updates.models import SetupClientPresence, SetupPreparation
@@ -522,6 +521,72 @@ async def test_qualified_client_accepts_direct_native_proof_without_enabling_fle
     qualification = await qualify_release(db, release.id, job.id, actor='test-admin', request_id='direct', now=NOW)
     assert qualification.source_foundation == source
     assert qualification.sha256 == release.sha256 and qualification.evidence_assignment_id == job.id
+    assert policy.enabled is False
+
+
+@pytest.mark.parametrize('support_state', [
+    'missing', 'stale', 'before_completion', 'obsolete', 'failed', 'revoked',
+    'credential_revoked', 'manual_reset', 'pending_reset', 'disabled_healthy',
+])
+async def test_setup_290_direct_qualification_requires_fresh_independent_support(db, fleet, support_state):
+    from endpoint_contracts.setup_qualification import SUPPORT_QUALIFICATION_EVIDENCE
+    from endpoint_server.audit.service import append_audit_event
+    from endpoint_server.db.models import DeviceCredential
+    from endpoint_server.setup_updates.models import SetupClientPresence, SetupPreparation
+    from endpoint_server.setup_updates.policy import qualifications, SupportQualificationRequired
+    from endpoint_server.support_access.models import SupportAccess
+
+    async with db.bind.begin() as conn:
+        await conn.run_sync(lambda c: SupportAccess.__table__.create(c, checkfirst=True))
+    device, release, policy, _ = fleet
+    release.version = '3.2.290'
+    policy.enabled = False
+    job, _ = await qualification_evidence(db, fleet)
+    preparation = await db.scalar(select(SetupPreparation).where(SetupPreparation.assignment_id == job.id))
+    await db.delete(preparation)
+    job.source_foundation_version = job.source_core_version = '3.2.287'
+    job.source_client_version = '1.0.16'
+    presence = await db.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == device.id))
+    presence.client_version = '1.0.16'
+    if support_state == 'stale':
+        job.started_at = NOW - timedelta(minutes=9)
+        job.finished_at = NOW - timedelta(minutes=5)
+    assert await qualifications(db, release.id, now=NOW) == []
+    if support_state != 'missing':
+        credential = DeviceCredential(id=uuid4(), device_id=device.id,
+            credential_identifier='canary', token_digest='fixture-support-credential',
+            revoked_at=NOW if support_state == 'credential_revoked' else None)
+        db.add(credential)
+        await db.flush()
+        report_time = NOW - {'stale': timedelta(minutes=5), 'before_completion': timedelta(seconds=1)}.get(
+            support_state, timedelta())
+        support = SupportAccess(id=uuid4(), device_id=device.id, source_credential_id=credential.id,
+            tunnel_public_key='fixture-tunnel-key', host_public_key='fixture-host-key', remote_port=32000,
+            component_version='1.1.12' if support_state == 'obsolete' else '1.1.14', enabled=False, installed=True,
+            reported_at=report_time,
+            last_error_code='support_service_not_ready' if support_state == 'failed' else None,
+            revoked_at=NOW if support_state in ('revoked', 'pending_reset') else None,
+            reset_registration_allowed=support_state == 'pending_reset')
+        db.add(support)
+        if support_state in ('manual_reset', 'pending_reset'):
+            await append_audit_event(db, actor_kind='admin', actor_identifier='test-admin',
+                action='support_access.registration_reset_authorized', object_kind='support_access',
+                object_identifier=str(support.id), request_id='reset', details={}, occurred_at=NOW-timedelta(seconds=15))
+        await db.flush()
+    if support_state == 'disabled_healthy':
+        qualification = await qualify_release(db, release.id, job.id, actor='test-admin', request_id='direct', now=NOW)
+        assert qualification.evidence_assignment_id == job.id and qualification.source_foundation == '3.2.287'
+        assert qualification.evidence_code == SUPPORT_QUALIFICATION_EVIDENCE
+        assert await qualifications(db, release.id, now=NOW) == [qualification]
+    else:
+        with pytest.raises(SupportQualificationRequired) as rejected:
+            await qualify_release(db, release.id, job.id, actor='test-admin', request_id='direct', now=NOW)
+        expected = ('windows_support_reset_during_setup' if support_state in ('manual_reset', 'pending_reset')
+                    else 'windows_support_qualification_required')
+        assert rejected.value.code == expected
+        assert await db.scalar(select(SetupFleetQualification).where(
+            SetupFleetQualification.evidence_assignment_id == job.id)) is None
+    assert job.status == 'applied'
     assert policy.enabled is False
 
 
