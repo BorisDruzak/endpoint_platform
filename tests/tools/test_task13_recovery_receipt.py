@@ -14,12 +14,46 @@ from tools.canary.task13_continuation.receipt import publication_ack
 
 pytestmark=pytest.mark.no_db
 
+def read_retained_claim_fixtures(directory, pinned_hashes):
+    """Skip unavailable external evidence and fail on any present changed artifact."""
+    missing = []
+    blobs = {}
+    for name, expected_sha in pinned_hashes.items():
+        path = directory/name
+        assert not path.is_symlink(), f'Historical Task 13 fixture is a symlink: {name}'
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            missing.append(name)
+            continue
+        assert sha256(raw) == expected_sha, f'Historical Task 13 fixture SHA-256 mismatch: {name}'
+        blobs[name] = raw
+    if missing:
+        pytest.skip(f'Private Task 13 historical claim fixture unavailable: {", ".join(missing)}')
+    return blobs
+
+
+def test_external_claim_fixture_skips_missing_but_rejects_wrong_bytes(tmp_path):
+    raw = b'inert diagnostic fixture, not a receipt'
+    expected = {'first.fixture': sha256(raw), 'second.fixture': sha256(raw)}
+    (tmp_path/'first.fixture').write_bytes(raw)
+    with pytest.raises(pytest.skip.Exception, match='second.fixture'):
+        read_retained_claim_fixtures(tmp_path, expected)
+    (tmp_path/'first.fixture').write_bytes(b'changed inert fixture')
+    with pytest.raises(AssertionError, match='SHA-256.*first.fixture'):
+        read_retained_claim_fixtures(tmp_path, expected)
+    (tmp_path/'first.fixture').write_bytes(raw)
+    (tmp_path/'second.fixture').write_bytes(raw)
+    assert read_retained_claim_fixtures(tmp_path, expected) == dict.fromkeys(expected, raw)
+
+
 @pytest.fixture
 def recovery_case(evidence_case,monkeypatch):
     p,c,e=evidence_case
     control=Path.home()/'.codex/task-evidence/task13-command-transport-review-20261011-c/control.json'
     if not control.exists():pytest.skip('private original immutable binding input')
     original=parse_json(control.read_bytes())['original_binding'];original_root=Path(parse_json(control.read_bytes())['original_root'])
+    claims = read_retained_claim_fixtures(original_root/'continuation-v1-claims', OLD_CLAIMS)
     p.root=original_root
     p.binding=original;p.plan['run_id']=original['original_run_id'];c['original']=original
     for n in ('preflight','postflight'):
@@ -48,7 +82,7 @@ def recovery_case(evidence_case,monkeypatch):
         capsule_sha256=digest(c),preflight_sha256=digest(e['preflight']))
     e.pop('dispatch_claim');e.update(schema='task13_recovery_execution_evidence_v1',source_closure_sha256=digest(c['source_closure']),
         recovery_history=h,recovery_launch_slot=launch,recovery_dispatch_slot=dispatch,recovery_authorization=request,admission_gate=gate,
-        historical_consumed_claims={n:base64.b64encode((original_root/'continuation-v1-claims'/n).read_bytes()).decode() for n in OLD_CLAIMS},
+        historical_consumed_claims={n:base64.b64encode(raw).decode() for n,raw in claims.items()},
         launch_capsule=parent,launch_preflight=launch_preflight,preclaim_preflight=copy.deepcopy(e['preflight']))
     monkeypatch.setattr('tools.canary.task13_continuation.recovery_receipt.validate_state',lambda *args:None)
     return p,c,e
