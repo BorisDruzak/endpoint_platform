@@ -1354,6 +1354,43 @@
       "after": "3.2.289",
       "bound_at": "2026-11-30T07:40:15.596529+00:00",
       "build_revision": "c212bcb703b4656848299fd62cecf7d4deb16269",
+      "candidates": {
+        "windows": {
+          "artifacts": {
+            "manifest": {
+              "filename": "EndpointAgentSetup-3.2.290-x64.release.json",
+              "sha256": "296bdb95a07ffc8ddb82517484663e102303aa444f1b65b76f6f46b2c064fbdd",
+              "size": 730
+            },
+            "msi": {
+              "filename": "EndpointAgent-3.2.290-x64.msi",
+              "sha256": "cc572d641f64b67b2aa320aa5eafca2bd2554c8b48a669809cf445ee72002400",
+              "size": 147300352
+            },
+            "msi_manifest": {
+              "filename": "EndpointAgent-3.2.290-x64.release.json",
+              "sha256": "416ce940a4bb97faa05ff188155ba6c3be666f3c0249b5c95c8f64003a49b861",
+              "size": 366
+            },
+            "setup": {
+              "filename": "EndpointAgentSetup-3.2.290-x64.exe",
+              "sha256": "2c88f4c86f432c3b24c9993c449ade88c748fa76573b288206cd73d8a2951e22",
+              "size": 194800712
+            }
+          },
+          "build_receipt_sha256": "a34bf9dfff873ad5754504ef057424de426aa1ef256567c6ce30a22453a37c56",
+          "build_revision": "c212bcb703b4656848299fd62cecf7d4deb16269",
+          "evidence": "artifact_fingerprints",
+          "msi_source_revision": "c212bcb703b4656848299fd62cecf7d4deb16269",
+          "platform": "windows",
+          "product_code": "{4649A858-0D2E-4542-BA07-CA88E3D44FF6}",
+          "publisher": "CN=Endpoint Platform Code Signing, OU=IT, O=Sosnadmin, L=Sosnovsky, S=Chelyabinsk, C=RU",
+          "recorded_at": "2026-11-30T07:47:41.079968+00:00",
+          "request_id": "1bb7f067-4533-498e-b2b7-e8570153d74e",
+          "state": "candidate",
+          "version": "3.2.290"
+        }
+      },
       "inventories": {
         "production": {
           "observed_at": "2026-11-30T07:34:54.318839+00:00",
