@@ -18,6 +18,7 @@ $releases = @{
     }
     '3.2.277' = @{
         msi = '1a611f6b6435d5cc644490af59ba6fcc8e70342bb1a0000651da75c5ee7c3f82'
+        msi_tree = 'c0d0ecbf1052d034cc61595a05dda4f0b0ed8ecc61e140874d68c43f2fdd43c8'
         product = '{16571AA2-8CEE-4DEA-B5F6-E137E862B17E}'
         revision = 'ca68540ebf91a41cdb510e0727eaeef7e3b1e02b'
         core = '04daaddf83dc00055491fa58ff2f474c718fe6649924df0e5bdb7ea8a216ca34'
@@ -147,7 +148,7 @@ function Get-InventoryTreeDigest($Entries) {
     Get-TextDigest $text.ToString()
 }
 
-function Assert-RetainedRuntimeTrees($Expected, $Binding) {
+function Assert-RetainedRuntimeTrees($Expected, $MsiTree, $CandidateTree) {
     $path = Join-Path $agent ("versions\{0}\endpoint-update-manifest.json" -f $Expected.version)
     $manifest = Read-Fact $path 4194304
     Assert-FactFields $manifest @('schema_version','version','source_revision','files')
@@ -166,15 +167,77 @@ function Assert-RetainedRuntimeTrees($Expected, $Binding) {
         $entries[$item.path] = $item
     }
     if ('pc_agent.exe' -cnotin $entries.Keys -or $entries.ContainsKey('endpoint_agent_core.exe') -or
-        (Get-InventoryTreeDigest $entries) -cne $Binding.candidate_tree_sha256) {
+        ($null -ne $CandidateTree -and (Get-InventoryTreeDigest $entries) -cne $CandidateTree)) {
         throw 'lab_source_native_state_active'
     }
     # The MSI's signed original inventory uses the embedded executable name.
     $entries['endpoint_agent_core.exe'] = $entries['pc_agent.exe']
     $entries.Remove('pc_agent.exe')
-    if ((Get-InventoryTreeDigest $entries) -cne $Binding.new_release.initial_runtime_tree_sha256) {
+    if ((Get-InventoryTreeDigest $entries) -cne $MsiTree) {
         throw 'lab_source_native_state_active'
     }
+}
+
+function Assert-StandaloneStock277($Expected, $Barrier, $ReadyDigest, $Successor, $StageOperation) {
+    $lifecycle = Read-Fact (Join-Path $state 'standalone-lifecycle.json') 4096
+    Assert-FactFields $lifecycle @('schema_version','transaction_id','operation','package',
+        'previous_upgrade_id','previous_ready_sha256','receipt_sha256')
+    $package = $lifecycle.package
+    Assert-FactFields $package @('schema_version','version','source_revision','package_sha256',
+        'product_code','initial_runtime_tree_sha256')
+    if (!(Test-NativeInteger $lifecycle.schema_version) -or $lifecycle.schema_version -ne 1 -or
+        !(Test-NativeUuid $lifecycle.transaction_id) -or $lifecycle.operation -cne 'install' -or
+        $lifecycle.previous_upgrade_id -cne $Barrier.upgrade_id -or
+        $lifecycle.previous_ready_sha256 -cne $ReadyDigest -or
+        $package.schema_version -cne 'endpoint_windows_release_v1' -or $package.version -cne $Expected.version -or
+        $package.package_sha256 -cne $Expected.msi -or $package.product_code -cne $Expected.product -or
+        $package.source_revision -cne $Expected.revision -or
+        $package.initial_runtime_tree_sha256 -cne $Expected.msi_tree) {
+        throw 'lab_source_native_state_active'
+    }
+    $receipt = Read-Fact (Join-Path $state ("transactions\{0}\completed.json" -f $lifecycle.transaction_id)) 16384 -WithDigest
+    $completed = $receipt.value
+    Assert-FactFields $completed @('schema_version','transaction_id','phase','operation','package',
+        'selected','previous','service_states','service_startup','startup_restored','sequence','helpers')
+    Assert-FactFields $completed.package @('sha256','product_code','package_code','version','source_revision')
+    $journal = Read-Fact (Join-Path $state 'installation-events\journal.json') 4194304
+    if ($receipt.digest -cne $lifecycle.receipt_sha256 -or !(Test-NativeInteger $completed.schema_version) -or
+        $completed.schema_version -ne 1 -or $completed.transaction_id -cne $lifecycle.transaction_id -or
+        $completed.operation -cne 'install' -or $completed.phase -cne 'complete' -or
+        $completed.startup_restored -isnot [bool] -or !$completed.startup_restored -or
+        $completed.package.sha256 -cne $Expected.msi -or $completed.package.version -cne $Expected.version -or
+        $completed.package.product_code -cne $Expected.product -or $completed.package.source_revision -cne $Expected.revision -or
+        !$journal.facts -or $journal.facts.Count -lt 3 -or $journal.facts.Count -gt 4096 -or
+        @($journal.facts)[-1].transaction_id -cne $lifecycle.transaction_id) {
+        throw 'lab_source_native_state_active'
+    }
+    $installed290, $removed290, $installed277 = @($journal.facts)[-3..-1]
+    if ($installed290.transaction_id -cne $Barrier.new_transaction_id -or
+        $installed290.transaction_id -cne $StageOperation -or
+        $removed290.event.previous_event_id -cne $installed290.event.event_id -or
+        $installed277.event.previous_event_id -cne $removed290.event.event_id -or
+        $removed290.event.sequence -ne ($installed290.event.sequence + 1) -or
+        $installed277.event.sequence -ne ($removed290.event.sequence + 1) -or
+        $removed290.event.cleanup.support -cne 'complete' -or $removed290.event.cleanup.browser -cne 'complete') {
+        throw 'lab_source_native_state_active'
+    }
+    foreach ($fact in @($installed290, $removed290)) {
+        $action = if ($fact -eq $installed290) { 'installed' } else { 'removed' }
+        $event = $fact.event
+        $ack = $fact.ack
+        if ($fact.delivery -cne 'delivered' -or $event.action -cne $action -or $ack.state -cne $action -or
+            $event.native.exit_code -ne 0 -or $event.native.version -cne $Successor.version -or
+            $event.native.msi_sha256 -cne $Successor.msi -or $event.native.product_code -cne $Successor.product -or
+            $event.native.source_revision -cne $Successor.revision -or !(Test-NativeUuid $event.event_id) -or
+            $event.device_id -cne $installed277.event.device_id -or $event.generation_id -cne $installed277.event.generation_id -or
+            $ack.device_id -cne $event.device_id -or $ack.generation_id -cne $event.generation_id -or
+            $ack.event_id -cne $event.event_id -or $ack.sequence -ne $event.sequence -or !$ack.received_at) {
+            throw 'lab_source_native_state_active'
+        }
+    }
+    # The main collection separately verifies the current delivered ACK and live Core.
+    # Recheck the installed MSI inventory against the protected package receipt.
+    Assert-RetainedRuntimeTrees $Expected $package.initial_runtime_tree_sha256 $null
 }
 
 function Assert-CompletedStock277($Expected) {
@@ -186,8 +249,19 @@ function Assert-CompletedStock277($Expected) {
     if (!(Test-NativeInteger $barrier.schema_version) -or $barrier.schema_version -ne 1 -or
         !(Test-NativeUuid $barrier.upgrade_id) -or !(Test-NativeUuid $barrier.new_transaction_id) -or
         $barrier.old_package_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
-        $barrier.old_package_sha256 -ceq $Expected.msi -or $barrier.new_package_sha256 -cne $Expected.msi) {
+        $barrier.old_package_sha256 -ceq $Expected.msi) {
         throw 'lab_source_native_state_active'
+    }
+    $standalone = $barrier.new_package_sha256 -cne $Expected.msi
+    $successorRelease = $Expected
+    if ($standalone) {
+        # Reviewed MSI and normalized Core inventories from the exact signed Lab media.
+        if ($barrier.old_package_sha256 -cne 'f4c3184c53a3f09637e2b9cc056b95787e1029e01f5343783879c8c204a76a24' -or
+            $barrier.new_package_sha256 -cne 'cc572d641f64b67b2aa320aa5eafca2bd2554c8b48a669809cf445ee72002400') {
+            throw 'lab_source_native_state_active'
+        }
+        $successorRelease = @{version='3.2.290'; msi=$barrier.new_package_sha256;
+            product='{4649A858-0D2E-4542-BA07-CA88E3D44FF6}'; revision='c212bcb703b4656848299fd62cecf7d4deb16269'}
     }
     $history = Join-Path $state ("upgrade-history\{0}" -f $barrier.upgrade_id)
     $historicalBarrier = Read-Fact (Join-Path $history 'barrier.json') 4096
@@ -206,8 +280,8 @@ function Assert-CompletedStock277($Expected) {
         }
     }
     if ($ready.phase -cne 'ready' -or $complete.ready_sha256 -cne $readyFile.digest -or
-        $ready.successor_product_code -cne $Expected.product -or $complete.successor_product_code -cne $Expected.product -or
-        $ready.source_revision -cne $Expected.revision -or $complete.source_revision -cne $Expected.revision) {
+        $ready.successor_product_code -cne $successorRelease.product -or $complete.successor_product_code -cne $successorRelease.product -or
+        $ready.source_revision -cne $successorRelease.revision -or $complete.source_revision -cne $successorRelease.revision) {
         throw 'lab_source_native_state_active'
     }
 
@@ -236,15 +310,26 @@ function Assert-CompletedStock277($Expected) {
         !(Test-NativeInteger $request.created_ns) -or
         $request.binding_sha256 -cne $stage.binding_sha256 -or
         $binding.old_release.package_sha256 -cne $barrier.old_package_sha256 -or
-        $binding.new_release.package_sha256 -cne $Expected.msi -or $binding.new_release.product_code -cne $Expected.product -or
-        $binding.new_release.version -cne $Expected.version -or $binding.candidate_version -cne $Expected.version -or
-        $binding.new_release.source_revision -cne $Expected.revision -or $binding.candidate_source_revision -cne $Expected.revision) {
+        $binding.new_release.package_sha256 -cne $successorRelease.msi -or $binding.new_release.product_code -cne $successorRelease.product -or
+        $binding.new_release.version -cne $successorRelease.version -or $binding.candidate_version -cne $successorRelease.version -or
+        $binding.new_release.source_revision -cne $successorRelease.revision -or $binding.candidate_source_revision -cne $successorRelease.revision) {
         throw 'lab_source_native_state_active'
     }
     if ($stage.binding_sha256 -cne (Get-TextDigest (ConvertTo-CanonicalBinding $binding))) {
         throw 'lab_source_native_state_active'
     }
-    Assert-RetainedRuntimeTrees $Expected $binding
+    if ($standalone) {
+        if ($binding.old_release.version -cne '3.2.287' -or
+            $binding.old_release.product_code -cne '{F5C295CF-2C9D-4CD5-8C52-73DD84946FC2}' -or
+            $binding.old_release.source_revision -cne '2dfb0be749b4e3fdc18b7749e1d1b3895963bc12' -or
+            $binding.candidate_tree_sha256 -cne '60780e11de8e5900700013f0f6d445a7d6bb9019ce0daea26621cd8cbe9a4cef' -or
+            $binding.new_release.initial_runtime_tree_sha256 -cne '98dd3389b9e89451f2a92a814fcb188ae3685a4596d8f6ee633e7c89f9a9d5c8') {
+            throw 'lab_source_native_state_active'
+        }
+        Assert-StandaloneStock277 $Expected $barrier $readyFile.digest $successorRelease $binding.operation_id
+    } else {
+        Assert-RetainedRuntimeTrees $Expected $binding.new_release.initial_runtime_tree_sha256 $binding.candidate_tree_sha256
+    }
 
     Assert-FactFields $stage.owner @('pid','created','hash','sid','elevated')
     $owner = $stage.owner
@@ -269,7 +354,7 @@ function Assert-IdleNativeState($Expected) {
         throw 'lab_source_native_state_active'
     }
     $markers = @('upgrade.json', 'upgrade-history', 'staged-trial-request.json',
-        'staged-update.json', 'staged-update-recovery.json')
+        'staged-update.json', 'staged-update-recovery.json', 'standalone-lifecycle.json')
     if ($markers | Where-Object { Test-Path -LiteralPath (Join-Path $state $_) } | Select-Object -First 1) {
         if ($Expected.version -cne '3.2.277') { throw 'lab_source_native_state_active' }
         try { Assert-CompletedStock277 $Expected } catch {

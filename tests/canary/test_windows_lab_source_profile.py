@@ -140,7 +140,8 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
 @pytest.mark.skipif(not POWERSHELL, reason="Windows PowerShell required")
 @pytest.mark.parametrize("fault", [None, "active", "missing_complete", "changed_ready", "unrelated_request",
     "unrelated_stage", "changed_binding", "different_copy", "native_hold", "wrong_successor",
-    "candidate_tree", "msi_tree", "live_owner", "child_transaction"])
+    "candidate_tree", "msi_tree", "live_owner", "child_transaction", "standalone", "standalone_missing",
+    "standalone_unrelated", "standalone_changed", "standalone_bad_tree", "standalone_active", "standalone_wrong_ack", "standalone_unlinked_ack", "standalone_unrelated_stage"])
 def test_stock_277_retained_native_records_require_exact_completed_chain(tmp_path, fault):
     state = tmp_path / "installer-state"
     state.mkdir()
@@ -212,6 +213,71 @@ def test_stock_277_retained_native_records_require_exact_completed_chain(tmp_pat
         child.mkdir(parents=True)
         write(child / "transaction.json", {})
 
+    historical = fault == "standalone" or (fault or "").startswith("standalone_")
+    if historical:
+        msi290 = "cc572d641f64b67b2aa320aa5eafca2bd2554c8b48a669809cf445ee72002400"
+        rev290 = "c212bcb703b4656848299fd62cecf7d4deb16269"
+        product290 = "{4649A858-0D2E-4542-BA07-CA88E3D44FF6}"
+        msi287 = "f4c3184c53a3f09637e2b9cc056b95787e1029e01f5343783879c8c204a76a24"
+        barrier.update(old_package_sha256=msi287, new_package_sha256=msi290)
+        write(state / "upgrade.json", barrier)
+        write(history / "barrier.json", barrier)
+        ready_hash = write(history / "ready.json", dict(barrier, successor_product_code=product290,
+            source_revision=rev290, phase="ready"))
+        write(history / "complete.json", dict(barrier, successor_product_code=product290,
+            source_revision=rev290, ready_sha256=ready_hash))
+        new.update(version="3.2.290", source_revision=rev290, package_sha256=msi290, product_code=product290,
+            initial_runtime_tree_sha256="98dd3389b9e89451f2a92a814fcb188ae3685a4596d8f6ee633e7c89f9a9d5c8")
+        old.update(version="3.2.287", source_revision="2dfb0be749b4e3fdc18b7749e1d1b3895963bc12",
+            package_sha256=msi287, product_code="{F5C295CF-2C9D-4CD5-8C52-73DD84946FC2}")
+        binding.update(operation_id=str(uuid4()) if fault == "standalone_unrelated_stage" else barrier["new_transaction_id"],
+            candidate_version="3.2.290", candidate_source_revision=rev290,
+            candidate_tree_sha256="60780e11de8e5900700013f0f6d445a7d6bb9019ce0daea26621cd8cbe9a4cef")
+        if fault == "standalone_bad_tree":
+            binding["candidate_tree_sha256"] = "8"*64
+        digest = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        stage.update(binding_sha256=digest)
+        write(state / "staged-update.json", stage)
+        write(state / "staged-update-recovery.json", stage)
+        write(state / "staged-trial-request.json", dict(operation_id=binding["operation_id"],
+            attempt_id=stage["attempt_id"], binding_sha256=digest, created_ns=987654321))
+        package = dict(new, version="3.2.277", source_revision=revision, product_code=product,
+            package_sha256="2"*64, initial_runtime_tree_sha256=tree_hash(True))
+        transaction = str(uuid4())
+        completed = state / "transactions" / transaction / "completed.json"
+        completed.parent.mkdir(parents=True)
+        receipt_hash = write(completed, dict(schema_version=1, transaction_id=transaction, operation="install",
+            phase="complete", startup_restored=True, selected=None, previous=None, service_states={},
+            service_startup={}, sequence=5, helpers={}, package=dict(sha256="2"*64, version="3.2.277",
+                package_code="{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}",
+                source_revision=revision, product_code=product)))
+        if fault != "standalone_missing":
+            write(state / "standalone-lifecycle.json", dict(schema_version=1, transaction_id=transaction,
+                operation="install", package=package, previous_upgrade_id=barrier["upgrade_id"],
+                previous_ready_sha256="f"*64 if fault == "standalone_unrelated" else ready_hash,
+                receipt_sha256=receipt_hash))
+        if fault == "standalone_changed":
+            completed.write_bytes(completed.read_bytes() + b" ")
+        if fault == "standalone_active":
+            write(state / "transaction.json", {})
+        journal = state / "installation-events" / "journal.json"
+        journal.parent.mkdir()
+        device, generation, install_event, removal_event = (str(uuid4()) for _ in range(4))
+        previous_facts = []
+        for action, sequence, event_id, predecessor, tx in (
+            ("installed", 4, install_event, str(uuid4()), barrier["new_transaction_id"]),
+            ("removed", 5, removal_event, install_event, str(uuid4())),
+        ):
+            identity = dict(device_id=device, generation_id=generation, event_id=event_id, sequence=sequence)
+            previous_facts.append(dict(transaction_id=tx, delivery="delivered", event=dict(identity, action=action,
+                previous_event_id=predecessor, cleanup=dict(support="complete", browser="complete"), native=dict(
+                    exit_code=0, version="3.2.290", msi_sha256=msi290, product_code=product290, source_revision=rev290)),
+                ack=dict(identity, state=action, received_at="2026-11-30T00:00:00Z")))
+        write(journal, dict(facts=[*previous_facts, dict(
+            transaction_id=str(uuid4()) if fault == "standalone_wrong_ack" else transaction, event=dict(
+                sequence=6, device_id=device, generation_id=generation,
+                previous_event_id=str(uuid4()) if fault == "standalone_unlinked_ack" else removal_event))]))
+
     command = r"""
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -234,7 +300,7 @@ function Get-Process {
 $state = $env:TEST_LAB_STATE
 $agent = $state
 $agentData = $state
-$release = @{version='3.2.277';msi=('2'*64);revision=('3'*40);product=$env:TEST_LAB_PRODUCT}
+$release = @{version='3.2.277';msi=('2'*64);revision=('3'*40);product=$env:TEST_LAB_PRODUCT;msi_tree=$env:TEST_LAB_MSI_TREE}
 try { Assert-IdleNativeState $release }
 catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
 """
@@ -242,9 +308,10 @@ catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
         [POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", command],
         capture_output=True, text=True, timeout=15, check=False,
         env={**os.environ, "TEST_LAB_COLLECTOR": str(SCRIPT), "TEST_LAB_STATE": str(state), "TEST_LAB_FAULT": fault or "",
-            "TEST_LAB_PRODUCT": str(uuid4()) if fault == "wrong_successor" else product},
+            "TEST_LAB_PRODUCT": str(uuid4()) if fault == "wrong_successor" else product, "TEST_LAB_MSI_TREE": tree_hash(True)},
     )
-    assert result.returncode == bool(fault), result.stderr
-    if fault:
+    rejected = fault not in (None, "standalone")
+    assert result.returncode == rejected, result.stderr
+    if rejected:
         assert result.stderr.strip() == "lab_source_native_state_active"
     assert not result.stdout.strip()
