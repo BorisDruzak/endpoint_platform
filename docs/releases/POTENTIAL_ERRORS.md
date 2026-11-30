@@ -15,9 +15,10 @@ outcome or cause (16 of 20 closed by that measure).
 [VM535 recovery and VM543 activity evidence](../verification/2026-11-29-vm535-source-recovery.md)
 
 The .287 release review maps each criterion to its owner and the frozen
-files. The Windows payload passed the artifact checks. Production still
-needs a compatible provider and exact-source Console qualification before
-promotion. [Windows .287 release readiness](../verification/2026-11-29-windows-3.2.287-release-readiness.md)
+files. The Windows payload passed the artifact checks. Production now has
+the compatible provider and the hidden .290 candidate. Exact-source
+qualification of the first production .277 to .290 upgrade remains open.
+See [production preparation and canary evidence](#windows-32290-production-preparation-november-30-2026). [Windows .287 release readiness](../verification/2026-11-29-windows-3.2.287-release-readiness.md)
 
 The [Windows 3.2.287 Lab receipt](../verification/2026-11-29-windows-3.2.287-lab.md)
 records the direct .205 upgrade on a VM491 copy with its paired provider.
@@ -67,6 +68,120 @@ records the follow-up fixes and tests on the signed Windows artifacts.
 
 The [Windows 3.2.282 Lab receipt](../verification/2026-11-28-windows-3.2.282-lab.md)
 records the signed candidate, VM coverage and original incident evidence.
+
+## Windows 3.2.290 production preparation, November 30, 2026
+
+At 10:08:32 UTC production switched from provider `d2a01f9fba95` to
+`1ce85b53b53d5f6bd42c030db11af2a4c4c8e666`. Schema
+`0058_setup_windows_profile` applied successfully. Both the API and worker
+ran the new provider. HTTPS health with the production CA reported a healthy
+database. After the switch 43 fresh WSS connections and 16 new READY
+UserSensor samples were observed. The pre-deployment PostgreSQL dump was
+read through pg_restore and its SHA-256 recorded in the deployment receipt.
+
+The canonical publisher registered the exact signed .290 EXE as hidden native
+release `b082d5ae-1e0c-45e7-bb51-c8426403b321`. Its stored SHA-256 was
+`2c88f4c86f432c3b24c9993c449ade88c748fa76573b288206cd73d8a2951e22`.
+The embedded MSI digest matched the VM548 receipt below. The official
+download required authentication (HTTP 401 without a session). The primary
+download was .277, the AUTO campaign had zero .290 entries, the selected
+device policy remained at revision 24, and there were zero active assignments.
+
+The first authorized production canary is C1-ARHIT-S7, device
+`cb3d5ed1-6d6f-4532-a6d2-8faf8072db90`. Its installed .277 receipt
+(sequence 5) records MSI
+`1a611f6b6435d5cc644490af59ba6fcc8e70342bb1a0000651da75c5ee7c3f82`.
+Core and Foundation both reported .277. Observer 1.0.13 and the existing
+inventory reported only the base build 19045. The Windows edition and full
+build including UBR were unverified. Kerberos WinRM and WMI/DCOM could not
+return the missing facts. The independent Support policy was disabled at
+revision 6 after the previous temporary diagnostic access was closed.
+The VM548 .287 source and its private qualification refer to a different
+transition. There is no production .277 to .290 native result or qualification
+on this card in these receipts. The requested availability of profile checks
+covers all Windows cards. The first installation approval covers this UUID.
+
+The UI-VPN workstation MCP matched inventory asset
+`76665f65-51c3-46a2-8452-4556e4a1038e` to the same Endpoint device UUID.
+Fresh reconciliation `7b110e3b-e032-43a4-9b85-879ceee42630` returned
+`workstations_reconciliation_incomplete`. The directory and DNS observers
+reported a Kerberos error. A read-only check of the asset's OS fields found
+manual values `Windows` and `10`. The only stored OS observations came from
+Endpoint and contained base build 19045 and version 10.0.19045.0. EditionID and UBR were absent for this PC.
+
+Independent review identified a provider compatibility defect. The first
+production backport omitted Observer 1.0.16 from the exact-profile allowlist.
+A .290 hello carrying the actual MSI and Windows profile reproduced HTTP 422,
+and the qualification check rejected the target. Commit
+`e2a688828112c689adeb08d18c2391856ec49c66` accepts the frozen .290 Observer
+contract. Both regression cases and the focused 431-test suite passed.
+The hidden catalog registration alone does not exercise this route.
+
+Sixteen obsolete staging files were restored from the operator archive and
+checked by SHA-256 before removal, reclaiming 1,312,227,328 bytes. After
+native registration the release volume had 10,821,283,840 bytes available.
+Deployment and catalog evidence are in
+`C:/endpoint-platform-wix-build/production-readiness-290/provider-release-report.md`
+and `production-native-290-registration-receipt.txt`.
+
+At 10:26:56 UTC the signed-in production Console served the hidden candidate.
+The workstation verified all 194,800,712 downloaded bytes against the exact
+Lab EXE SHA-256 above. Windows reported a valid Authenticode signature for
+Endpoint Platform Code Signing and a timestamp. See
+`C:/endpoint-platform-wix-build/production-readiness-290/authenticated-download-290.json`.
+
+The four unused server builds `46cb60e1adcb`, `42de4d53f0d1`, `5762595f9e06`
+and `19920af6af1a` were archived and test-restored before removal. The
+measured free-space gain was 367,124,480 bytes (350.1 MiB). The active and
+rollback releases were present afterwards and the API and database passed
+health checks. Restoration instructions and file manifests are under
+`%LOCALAPPDATA%/EndpointReleaseLab/provider-archive-20261130`.
+
+The second production cutover deployed
+`7c361399624e6172f8a6019159a1d611e0e159f8` on the same schema 0058.
+It includes the 1.0.16 compatibility fix, timestamped per-card profile
+preview and verified registration from the immutable native candidate.
+The integrated checks passed 62 server, 148 Console and 19 browser tests.
+The API and database passed health checks after cutover, 43 WSS sessions
+reconnected and 23 user sensors reported READY. The rollback provider is
+`1ce85b53b53d`. Deployment receipts are in `verified-catalog-deployment/`
+under the production-readiness evidence directory above.
+
+At 10:30:41 UTC the signed-in production Console registered Full Setup
+`135c3fc4-fa33-4647-8ae6-9e8f417432b5`. Audit event
+`e0bff88e-dbc0-4c6a-a31e-955142f21587` records the registration. The
+per-card preview for C1-ARHIT-S7 displayed matching .277 Core/Foundation
+and a ready Observer 1.0.13. It displayed the old .277 MSI receipt separately
+and reported missing current MSI, edition and full build. The all-active
+preview evaluated 50 then 8 cards (20 displayed as outside scope), with zero ready
+and two available slots on both pages. The operator discarded the preview
+draft. The saved policy still targeted .277, selected scope, revision 24.
+The independent 10:31:42 UTC database read found zero .290 assignments and
+zero .290 qualifications. Primary download was .277. The C1 .277 to .290
+transition is open. Its outstanding prerequisite is a trustworthy current
+source profile before assignment and again before the production native start.
+
+The separate provider implementation for independently signed source
+observations is local at commit
+`31d481917bffb47d4546c4e15ebcdc121d83955d`. It binds the original
+installation, device, source MSI and target EXE to separate expiring checks
+at assignment and native start. The PostgreSQL suite passed 93 cases
+including concurrent one-use consumption. Production runs schema 0058
+without this facility or an inventory signing key. Its tests used synthetic
+issuer keys. Activation still requires a real independent source and an
+end-to-end trial with the stock .277 Observer.
+
+UI-VPN's production workstation detail now separates the confirmed binding,
+manual OS entry, network observation and Endpoint inventory values. Its
+existing authenticated MCP returned `stale` for C1's Endpoint inventory
+snapshot, collected 2026-11-05 at 06:06:06 UTC and checked 2026-11-30 at
+10:42:22 UTC. It listed `os_edition` and `full_build` as missing. The fresh
+Netctl link is network evidence only. The independent Windows source
+returned `no_independent_windows_observation`. This card has no registered
+controller machine UUID. The existing UI-VPN inventory channel cannot
+supply the two source observations required to run this canary. The scoped
+production change passed 24 local tests, and the authenticated and anonymous
+detail reads returned the expected result and HTTP 401 respectively.
 
 ## Windows 3.2.290 — Support registration after a late MSI ACK on VM548
 
@@ -125,7 +240,7 @@ The isolated .290 pair is retained with its matching verified VM549 database
 dump for repeat testing; its SHA-256 is
 `187ddb82943213e3959cd7304ef45aed3e26dd530786fb4e13958d73f50f0c69`.
 
-**Release status.** This case passes on VM548. Production still serves .277
+**Status before the production cutovers recorded above.** The VM548 case passed. Production served .277
 on provider `d2a01f9fba95`, schema 0056, in the last read-only check.
 Its provider lacks the new registration route and the qualification support
 for these source profiles. Deployment of the compatible provider with its
