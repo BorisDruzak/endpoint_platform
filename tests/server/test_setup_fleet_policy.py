@@ -505,6 +505,7 @@ def test_core_only_build_is_not_a_full_setup_target_even_if_number_is_newer():
 @pytest.mark.parametrize(('source', 'target', 'client_version'), [
     ('3.2.158', '3.2.169', '1.0.14'),
     ('3.2.236', '3.2.237', '1.0.14'),
+    ('3.2.287', '3.2.290', '1.0.16'),
 ])
 async def test_qualified_client_accepts_direct_native_proof_without_enabling_fleet(db, fleet, source, target, client_version):
     from endpoint_server.setup_updates.models import SetupClientPresence, SetupPreparation

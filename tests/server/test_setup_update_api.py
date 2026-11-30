@@ -263,3 +263,29 @@ async def test_local_native_advisory_is_visible_without_an_assignment(db, state)
             observed = observed.replace(tzinfo=UTC)
         assert timedelta(0) <= datetime.now(UTC) - observed <= timedelta(seconds=10)
         assert (await client.get('/agent/v1/setup-updates/recommendation', headers=auth)).status_code == 204
+
+
+async def test_observer_1_0_16_reports_exact_setup_290_hello(db, state):
+    from sqlalchemy import select
+    from endpoint_server.setup_updates.models import SetupClientPresence
+
+    app, token = await boundary(db, state)
+    device, *_ = state
+    # VM549's accepted 3.2.290 hello, with the independently verified signed MSI digest.
+    hello = {
+        "client_version": "1.0.16", "ready": True, "safe_code": None,
+        "foundation_version": "3.2.290", "core_version": "3.2.290",
+        "foundation_msi_sha256": "cc572d641f64b67b2aa320aa5eafca2bd2554c8b48a669809cf445ee72002400",
+        "windows_edition": "Professional", "windows_build": "19045.6456",
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)),
+        base_url="https://endpoint.sosnadmin.local",
+    ) as client:
+        response = await client.post(
+            "/agent/v1/setup-updates/hello", json=hello, headers={"Authorization": f"Bearer {token}"},
+        )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"device_id": str(device.id), "client_version": "1.0.16"}
+    stored = await db.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == device.id))
+    assert {field: getattr(stored, field) for field in hello} == hello
