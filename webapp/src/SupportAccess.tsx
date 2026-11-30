@@ -37,7 +37,7 @@ function SupportAccessView({ deviceId, canWrite }: { deviceId: string; canWrite:
   const [platform, setPlatform] = useState<SupportPlatform | null>(null)
   const [state, setState] = useState<SupportStatus | null>(null)
   const [loading, setLoading] = useState(true)
-  const [unregistered, setUnregistered] = useState(false)
+  const [unregisteredPlatform, setUnregisteredPlatform] = useState<SupportPlatform | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [revision, setRevision] = useState(0)
@@ -52,7 +52,7 @@ function SupportAccessView({ deviceId, canWrite }: { deviceId: string; canWrite:
 
   useEffect(() => {
     const current = ++generation.current
-    setLoading(true); setError(''); setUnregistered(false); setState(null); setPlatform(null)
+    setLoading(true); setError(''); setUnregisteredPlatform(null); setState(null); setPlatform(null)
     setUsername(''); setUid(''); setKeys(''); setReason('')
     let discovered: SupportPlatform | null = null
     getSupportPlatform(deviceId).then(value => {
@@ -71,7 +71,7 @@ function SupportAccessView({ deviceId, canWrite }: { deviceId: string; canWrite:
     }).catch(cause => {
       if (generation.current !== current) return
       setState(null); setLoading(false)
-      if (discovered && cause instanceof ApiError && cause.status === 404) setUnregistered(true)
+      if (discovered && cause instanceof ApiError && cause.status === 404) setUnregisteredPlatform(discovered)
       else setError(cause instanceof Error ? cause.message : 'Не удалось загрузить доступ поддержки')
     })
     return () => { generation.current++ }
@@ -127,7 +127,10 @@ function SupportAccessView({ deviceId, canWrite }: { deviceId: string; canWrite:
     <p className="muted">Независимый канал диагностики. Подключение туннеля само по себе не подтверждает вход по SSH.</p>
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
-    {loading ? <p aria-live="polite">Загрузка доступа поддержки…</p> : unregistered ? <p>Компонент доступа поддержки не зарегистрирован. Требуется установка подписанного компонента с действующей регистрацией устройства.</p> : state && <>
+    {loading ? <p aria-live="polite">Загрузка доступа поддержки…</p> : unregisteredPlatform ? <>
+      <p>На сервере нет регистрации компонента доступа поддержки для этого устройства.</p>
+      {unregisteredPlatform === 'windows_amd64' && <p>Для диагностики проверьте локальный отчёт Windows Setup, если он доступен. <code>{String.raw`%ProgramData%\Endpoint Platform\Installer\support-install-result.json`}</code></p>}
+    </> : state && <>
       <dl className="detail-grid">
         <div><dt>Компонент</dt><dd>{state.installed ? `Установлен · ${state.component_version}` : `Установка не подтверждена · ${state.component_version}`}</dd></div>
         <div><dt>Политика доступа</dt><dd>{enabled ? 'Включена' : 'Выключена'}</dd></div>

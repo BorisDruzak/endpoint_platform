@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, act } from '@testing-libra
 import { afterEach, expect, it, vi } from 'vitest'
 import { SupportAccess } from './SupportAccess'
 import { request, ApiError } from './api'
+import { getSupportPlatform } from './supportAccessApi'
 vi.mock('./supportAccessApi', async original => ({ ...await original<typeof import('./supportAccessApi')>(),
   getSupportPlatform: vi.fn((deviceId: string) => Promise.resolve({ device_id: deviceId, platform: 'windows_amd64' })) }))
 vi.mock('./api', async original => ({ ...await original<typeof import('./api')>(), request: vi.fn() }))
@@ -14,6 +15,44 @@ const status = (device = 'one') => ({ policy: { device_id: device, revision: 1, 
   component_version: '1.0.0', installed: true, tunnel_connected: true, reported_at: new Date().toISOString(),
   last_error_code: null, host_public_key: publicKey, access_verified_at: null, access_verified_by: null,
   verification_kind: 'operator_attestation', revoked_at: null, reset_registration_allowed: false })
+
+it.each([
+  ['windows_amd64', '/api/admin/support-access/devices/one'],
+  ['linux_amd64', '/api/admin/support-access/linux/devices/one'],
+] as const)('reports a missing %s registration after confirmed platform discovery', async (platform, path) => {
+  vi.mocked(getSupportPlatform).mockResolvedValueOnce({ device_id: 'one', platform })
+  vi.mocked(request).mockRejectedValueOnce(new ApiError(404, 'Support access is not registered'))
+  render(<SupportAccess deviceId="one" canWrite />)
+
+  expect(await screen.findByText('На сервере нет регистрации компонента доступа поддержки для этого устройства.')).toBeTruthy()
+  expect(vi.mocked(request)).toHaveBeenCalledWith(path)
+  const report = screen.queryByText(String.raw`%ProgramData%\Endpoint Platform\Installer\support-install-result.json`)
+  if (platform === 'windows_amd64') expect(report).toBeTruthy()
+  else expect(report).toBeNull()
+  expect(screen.queryByText(/Требуется установка/)).toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Включить доступ' })).toBeNull()
+})
+
+it.each([new ApiError(403, 'Доступ запрещён'), new TypeError('Ошибка сети')])(
+  'shows status load error %s without inferring a registration state', async cause => {
+    vi.mocked(request).mockRejectedValueOnce(cause)
+    render(<SupportAccess deviceId="one" canWrite />)
+
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', cause.message)
+    expect(screen.queryByText(/На сервере нет регистрации|support-install-result/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Включить доступ' })).toBeNull()
+  },
+)
+
+it('shows a platform discovery 404 as a load error', async () => {
+  vi.mocked(getSupportPlatform).mockRejectedValueOnce(new ApiError(404, 'Устройство не найдено'))
+  render(<SupportAccess deviceId="one" canWrite />)
+
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Устройство не найдено')
+  expect(vi.mocked(request)).not.toHaveBeenCalled()
+  expect(screen.queryByText(/На сервере нет регистрации|support-install-result/)).toBeNull()
+})
 
 it('keeps installed, policy, tunnel and operator SSH proof separate', async () => {
   vi.mocked(request).mockResolvedValue(status())
