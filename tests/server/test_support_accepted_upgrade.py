@@ -135,6 +135,27 @@ async def test_deferred_registration_never_queues_first_access_or_rotates_keys(u
         await register(session, device, credential, body)
 
 
+@pytest.mark.parametrize('revision', ['signed', 'unsigned', 'missing'])
+@pytest.mark.asyncio
+async def test_deferred_registration_verifies_the_assigned_wrapper_for_a_reused_msi(upgrade, revision):
+    session, device, credential, body, job, original = upgrade
+    release = await session.get(SetupRelease, job.release_id)
+    release.sha256 = '1' * 64
+    if revision != 'missing':
+        session.add(WindowsSetupRelease(version=original.version + '+setup.1', agent_version=original.agent_version,
+            artifact_identifier='revised-wrapper', filename='revised.exe', setup_sha256=release.sha256,
+            msi_sha256=original.msi_sha256, source_commit='2' * 40, msi_source_commit=original.msi_source_commit,
+            product_code=original.product_code, authenticode_status='valid' if revision == 'signed' else 'unsigned',
+            msi_authenticode_status='valid'))
+    await session.flush()
+    if revision == 'signed':
+        support = await register(session, device, credential, body)
+        assert support.source_credential_id == credential and not support.enabled
+    else:
+        with pytest.raises(SupportConflict):
+            await register(session, device, credential, body)
+
+
 @pytest.mark.asyncio
 async def test_deferred_registration_prevents_later_defaults_for_existing_disabled_row(upgrade, tmp_path):
     session, device, credential, body, _, _ = upgrade

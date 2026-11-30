@@ -223,15 +223,18 @@ async def verify_accepted_upgrade(session, device_id, credential_id, request, no
     try:
         source = InstallationNativeProof.model_validate(previous.payload.get('native'))
         target = InstallationNativeProof.model_validate(current.payload.get('native'))
-        media = await resolve_windows_source(session, target)
     except ValueError:
         raise SupportConflict('Native release is unavailable') from None
     release = await session.get(SetupRelease, job.release_id)
     if (release is None or release.version != target.version or release.msi_sha256 != target.msi_sha256
-            or release.sha256 != media.setup_sha256 or release.source_revision != media.source_commit
+            or release.source_revision != target.source_revision
             or job.source_msi_sha256 != source.msi_sha256
             or job.source_foundation_version != source.version or source.msi_sha256 == target.msi_sha256):
         raise SupportConflict('Console release does not match the native upgrade')
+    try:
+        await resolve_windows_source(session, target, setup_sha256=release.sha256)
+    except ValueError:
+        raise SupportConflict('Native release is unavailable') from None
 
 
 async def consume_installation_access(session,row,settings,now,*,request_id=None):

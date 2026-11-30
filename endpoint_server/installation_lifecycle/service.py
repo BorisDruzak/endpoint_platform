@@ -63,17 +63,20 @@ async def support_snapshot(session, projection, credential_id):
             and e.created_at >= grant.created_at for e in events)
 
 
-async def resolve_windows_source(session,proof):
+async def resolve_windows_source(session, proof, *, setup_sha256=None):
     if not isinstance(proof,InstallationNativeProof):
         raise InstallationConflict('Windows native proof required')
-    release = await session.scalar(select(WindowsSetupRelease).where(
+    query = select(WindowsSetupRelease).where(
         WindowsSetupRelease.agent_version == proof.version,
         WindowsSetupRelease.msi_sha256 == proof.msi_sha256,
         WindowsSetupRelease.msi_source_commit == proof.source_revision,
         WindowsSetupRelease.product_code == proof.product_code,
         WindowsSetupRelease.authenticode_status == 'valid',
         WindowsSetupRelease.msi_authenticode_status == 'valid',
-        WindowsSetupRelease.retired_at.is_(None)).limit(1))
+        WindowsSetupRelease.retired_at.is_(None))
+    if setup_sha256 is not None:
+        query = query.where(WindowsSetupRelease.setup_sha256 == setup_sha256)
+    release = await session.scalar(query.limit(1))
     if release is None:
         raise InstallationConflict('Native source is not an exact registered Windows release')
     return release
