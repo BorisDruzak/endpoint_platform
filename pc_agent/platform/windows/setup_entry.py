@@ -1358,15 +1358,17 @@ def _inventory_slot_clean(data_root: Path) -> bool:
     )
 
 
-def _install_support_after_native(data_root: Path) -> None:
+def _install_support_after_native(data_root: Path) -> bool:
+    pending = False
     try:
         from pc_agent.platform.windows.installation_notification import sync_enrolled_installation
 
-        delivered = sync_enrolled_installation(data_root) in {'delivered', 'not_applicable'}
-        if delivered:
+        delivery = sync_enrolled_installation(data_root)
+        if delivery in {'delivered', 'not_applicable'}:
             if _activate_enrolled_support(data_root):
-                return
+                return False
         else:
+            pending = delivery == 'pending'
             _write_support_install_result(False, 'support_install_failed')
     except Exception:
         # Unexpected optional-component failures must replace a previous
@@ -1378,6 +1380,7 @@ def _install_support_after_native(data_root: Path) -> None:
         schedule_retry(data_root)
     except Exception:
         pass
+    return pending
 
 
 def _activate_enrolled_support(data_root: Path) -> bool:
@@ -1819,7 +1822,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     stage="MSI",
                     detail="MSI_INSTALL_FAILED",
                 )
-            _install_support_after_native(data_root)
+            support_pending = _install_support_after_native(data_root)
             if not _wait_for_agent_service_running():
                 return _complete(
                     args,
@@ -1829,6 +1832,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     stage="SERVICE",
                     detail="SERVICE_NOT_RUNNING",
                 )
+            if support_pending and not args.recover_failed_core and recovery_operation is None:
+                from pc_agent.platform.windows.support_upgrade_ack import arm
+
+                arm(paths, msi_path)
             detail = _service_ready_detail()
             return _complete(
                 args,

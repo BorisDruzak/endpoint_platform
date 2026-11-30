@@ -138,11 +138,10 @@ def test_invalid_protected_ca_keeps_facts_pending_before_any_connection(enrolled
     assert not (data/'endpoint-origin').exists()
 
 
-@pytest.mark.parametrize('outcome, expected, should_retire', [
-    ('pending', 75, False), ('delivered', 0, True), ('not_applicable', 0, True),
+@pytest.mark.parametrize('outcome, expected', [
+    ('pending', 75), ('delivered', 0), ('not_applicable', 0),
 ])
-def test_retry_sender_retires_only_a_settled_queue_under_the_installer_mutex(
-        monkeypatch, outcome, expected, should_retire):
+def test_bounded_sender_does_not_schedule_or_retire_work(monkeypatch, outcome, expected):
     from contextlib import contextmanager
     from pc_agent.platform.windows import installation_notification as notification, update_transaction
     from pc_agent.platform.windows.update_paths import WindowsUpdatePaths
@@ -173,7 +172,7 @@ def test_retry_sender_retires_only_a_settled_queue_under_the_installer_mutex(
     monkeypatch.setattr(notification, '_retire_retry_task', retire)
 
     assert notification.notification_main(['--installation-events-send-retry']) == expected
-    assert events == ['acquired', 'delivery', *(['retired'] if should_retire else []), 'released']
+    assert events == ['acquired', 'delivery', 'released']
 
 
 def test_retry_task_launches_only_the_bounded_sender(monkeypatch):
@@ -182,9 +181,63 @@ def test_retry_task_launches_only_the_bounded_sender(monkeypatch):
     calls = []
     monkeypatch.setattr(notification, 'bounded_delivery',
         lambda *, retry_task: calls.append(retry_task) or 'pending')
+    monkeypatch.setattr(notification, '_finish_delivery_retry',
+        lambda: pytest.fail('The queue has no durable ACK yet'))
     assert notification.notification_main(['--installation-events-retry']) == 75
     assert calls == [True]
     assert notification.notification_main(['--installation-events-retry', 'unexpected']) is None
+
+
+@pytest.mark.parametrize('condition', ['settled', 'setup_running', 'registration_503',
+                                      'queue_became_pending', 'native_owner_appeared', 'empty'])
+def test_notification_parent_reconciles_ack_before_retiring_task(monkeypatch, tmp_path, condition):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from pc_agent.platform.windows import installation_notification as notification, support_upgrade_ack, update_transaction
+    from pc_agent.platform.windows.update_paths import WindowsUpdatePaths
+
+    paths = SimpleNamespace(pending_path=tmp_path / 'Agent' / 'updates' / 'pending_update.json')
+    latest = {'device_id': 'device', 'ack': {'event_id': 'latest'}}
+    loaded = (None, {'facts': [{'device_id': 'device', 'ack': {'event_id': 'older'}}, latest]})
+    box = SimpleNamespace(_load=lambda: None if condition == 'empty' else loaded,
+                          pending=lambda _: condition == 'queue_became_pending')
+    calls = []
+
+    @contextmanager
+    def transaction(actual, *, timeout_ms):
+        assert actual is paths and timeout_ms == 0
+        calls.append('acquired')
+        try:
+            yield
+        finally:
+            calls.append('released')
+
+    def complete(actual_paths, fact):
+        assert actual_paths is paths and fact is latest
+        calls.append('complete')
+        if condition == 'registration_503':
+            raise OSError('transient registration failure')
+        return condition != 'setup_running'
+
+    monkeypatch.setattr(notification, 'bounded_delivery',
+        lambda *, retry_task: calls.append(('sender', retry_task)) or 'delivered')
+    monkeypatch.setattr(WindowsUpdatePaths, 'production', classmethod(lambda _: paths))
+    monkeypatch.setattr(update_transaction, 'update_transaction', transaction)
+    monkeypatch.setattr(notification.installer_fence, 'read_fence',
+        lambda _: object() if condition == 'native_owner_appeared' else None)
+    monkeypatch.setattr(notification, 'outbox_for', lambda _: box)
+    monkeypatch.setattr(notification, '_identity', lambda _: 'device')
+    monkeypatch.setattr(support_upgrade_ack, 'finish_after_ack', complete)
+    monkeypatch.setattr(notification, '_retire_retry_task', lambda _: calls.append('retired'))
+
+    settled = condition in {'settled', 'empty'}
+    assert notification.notification_main(['--installation-events-retry']) == (0 if settled else 75)
+    expected = [('sender', True), 'acquired']
+    if condition in {'settled', 'setup_running', 'registration_503'}:
+        expected.append('complete')
+    if settled:
+        expected.append('retired')
+    assert calls == [*expected, 'released']
 
 
 @pytest.mark.parametrize('defect', [

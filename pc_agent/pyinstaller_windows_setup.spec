@@ -9,6 +9,7 @@ project_root = pc_agent_root.parent
 sys.path.insert(0, str(project_root))
 from tools.canary.tzdata_payload import configure_tzdata_archive
 from tools.canary.ssl_payload import configure_ssl_resources
+from tools.canary.support_openssh_payload import resource_datas
 from tools.canary.privileged_bootstrap_contract import assert_no_build_modules
 
 
@@ -43,6 +44,7 @@ a = Analysis(
                    'pc_agent.platform.windows.installation_lifecycle',
                    'pc_agent.platform.windows.installation_notification'],
     datas=[
+        *resource_datas(project_root),
         (str(setup_msi), "payload"),
         (str(setup_core_archive), "payload"),
         (str(setup_ca), "payload"),

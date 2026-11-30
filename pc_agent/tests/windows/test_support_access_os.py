@@ -87,6 +87,15 @@ def test_installed_fod_is_read_only_before_signature_selection():
     assert ops.receipt is None
 
 
+@pytest.mark.parametrize("previous", [None, {"state": "servicing"}, {"state": "reboot_required"}])
+def test_accepted_upgrade_never_starts_or_adopts_windows_servicing(previous):
+    ops = Servicing({CLIENT: 'Installed', SERVER: 'NotPresent'}, previous=previous)
+    with pytest.raises(ValueError, match='support_dependency_recovery_required'):
+        module().ensure_inbox_openssh(ops, allow_servicing=False)
+    assert ops.receipt is previous
+    assert ops.events == ['query']
+
+
 def test_only_exact_legacy_capability_placeholders_mean_unavailable():
     fod = module()
     rows = [{"name": None, "state": "NotPresent"} for _ in fod.CAPABILITIES]

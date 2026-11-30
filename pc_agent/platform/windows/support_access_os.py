@@ -123,7 +123,7 @@ def _verify_after_reboot(ops, receipt, missing, *, completion=None):
     return dependencies
 
 
-def ensure_inbox_openssh(ops, *, unavailable_fallback=None, isolated_fallback=None):
+def ensure_inbox_openssh(ops, *, unavailable_fallback=None, isolated_fallback=None, allow_servicing=True):
     previous = ops.read_receipt() if isolated_fallback is not None else None
     if previous and ops.isolated_recovery_candidate(previous):
         capabilities = ops.isolated_recovery_capabilities(previous)
@@ -131,6 +131,12 @@ def ensure_inbox_openssh(ops, *, unavailable_fallback=None, isolated_fallback=No
             return isolated_fallback()
     else:
         capabilities = ops.capabilities()
+    if not allow_servicing:
+        if isolated_fallback is None:
+            previous = ops.read_receipt()
+        if (previous is not None and previous.get('state') != 'complete') or _capabilities(capabilities):
+            raise ValueError('support_dependency_recovery_required')
+        return ops.verify()
     if capabilities == {} and unavailable_fallback is not None:
         if previous is not None or ops.read_receipt() is not None:
             raise ValueError('support_dependency_recovery_required')

@@ -8,6 +8,8 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
+import json
 from pathlib import Path
 import re
 import uuid
@@ -19,6 +21,23 @@ RESTORED_ACTIVATION_CODES = frozenset({
     'support_activation_readiness_restored',
 })
 SERVICE_NAME = 'EndpointSupportAccess'
+DEFERRED_MARKER = 'support-deferred.json'
+_DEFERRED_FILES = {
+    DEFERRED_MARKER: 16384, 'ca.pem': 65536, 'host_ed25519': 8192, 'host_ed25519.pub': 128,
+    'tunnel_ed25519': 8192, 'tunnel_ed25519.pub': 128,
+}
+
+
+@dataclass(frozen=True)
+class AcceptedSupportUpgrade:
+    installation_event_id: str
+    assignment_id: str
+    attempt_id: str
+
+    def __post_init__(self):
+        if any(str(uuid.UUID(value)) != value
+               for value in (self.installation_event_id, self.assignment_id, self.attempt_id)):
+            raise ValueError('invalid_support_identity')
 MAX_LEASE_SECONDS = 86400
 LOCAL_PORT = 22222
 
@@ -241,9 +260,10 @@ class SupportHTTPClient:
         import http.client
         import json
         import ssl
-        if suffix not in {'register', 'policy', 'status', 'unregister'}:
+        registration = suffix in {'register', 'register-accepted-upgrade'}
+        if not registration and suffix not in {'policy', 'status', 'unregister'}:
             raise ValueError('invalid_support_operation')
-        if self._bootstrap != (suffix == 'register'):
+        if self._bootstrap != registration:
             raise ValueError('invalid_support_authority')
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -278,6 +298,11 @@ class SupportHTTPClient:
 
     def register(self, body):
         return self.request('register', body)
+
+    def register_accepted_upgrade(self, body, upgrade):
+        return self.request('register-accepted-upgrade', dict(body,
+            installation_event_id=upgrade.installation_event_id,
+            assignment_id=upgrade.assignment_id, attempt_id=upgrade.attempt_id))
 
     def policy(self):
         return self.request('policy')
@@ -328,7 +353,8 @@ def install_support_access(data_root: Path, install_root: Path, *, origin: str,
         ops.protect(root/'ca.pem')
         client = _client or SupportHTTPClient(origin, root/'ca.pem', device_token, bootstrap=True)
         def register():
-            return client.register(dict(tunnel_public_key=tunnel_key,host_public_key=host_key,component_version=COMPONENT_VERSION))
+            body = dict(tunnel_public_key=tunnel_key, host_public_key=host_key, component_version=COMPONENT_VERSION)
+            return client.register(body)
         try:
             result=register()
         except SupportHTTPError as error:
@@ -357,6 +383,222 @@ def install_support_access(data_root: Path, install_root: Path, *, origin: str,
         activation.require_initialized_readiness()
         activation.apply(reload=True)
         return dict(installed=True,component_version=COMPONENT_VERSION,device_id=device_id)
+
+
+def _deferred_enrollment(paths, intent):
+    from pc_agent.device_credential import read_device_credential
+    from pc_agent.enrollment_identity import read_enrollment_device_id
+    from .support_access_service import _enrollment_origin
+    from .support_bootstrap import assert_bootstrap_file
+
+    agent = paths.pending_path.parents[1]
+    for name in ('device-credential', 'endpoint-ca.crt', 'enrollment-identity.json'):
+        assert_bootstrap_file(agent / name)
+    if str(read_enrollment_device_id(agent / 'enrollment-identity.json')) != intent['device_id']:
+        raise ValueError('support_identity_conflict')
+    return agent, _enrollment_origin(agent), read_device_credential(agent / 'device-credential')
+
+
+def _deferred_binding(intent):
+    return AcceptedSupportUpgrade(intent['installation_event_id'], intent['assignment_id'], intent['attempt_id'])
+
+
+def _deferred_roots(paths):
+    return paths.pending_path.parents[1].parent / 'Support', paths.install_root.parent / 'Support'
+
+
+def _private_digest(ops, path, limit):
+    ops.private(path)
+    with path.open('rb') as stream:
+        if not 0 < path.stat().st_size <= limit:
+            raise ValueError('support_preparation_changed')
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def _deferred_snapshot(ops, root, target):
+    ops.private(root)
+    ops.private(target.parent)
+    files = _deferred_file_digests(ops, root)
+    files['image'] = _private_digest(ops, target, 128 * 1024 * 1024)
+    return {'files': files, 'service': ops.deferred_service_identity(target)}
+
+
+def _deferred_file_digests(ops, root):
+    return {name: _private_digest(ops, root / name, limit) for name, limit in _DEFERRED_FILES.items()}
+
+
+def _empty_support_namespace(ops, root, program, *, staged=None):
+    from .support_access_native import reject_links
+
+    for directory in (root, program):
+        reject_links(directory)
+    if program.exists() and any(entry != staged for entry in program.iterdir()):
+        return False
+    if root.exists():
+        entries = set(root.iterdir())
+        receipt = root / 'os-servicing.json'
+        if receipt not in entries:
+            return not entries
+        ops.private(receipt)
+        if not 0 < receipt.stat().st_size <= 16384:
+            return False
+        operation_id = json.loads(receipt.read_bytes()).get('operation_id')
+        entries.remove(receipt)
+        if entries:
+            if not isinstance(operation_id, str) or not re.fullmatch('[0-9a-f]{32}', operation_id):
+                return False
+            operation = root / ('os-servicing-' + operation_id)
+            if entries != {operation}:
+                return False
+            ops.private(operation)
+            if not operation.is_dir() or any(operation.iterdir()):
+                return False
+    return True
+
+
+def prepare_deferred_upgrade(paths, intent, *, _ops=None):
+    """Prepare an absent component while the original authenticated Setup owns activation."""
+    from .support_access_native import DeferredPreparationCompensated, WindowsSupportOps, atomic_write
+
+    binding = _deferred_binding(intent)
+    ops = _ops or WindowsSupportOps()
+    agent, origin, _ = _deferred_enrollment(paths, intent)
+    root, program = _deferred_roots(paths)
+    target = program / 'EndpointSupportAccess.exe'
+    if not _empty_support_namespace(ops, root, program):
+        return None
+    if ops.capture_service(target) is not None:
+        return None
+    ops.protect(root)
+    ops.protect(program)
+    with ops.prepare_payload(paths.install_root / target.name, target) as activation:
+        if (activation.old is not None or activation.state is not None
+                or not _empty_support_namespace(ops, root, program, staged=activation.pending)):
+            return None
+        if activation.candidate['version'] != (*map(int, COMPONENT_VERSION.split('.')), 0):
+            raise ValueError('support_payload_version_conflict')
+        dependencies = ops.dependencies(existing=False, allow_servicing=False)
+        tunnel = public_key(ops.key(root, 'tunnel_ed25519'))
+        host = public_key(ops.key(root, 'host_ed25519'))
+        if tunnel == host:
+            raise ValueError('support_key_role_conflict')
+        atomic_write(root / 'ca.pem', (agent / 'endpoint-ca.crt').read_text(encoding='ascii'), protect=ops.protect)
+        marker = dict(device_id=intent['device_id'], installation_event_id=binding.installation_event_id,
+                      assignment_id=binding.assignment_id, attempt_id=binding.attempt_id, origin=origin,
+                      dependencies=dependencies, version=COMPONENT_VERSION)
+        atomic_write(root / DEFERRED_MARKER, json.dumps(marker, sort_keys=True), protect=ops.protect)
+        prepared = _deferred_file_digests(ops, root)
+        try:
+            activation.apply_deferred()
+        except DeferredPreparationCompensated as error:
+            try:
+                if _deferred_file_digests(ops, root) != prepared:
+                    raise ValueError()
+                for name in prepared:
+                    (root / name).unlink()
+            except Exception:
+                raise RuntimeError('support_deferred_preparation_recovery_required') from error
+            raise
+        return _deferred_snapshot(ops, root, target)
+
+
+def _verified_deferred_preparation(paths, intent, binding, ops):
+    from .support_access_native import reject_links
+
+    root, program = _deferred_roots(paths)
+    reject_links(root / 'support.json')
+    if _deferred_snapshot(ops, root, program / 'EndpointSupportAccess.exe') != intent['support_preparation']:
+        raise ValueError('support_preparation_changed')
+    marker = json.loads((root / DEFERRED_MARKER).read_bytes())
+    expected = dict(device_id=intent['device_id'], installation_event_id=binding.installation_event_id,
+                    assignment_id=binding.assignment_id, attempt_id=binding.attempt_id, version=COMPONENT_VERSION)
+    if any(marker.get(name) != value for name, value in expected.items()) or not isinstance(marker.get('dependencies'), dict):
+        raise ValueError('support_preparation_changed')
+    origin = marker['origin']
+    validate_origin(origin)
+    tunnel = public_key((root / 'tunnel_ed25519.pub').read_text(encoding='ascii').strip())
+    host = public_key((root / 'host_ed25519.pub').read_text(encoding='ascii').strip())
+    if tunnel == host:
+        raise ValueError('support_key_role_conflict')
+    return root, origin, marker['dependencies'], tunnel, host
+
+
+def _deferred_config(device_id, origin, dependencies, credential_id):
+    return dict(device_id=device_id, origin=origin, credential_id=credential_id,
+                component_version=COMPONENT_VERSION, dependencies=dependencies)
+
+
+def _completed_deferred_config(ops, root, device_id, origin, dependencies):
+    config = root / 'support.json'
+    credential = root / 'credential'
+    ops.private(config)
+    ops.private(credential)
+    if not 0 < config.stat().st_size <= 16384 or not 0 < credential.stat().st_size <= 128:
+        return False
+    token = credential.read_text(encoding='ascii')
+    if not re.fullmatch(r'eps1\.[0-9a-f]{32}\.[0-9a-f]{64}', token):
+        return False
+    credential_id = str(uuid.UUID(token.split('.')[1]))
+    return json.loads(config.read_bytes()) == _deferred_config(device_id, origin, dependencies, credential_id)
+
+
+def complete_deferred_registration(paths, intent, binding, *, _ops=None, _client=None):
+    """Exchange prepared public keys for disabled registration after the durable ACK."""
+    from .support_access_native import WindowsSupportOps, atomic_write, reject_links
+
+    ops = _ops or WindowsSupportOps()
+    with ops.activation_lock():
+        try:
+            if binding != _deferred_binding(intent):
+                return False
+            root, origin, dependencies, tunnel, host = _verified_deferred_preparation(paths, intent, binding, ops)
+            device_id = intent['device_id']
+            _, current_origin, token = _deferred_enrollment(paths, intent)
+            if origin != current_origin:
+                return False
+            config = root / 'support.json'
+            if config.exists():
+                return _completed_deferred_config(ops, root, device_id, origin, dependencies)
+            client = _client or SupportHTTPClient(origin, root / 'ca.pem', token, bootstrap=True)
+        except Exception:
+            return False
+        try:
+            result = client.register_accepted_upgrade(dict(tunnel_public_key=tunnel, host_public_key=host,
+                component_version=COMPONENT_VERSION), binding)
+        except SupportHTTPError as error:
+            if error.status in {400, 401, 403, 404, 409, 410, 422}:
+                return False
+            raise
+        try:
+            policy = result['policy']
+            support_token = result['support_token']
+            credential_id = str(uuid.UUID(result['credential_id']))
+            if (result['device_id'] != device_id or policy['device_id'] != device_id or policy['enabled'] is not False
+                    or policy['expires_at'] is not None or policy['operator_public_keys'] != []
+                    or policy['windows_admin_username'] is not None
+                    or not re.fullmatch(r'eps1\.[0-9a-f]{32}\.[0-9a-f]{64}', support_token)
+                    or str(uuid.UUID(support_token.split('.')[1])) != credential_id):
+                return False
+            if _verified_deferred_preparation(paths, intent, binding, ops) != (root, origin, dependencies, tunnel, host):
+                return False
+            _, observed_origin, observed_token = _deferred_enrollment(paths, intent)
+            if (observed_origin, observed_token) != (origin, token):
+                return False
+            if config.exists():
+                return _completed_deferred_config(ops, root, device_id, origin, dependencies)
+            credential = root / 'credential'
+            reject_links(credential)
+            has_credential = credential.exists()
+            if has_credential:
+                ops.private(credential)
+                if credential.stat().st_size > 128 or credential.read_text(encoding='ascii') != support_token:
+                    return False
+        except Exception:
+            return False
+        if not has_credential:
+            atomic_write(credential, support_token, protect=ops.protect)
+        atomic_write(config, json.dumps(_deferred_config(device_id, origin, dependencies, credential_id)), protect=ops.protect)
+        return True
 
 
 def uninstall_support_access(*, _ops=None, _client=None) -> dict:
@@ -394,7 +636,8 @@ def uninstall_support_access(*, _ops=None, _client=None) -> dict:
         payload_removal_required = ops.remove_payload(program)
         for name in ('credential','ca.pem','host_ed25519','host_ed25519.pub',
                      'tunnel_ed25519','tunnel_ed25519.pub','authorized_keys','known_hosts','sshd_config','sshd.pid','tunnel.log',
-                     'readiness-request.json','readiness.json','support.json'):
+                     'readiness-request.json','readiness.json','support.json',DEFERRED_MARKER,
+                     'support.json.new','credential.new','ca.pem.new',DEFERRED_MARKER+'.new'):
             path = root/name
             if path.exists():
                 assert_private(path)

@@ -80,3 +80,14 @@ def test_shared_native_binding_preserves_self_contained_installer_and_offline_up
     assert 'schema_version = 3' in build
     updater = (root / 'pc_agent/pyinstaller_windows_updater.spec').read_text()
     assert 'COLLECT(' not in updater
+
+
+def test_original_setup_embeds_verified_support_openssh_resources():
+    spec = Path(__file__).resolve().parents[2] / 'pc_agent/pyinstaller_windows_setup.spec'
+    tree = ast.parse(spec.read_text())
+    analysis = next(node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name) and node.func.id == 'Analysis')
+    datas = next(option.value for option in analysis.keywords if option.arg == 'datas')
+    assert any(isinstance(item, ast.Starred)
+               and ast.unparse(item.value) == 'resource_datas(project_root)'
+               for item in datas.elts)

@@ -133,6 +133,27 @@ def load_service(root: Path):
     return config['device_id'],client,SupportChildren(root,config['dependencies'])
 
 
+def _waiting_for_deferred_config(root):
+    path = root / support_access.DEFERRED_MARKER
+    try:
+        assert_private(root)
+        assert_private(path)
+        return 0 < path.stat().st_size <= 16384
+    except Exception:
+        return False
+
+
+def wait_for_service_configuration(root, stop):
+    while True:
+        try:
+            return load_service(root)
+        except Exception:
+            if not _waiting_for_deferred_config(root):
+                return None
+        if stop.wait(1):
+            return None
+
+
 def os_dependency_monitor(root,children):
     from pc_agent.platform.windows.support_access_os import OSDependencyMonitor,snapshot_unchanged,signed_os_dependencies
     from pc_agent.platform.windows.support_access_native import WindowsSupportOps,atomic_write
@@ -234,12 +255,12 @@ def main():
 
         def SvcDoRun(self):
             root,_ = production_roots()
-            try:
-                device,client,children = load_service(root)
-            except Exception:
+            loaded = wait_for_service_configuration(root, self.stop_event)
+            if loaded is None:
                 servicemanager.LogInfoMsg('EndpointSupportAccess: configuration_unavailable; disabled')
                 self.stop_event.wait()
                 return
+            device,client,children = loaded
             refresh=None
             if children.dependencies.get('profile')=='windows-openssh-fod-v1':
                 refresh=os_dependency_monitor(root,children).refresh

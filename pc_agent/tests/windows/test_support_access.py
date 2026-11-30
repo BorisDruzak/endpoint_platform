@@ -562,6 +562,22 @@ def test_http_reset_marker_only_from_authenticated_registration_conflict(monkeyp
     assert caught.value.reset_device_id==expected
 
 
+def test_accepted_upgrade_registration_uses_only_restricted_route(monkeypatch,tmp_path):
+    support=module()
+    binding=support.AcceptedSupportUpgrade(*(str(uuid.uuid4()) for _ in range(3)))
+    request_calls=[]
+    def request(suffix, body):
+        request_calls.append((suffix, body))
+        raise support.SupportHTTPError(404)
+    client=support.SupportHTTPClient('https://endpoint.sosnadmin.local',tmp_path/'ca.pem','c'*43,bootstrap=True)
+    monkeypatch.setattr(client,'request',request)
+    with pytest.raises(support.SupportHTTPError):
+        client.register_accepted_upgrade({'component_version':'1.1.12'},binding)
+    assert request_calls == [('register-accepted-upgrade', {
+        'component_version':'1.1.12','installation_event_id':binding.installation_event_id,
+        'assignment_id':binding.assignment_id, 'attempt_id':binding.attempt_id})]
+
+
 def test_real_reset_rotation_changes_only_owned_support_keys():
     import shutil
     native=importlib.import_module('pc_agent.platform.windows.support_access_native')
@@ -803,3 +819,264 @@ def test_uninstall_waits_for_activation_mutex(monkeypatch,tmp_path):
         assert not entered.wait(.15)
     thread.join(5)
     assert not thread.is_alive() and entered.is_set() and not errors
+
+class DeferredRegistrationClient:
+    def __init__(self, body=None):
+        self.calls = []
+        self.body = body or dict(device_id=DEVICE, credential_id=CREDENTIAL_ID, support_token=TOKEN,
+                                 policy=dict(device_id=DEVICE, enabled=False, expires_at=None,
+                                             operator_public_keys=[], windows_admin_username=None))
+
+    def register_accepted_upgrade(self, body, binding):
+        self.calls.append((body, binding))
+        return self.body
+
+
+def test_deferred_registration_rechecks_preparation_after_network(monkeypatch, tmp_path):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    support = module()
+    binding = support.AcceptedSupportUpgrade(*(str(uuid.uuid4()) for _ in range(3)))
+    intent = dict(device_id=DEVICE, installation_event_id=binding.installation_event_id,
+                  assignment_id=binding.assignment_id, attempt_id=binding.attempt_id,
+                  support_preparation={"prepared": True})
+    client = DeferredRegistrationClient()
+    root = tmp_path / "Support"
+    root.mkdir()
+    ops = SimpleNamespace(activation_lock=nullcontext, protect=lambda path: None)
+    snapshots = iter([True, False])
+
+    def prepared(*args):
+        if next(snapshots):
+            return root, "https://endpoint.invalid", {"profile": "example"}, KEY, policy(datetime.now(timezone.utc))['gateway_host_public_key']
+        raise ValueError("support_preparation_changed")
+
+    monkeypatch.setattr(support, "_verified_deferred_preparation", prepared, raising=False)
+    monkeypatch.setattr(support, "_deferred_enrollment", lambda paths, intent: (tmp_path, "https://endpoint.invalid", "bearer"), raising=False)
+
+    assert support.complete_deferred_registration(None, intent, binding, _ops=ops, _client=client) is False
+    assert len(client.calls) == 1
+    assert not list(root.iterdir())
+
+
+def test_deferred_service_waits_only_with_protected_marker(monkeypatch, tmp_path):
+    from pc_agent.platform.windows import support_access_service as service
+
+    monkeypatch.setattr(service, "assert_private", lambda path: None)
+    attempts = []
+
+    def load(path):
+        attempts.append(path)
+        if len(attempts) == 1:
+            raise FileNotFoundError()
+        return "ready"
+
+    class Stop:
+        def wait(self, timeout=None):
+            return False
+
+    monkeypatch.setattr(service, "load_service", load)
+    monkeypatch.setattr(service, "_waiting_for_deferred_config", lambda root: True, raising=False)
+    assert service.wait_for_service_configuration(tmp_path, Stop()) == "ready"
+    assert len(attempts) == 2
+
+
+@pytest.fixture
+def deferred_prepared(monkeypatch, tmp_path):
+    from contextlib import contextmanager, nullcontext
+    from types import SimpleNamespace
+
+    support = module()
+    binding = support.AcceptedSupportUpgrade(*(str(uuid.uuid4()) for _ in range(3)))
+    intent = dict(device_id=DEVICE, installation_event_id=binding.installation_event_id,
+                  assignment_id=binding.assignment_id, attempt_id=binding.attempt_id)
+    agent = tmp_path / 'Data' / 'Agent'
+    agent.mkdir(parents=True)
+    (agent / 'endpoint-ca.crt').write_text('fixture-ca')
+    paths = SimpleNamespace(pending_path=agent / 'updates' / 'pending_update.json',
+                            install_root=tmp_path / 'Program' / 'Agent')
+    root, program = support._deferred_roots(paths)
+    root.mkdir()
+    operation_id = 'a' * 32
+    (root / ('os-servicing-' + operation_id)).mkdir()
+    (root / 'os-servicing.json').write_text('{"operation_id":"' + operation_id + '"}')
+    monkeypatch.setattr(support, '_deferred_enrollment', lambda *args: (agent, 'https://endpoint.invalid', 'bearer'))
+
+    class Ops:
+        activation_lock = staticmethod(nullcontext)
+        service = None
+        events = []
+
+        def private(self, path):
+            assert path.exists()
+
+        def protect(self, path):
+            if not path.exists():
+                path.mkdir(parents=True)
+
+        def capture_service(self, target):
+            return self.service
+
+        def deferred_service_identity(self, target):
+            assert self.service is not None
+            return self.service
+
+        def dependencies(self, *, existing, allow_servicing):
+            assert not existing and not allow_servicing
+            self.events.append('dependencies')
+            return {'profile': 'fixture'}
+
+        def key(self, path, name):
+            self.events.append(name)
+            public = KEY if name == 'tunnel_ed25519' else KEY[:-4] + 'AQID'
+            (path / name).write_text('fixture-private')
+            (path / (name + '.pub')).write_text(public)
+            return public
+
+        @contextmanager
+        def prepare_payload(self, source, target):
+            assert source == paths.install_root / target.name
+            self.events.append('payload')
+            pending = program / 'EndpointSupportAccess.pending.exe'
+            pending.write_bytes(b'signed-fixture')
+
+            def apply_deferred():
+                self.events.append('start-passive')
+                assert (root / support.DEFERRED_MARKER).exists()
+                assert not (root / 'support.json').exists()
+                assert not (root / 'credential').exists()
+                pending.rename(target)
+                self.service = {'pid': 11, 'created_at': '2026-11-30T01:00:00+00:00'}
+
+            yield SimpleNamespace(old=None, state=None, pending=pending, apply_deferred=apply_deferred,
+                                  candidate={'version': (*map(int, support.COMPONENT_VERSION.split('.')), 0)})
+
+    return support, paths, intent, binding, root, Ops()
+
+
+def test_deferred_preparation_and_registration_are_distinct_and_idempotent(deferred_prepared):
+    support, paths, intent, binding, root, ops = deferred_prepared
+    intent['support_preparation'] = support.prepare_deferred_upgrade(paths, intent, _ops=ops)
+    assert ops.events == ['payload', 'dependencies', 'tunnel_ed25519', 'host_ed25519', 'start-passive']
+    assert intent['support_preparation']['service'] == ops.service
+    client = DeferredRegistrationClient()
+    assert support.complete_deferred_registration(paths, intent, binding, _ops=ops, _client=client) is True
+    assert (root / 'support.json').exists()
+    assert (root / 'credential').read_text() == TOKEN
+    assert support.complete_deferred_registration(paths, intent, binding, _ops=ops, _client=client) is True
+    assert client.calls == [({'tunnel_public_key': KEY, 'host_public_key': KEY[:-4] + 'AQID',
+                             'component_version': support.COMPONENT_VERSION}, binding)]
+    assert ops.events == ['payload', 'dependencies', 'tunnel_ed25519', 'host_ed25519', 'start-passive']
+
+
+def test_deferred_preparation_preserves_existing_stopped_service(deferred_prepared):
+    support, paths, intent, _, root, ops = deferred_prepared
+    ops.service = {'running': False}
+    assert support.prepare_deferred_upgrade(paths, intent, _ops=ops) is None
+    assert ops.events == []
+    assert not (root / support.DEFERRED_MARKER).exists()
+
+
+@pytest.mark.parametrize('status,terminal', [(409, True), (503, False)])
+def test_deferred_rejection_or_transient_loss_retains_passive_state(deferred_prepared, status, terminal):
+    support, paths, intent, binding, root, ops = deferred_prepared
+    intent['support_preparation'] = support.prepare_deferred_upgrade(paths, intent, _ops=ops)
+
+    class Reject:
+        def register_accepted_upgrade(self, body, request):
+            assert request == binding
+            raise support.SupportHTTPError(status, reset_device_id=DEVICE)
+
+    def complete():
+        return support.complete_deferred_registration(paths, intent, binding, _ops=ops, _client=Reject())
+
+    if terminal:
+        assert complete() is False
+    else:
+        with pytest.raises(support.SupportHTTPError):
+            complete()
+        assert support.complete_deferred_registration(paths, intent, binding, _ops=ops, _client=DeferredRegistrationClient()) is True
+    assert ops.events == ['payload', 'dependencies', 'tunnel_ed25519', 'host_ed25519', 'start-passive']
+    assert (root / 'support.json').exists() is not terminal
+
+
+def test_deferred_completion_refuses_stopped_or_replaced_service(deferred_prepared):
+    support, paths, intent, binding, root, ops = deferred_prepared
+    intent['support_preparation'] = support.prepare_deferred_upgrade(paths, intent, _ops=ops)
+    ops.service = {'pid': 12, 'created_at': '2026-11-30T01:01:00+00:00'}
+    client = DeferredRegistrationClient()
+    assert support.complete_deferred_registration(paths, intent, binding, _ops=ops, _client=client) is False
+    assert not client.calls
+    assert not (root / 'credential').exists()
+    assert not (root / 'support.json').exists()
+
+
+def test_deferred_start_failure_cleans_only_proven_new_files(deferred_prepared):
+    from contextlib import contextmanager
+    from pc_agent.platform.windows import support_access_native as native
+
+    support, paths, intent, _, root, ops = deferred_prepared
+    original = ops.prepare_payload
+
+    @contextmanager
+    def failing_payload(source, target):
+        with original(source, target) as activation:
+            def fail_after_safe_scm_compensation():
+                activation.pending.unlink()
+                raise native.DeferredPreparationCompensated('support_deferred_preparation_failed')
+
+            activation.apply_deferred = fail_after_safe_scm_compensation
+            yield activation
+
+    ops.prepare_payload = failing_payload
+    receipt = root / 'os-servicing.json'
+    original_receipt = receipt.read_bytes()
+    with pytest.raises(native.DeferredPreparationCompensated):
+        support.prepare_deferred_upgrade(paths, intent, _ops=ops)
+    assert receipt.read_bytes() == original_receipt
+    assert sorted(entry.name for entry in root.iterdir()) == ['os-servicing-' + 'a'*32, receipt.name]
+
+
+@pytest.mark.parametrize('failure', ['start', 'readiness'])
+def test_fresh_native_service_failure_compensates_same_demand_start_handle(monkeypatch, tmp_path, failure):
+    native = importlib.import_module('pc_agent.platform.windows.support_access_native')
+    import win32service
+
+    manager, created = object(), object()
+    target = tmp_path / 'EndpointSupportAccess.exe'
+    config = (16, win32service.SERVICE_DEMAND_START, 1, '"' + str(target) + '"',
+              '', 0, [], 'LocalSystem', 'Endpoint Support Access')
+    removals = []
+
+    class Missing(Exception):
+        winerror = 1060
+
+    def open_service(*args):
+        raise Missing()
+
+    def create_service(*args):
+        assert args[0] is manager
+        assert args[5] == win32service.SERVICE_DEMAND_START
+        return created
+
+    def fail(*args):
+        raise ValueError('synthetic-' + failure)
+
+    monkeypatch.setattr(native, 'assert_private', lambda path: None)
+    monkeypatch.setattr(win32service, 'OpenSCManager', lambda *a: manager)
+    monkeypatch.setattr(win32service, 'OpenService', open_service)
+    monkeypatch.setattr(win32service, 'CreateService', create_service)
+    monkeypatch.setattr(win32service, 'QueryServiceConfig', lambda h: config if h is created else None)
+    monkeypatch.setattr(win32service, 'StartService', fail if failure == 'start' else lambda *a: None)
+    monkeypatch.setattr(win32service, 'ChangeServiceConfig2', fail)
+    monkeypatch.setattr(win32service, 'ChangeServiceConfig', fail)
+    monkeypatch.setattr(win32service, 'CloseServiceHandle', lambda h: None)
+    ops = native.WindowsSupportOps()
+    monkeypatch.setattr(ops, 'prove_service_ready', fail)
+    monkeypatch.setattr(ops, '_remove_failed_deferred_service', lambda *a: removals.append(a))
+
+    with pytest.raises(native.DeferredPreparationCompensated) as captured:
+        ops.install_service(target, require_absent=True)
+    assert str(captured.value.__cause__) == 'synthetic-' + failure
+    assert removals == [(created, target, config)]
