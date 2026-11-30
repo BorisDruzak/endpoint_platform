@@ -281,11 +281,9 @@ def _worker_state(paths, intent, *, verified_live_job=None):
             or job['release']['sha256'] != intent['setup_sha256']
             or job['release']['msi_sha256'] != intent['msi_sha256']):
         return 'conflict'
-    if job['native_exit'] is None:
-        if verified_live_job is None:
-            return 'waiting_for_setup'
-    elif (type(job['native_exit']) is not int or job['native_exit'] != 0
-            or job.get('native_exit_hold_preserved') or job['phase'] not in {'installing', 'verifying', 'applied'}
+    if job['native_exit'] is not None and (type(job['native_exit']) is not int or job['native_exit'] != 0
+            or job.get('native_exit_hold_preserved')
+            or job['phase'] not in {'installing', 'verifying', 'recovery_required', 'applied'}
             or not _instant(job['native_created']) <= _instant(job['native_ended']) <= datetime.now(UTC)):
         return 'conflict'
     observed = _current_fact(paths, job, transaction=intent['transaction_id'])
@@ -299,6 +297,13 @@ def _worker_state(paths, intent, *, verified_live_job=None):
         return 'pending'
     if not timedelta(0) <= datetime.now(UTC) - _instant(fact['ack']['received_at']) < _GRACE:
         return 'conflict'
+    if verified_live_job is None and job['native_exit'] is None:
+        return 'waiting_for_setup'
+    # For a completed Setup, native0 and installation delivery can precede
+    # the observer's runtime verification. Persist until the same Console
+    # assignment acknowledges applied, even if verification needs a retry.
+    if verified_live_job is None and job['phase'] != 'applied':
+        return 'waiting_for_verification'
     if verified_foundation_release(paths) != stage.binding.new_release:
         return 'conflict'
     core = inspect_installed_core(paths, resulting_foundation=stage.binding.new_release['version']).current
@@ -346,7 +351,7 @@ def finish_after_ack(paths, fact, *, verified_live_job=None):
             or intent['msi_sha256'] != fact['native']['msi_sha256']):
         return True
     result = _worker_state(paths, intent, verified_live_job=verified_live_job)
-    if result in {'waiting_for_setup', 'pending'}:
+    if result in {'waiting_for_setup', 'waiting_for_verification', 'pending'}:
         return False
     if result == 'acknowledged':
         from .setup_entry import _write_support_install_result
@@ -362,5 +367,7 @@ def finish_after_ack(paths, fact, *, verified_live_job=None):
                 return True
             installed = complete_deferred_registration(paths, intent, binding)
             _write_support_install_result(installed, None if installed else 'support_install_failed')
+    else:
+        _log_preparation(paths, 'UNAVAILABLE', 'ACK_BINDING_CONFLICT')
     path.unlink(missing_ok=True)
     return True

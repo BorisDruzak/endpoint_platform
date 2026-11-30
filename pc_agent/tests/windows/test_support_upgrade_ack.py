@@ -246,7 +246,7 @@ def test_only_original_setup_can_prepare_and_reconcile_an_ack_race(monkeypatch, 
 
 
 @pytest.mark.parametrize('defect', [
-    None, 'setup_running', 'setup_nonzero', 'recovery_hold', 'replaced_attempt',
+    None, 'setup_running', 'setup_nonzero', 'explicit_hold', 'replaced_attempt',
     'superseded_event', 'no_ack', 'identity_changed', 'foundation_changed', 'core_changed',
     'expired_ack', 'future_ack', 'verified_live_setup',
 ])
@@ -265,8 +265,9 @@ def test_worker_requires_exact_retained_native0_and_current_ack(monkeypatch, tmp
     }
     release = {'sha256': setup_hash, 'msi_sha256': msi_hash, 'version': '3.2.289'}
     job = dict(device_id=device, attempt_id=assignment if defect == 'replaced_attempt' else attempt,
-        release=release, phase='verifying', native_exit=None if defect in {'setup_running', 'verified_live_setup'} else
-        21 if defect == 'setup_nonzero' else 0, native_exit_hold_preserved=defect == 'recovery_hold',
+        release=release, phase='installing' if defect == 'verified_live_setup' else 'applied',
+        native_exit=None if defect in {'setup_running', 'verified_live_setup'} else
+        21 if defect == 'setup_nonzero' else 0, native_exit_hold_preserved=defect == 'explicit_hold',
         native_created=(now - timedelta(hours=3, minutes=4)).isoformat(),
         native_ended=(now - timedelta(hours=3)).isoformat())
     stage = SimpleNamespace(binding=SimpleNamespace(new_release=release, candidate_version='3.2.289',
@@ -288,6 +289,71 @@ def test_worker_requires_exact_retained_native0_and_current_ack(monkeypatch, tmp
                 'setup_running': 'waiting_for_setup', 'no_ack': 'pending'}
     live_job = job if defect == 'verified_live_setup' else None
     assert worker._worker_state(paths, intent, verified_live_job=live_job) == expected.get(defect, 'conflict')
+
+
+@pytest.mark.parametrize('terminal_change', [None, 'expired_ack', 'wrong_attempt', 'wrong_stage'])
+def test_native0_ack_does_not_discard_preparation_during_observer_recovery(monkeypatch, tmp_path, terminal_change):
+    from pc_agent.platform.windows import installation_provenance, setup_entry, support_access, support_upgrade_ack as worker
+
+    now = datetime.now(UTC)
+    event, assignment, attempt, transaction, device = (str(uuid4()) for _ in range(5))
+    msi_sha, setup_sha, tree_sha, revision = '1' * 64, '2' * 64, '3' * 64, '4' * 40
+    paths = SimpleNamespace(pending_path=tmp_path / 'data' / 'Agent' / 'updates' / 'pending_update.json',
+                            install_root=tmp_path / 'program' / 'Agent')
+    intent = dict(installation_event_id=event, assignment_id=assignment, attempt_id=attempt,
+                  transaction_id=transaction, device_id=device, msi_sha256=msi_sha, setup_sha256=setup_sha,
+                  private_sha256={'device-credential': '5' * 64}, support_preparation={'saved': True})
+    path = worker._intent_path(paths, event)
+    path.parent.mkdir(parents=True)
+    path.write_text('protected preparation', encoding='ascii')
+    fact = dict(action='installed', event={'event_id': event}, device_id=device, transaction_id=transaction,
+                native={'msi_sha256': msi_sha, 'exit_code': 0}, ack={'received_at': now.isoformat()},
+                occurred_at=(now - timedelta(minutes=30)).isoformat())
+    release = dict(package_sha256=msi_sha, version='3.2.289', source_revision=revision)
+    stage = SimpleNamespace(binding=SimpleNamespace(new_release=release, candidate_version='3.2.289',
+        candidate_source_revision=revision, candidate_tree_sha256=tree_sha))
+    job = dict(device_id=device, attempt_id=attempt, phase='recovery_required', native_exit=0,
+               release=dict(sha256=setup_sha, msi_sha256=msi_sha),
+               native_created=(now - timedelta(minutes=35)).isoformat(),
+               native_ended=(now - timedelta(minutes=29)).isoformat())
+    core = SimpleNamespace(identity=SimpleNamespace(version='3.2.289', source_revision=revision,
+                           tree_sha256=tree_sha))
+    completed = []
+    reported = []
+    monkeypatch.setattr(worker, '_load_intent', lambda *a: intent)
+    monkeypatch.setattr(worker, '_read_console_attempt', lambda *a: (job, {}))
+    monkeypatch.setattr(worker, '_current_fact', lambda *a, **kw: (stage, fact))
+    monkeypatch.setattr(worker, '_private_hashes', lambda _: intent['private_sha256'])
+    monkeypatch.setattr(worker.durable_state, '_pinned_copy_source', lambda _: nullcontext())
+    monkeypatch.setattr(installation_provenance, 'verified_foundation_release', lambda _: release)
+    monkeypatch.setattr(installation_provenance, 'inspect_installed_core', lambda *a, **kw: SimpleNamespace(current=core))
+    monkeypatch.setattr(support_access, 'complete_deferred_registration', lambda *a: completed.append(a) or True)
+    monkeypatch.setattr(setup_entry, '_write_support_install_result', lambda *a: reported.append(a))
+
+    for phase in ('recovery_required', 'verifying', 'recovery_required', 'verifying'):
+        job['phase'] = phase
+        assert worker.finish_after_ack(paths, fact) is False
+        assert path.read_text(encoding='ascii') == 'protected preparation'
+        assert not completed and not reported
+
+    if terminal_change == 'expired_ack':
+        fact['ack']['received_at'] = (now - worker._GRACE).isoformat()
+    elif terminal_change == 'wrong_attempt':
+        job['attempt_id'] = str(uuid4())
+    elif terminal_change == 'wrong_stage':
+        monkeypatch.setattr(worker, '_current_fact', lambda *a, **kw: None)
+    else:
+        job['phase'] = 'applied'
+    assert worker.finish_after_ack(paths, fact) is True
+    assert not path.exists()
+    if terminal_change is None:
+        binding = support_access.AcceptedSupportUpgrade(event, assignment, attempt)
+        assert completed == [(paths, intent, binding)]
+        assert reported == [(True, None)]
+        assert worker.finish_after_ack(paths, fact) is True
+        assert len(completed) == 1
+    else:
+        assert not completed and not reported
 
 
 @pytest.mark.parametrize('defect', [None, 'historical_stage', 'subsequent_removal', 'predecessor_mismatch'])
