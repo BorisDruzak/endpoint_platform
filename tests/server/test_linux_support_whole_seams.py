@@ -181,6 +181,10 @@ async def service_recovery(provider, row, settings, monkeypatch, *, persistent=F
     monkeypatch.setattr(service, 'SupportHTTPS', HTTPS)
     monkeypatch.setattr(service, 'NativeChildren', Children)
     monkeypatch.setattr(service, 'validate_account', account)
+    # This test replaces host I/O. The Linux service tests exercise journald itself.
+    journal_failures = []
+    monkeypatch.setattr(service, '_write_policy_failure',
+                        lambda stage, failure: journal_failures.append((stage, type(failure))))
     monkeypatch.setattr(service, 'boot_time', lambda: clock[0])
     monkeypatch.setattr(service, 'boot_id', lambda: 'same-boot')
     await asyncio.to_thread(service.run_service, stop_event=stop)
@@ -192,6 +196,8 @@ async def service_recovery(provider, row, settings, monkeypatch, *, persistent=F
         stop.clear()
         await asyncio.to_thread(service.run_service, stop_event=stop)
     expected = {'account':'configuration_conflict','native':'tunnel_failed','https':'policy_unavailable'}[failure]
+    if failure in {'account', 'native'}:
+        assert any(error is SupportError for _, error in journal_failures)
     assert outgoing[1]['last_error_code'] == expected
     assert projections[1] is False
     assert readiness or failure=='https'
