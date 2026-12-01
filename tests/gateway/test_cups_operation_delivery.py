@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import httpx
@@ -7,10 +7,12 @@ import pytest
 from sqlalchemy import select
 
 from endpoint_contracts.cups_actions import CUPS_TEST_PAGE_SUBMIT
-from endpoint_contracts import AgentCommandAckV1
+from endpoint_contracts import AgentCommandAckV1, AgentResultV1
 from endpoint_server.auth import scopes as auth
-from endpoint_server.db.models import AuditEvent, ServiceClient, ServiceCredential
-from endpoint_server.gateway.command_service import CommandService, next_pending_command
+from endpoint_server.db.models import (
+    AuditEvent, Command, CommandDelivery, CommandResult, EndpointOperation, ServiceClient, ServiceCredential,
+)
+from endpoint_server.gateway.command_service import CommandService, CommandStateRejected, next_pending_command
 from endpoint_server.main import create_app
 from pc_agent.primitives.service_printer import cups_actions
 from pc_agent.runtime.command_executor import CommandExecutor
@@ -115,3 +117,84 @@ async def test_separate_cups_scope_delivers_once_and_records_outcome(session_pro
         assert [entry.action for entry in audit] == ["endpoint.cups_action_queued", "endpoint.cups_action_succeeded"]
         assert audit[0].actor_identifier == "cups-operator-fixture"
         assert audit[1].details["cups_job_id"] == "office-42"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["delivered", "running", "acknowledged"])
+async def test_cups_queue_refusal_is_terminal_only_after_ack_before_start(session_provider, stage):
+    device_id = (await seed_device(session_provider)).id
+    operation_id, client_id = uuid4(), uuid4()
+    now = datetime.now(UTC)
+    async with session_provider() as session:
+        session.add(ServiceClient(id=client_id, client_identifier="cups-queue-fixture", display_name="CUPS fixture"))
+        await session.flush()
+        session.add(EndpointOperation(
+            id=operation_id, created_at=now, requested_by_service_client_id=client_id,
+            device_id=device_id, idempotency_key=str(operation_id), capability=CUPS_TEST_PAGE_SUBMIT,
+            parameters={"queue": "lab-only"}, status="queued", deadline_at=now + timedelta(minutes=5),
+        ))
+        await session.commit()
+
+    capabilities = {CUPS_TEST_PAGE_SUBMIT}
+    agent_instance = uuid4()
+    presence = await _open_session(
+        session_provider, device_id=device_id, instance_id=agent_instance, capabilities=list(capabilities),
+    )
+    service = CommandService(session_provider)
+    sent = []
+    assert await service.deliver_next(
+        device_id, presence.session_id, sent.append, allowed_capabilities=capabilities, agent_platform="linux_amd64",
+    )
+    command_id = sent[0].payload.command_id
+    if stage != "delivered":
+        decision = await service.record_ack(
+            device_id=device_id, session_id=presence.session_id, start_permission=True,
+            acknowledgement=AgentCommandAckV1(
+                schema_version="agent_command_ack_v1", command_id=command_id, device_id=device_id,
+                status=stage, acknowledged_at=datetime.now(UTC),
+            ),
+        )
+        assert (decision is not None) == (stage == "running")
+    result = AgentResultV1(
+        schema_version="agent_result_v1", command_id=command_id, device_id=device_id,
+        status="failed", message="AGENT_COMMAND_QUEUE_FULL", completed_at=datetime.now(UTC),
+    )
+    delivery = dict(device_id=device_id, device_instance_id=presence.device_instance_id,
+                    session_id=presence.session_id, durable_replay=True)
+    if stage != "acknowledged":
+        with pytest.raises(CommandStateRejected):
+            await service.record_result(**delivery, result_sequence=12, result=result)
+        async with session_provider() as session:
+            assert (await session.get(EndpointOperation, operation_id)).status == stage
+            assert await session.scalar(select(CommandResult).where(CommandResult.command_id == command_id)) is None
+        return
+
+    with pytest.raises(CommandStateRejected):
+        await service.record_result(**delivery, result_sequence=12, result=result.model_copy(update={"message": "other"}))
+    first = await service.record_result(**delivery, result_sequence=12, result=result)
+    assert first.payload.command_id == command_id and first.payload.result_sequence == 12
+
+    presence = await _open_session(
+        session_provider, device_id=device_id, instance_id=agent_instance, capabilities=list(capabilities),
+    )
+    delivery["session_id"] = presence.session_id
+    replay = await service.record_result(**delivery, result_sequence=2, result=result)
+    assert replay.payload.command_id == command_id and replay.payload.result_sequence == 2
+    with pytest.raises(CommandStateRejected):
+        await service.record_result(
+            **delivery, result_sequence=3,
+            result=result.model_copy(update={"completed_at": result.completed_at + timedelta(microseconds=1)}),
+        )
+
+    async with session_provider() as session:
+        operation = await session.get(EndpointOperation, operation_id)
+        command = await session.get(Command, command_id)
+        command_delivery = await session.scalar(select(CommandDelivery).where(CommandDelivery.command_id == command_id))
+        stored = (await session.scalars(select(CommandResult).where(CommandResult.command_id == command_id))).one()
+        audit = (await session.scalars(select(AuditEvent).where(AuditEvent.object_identifier == str(operation_id)))).one()
+        assert operation.status == command.status == command_delivery.status == stored.status == "failed"
+        assert operation.error_code == "agent_command_queue_full"
+        assert operation.action_result is None and operation.completed_at == stored.completed_at
+        assert stored.result_sequence == 12
+        assert audit.action == "endpoint.cups_action_failed"
+        assert audit.details["error_code"] == operation.error_code and audit.details["cups_job_id"] is None
