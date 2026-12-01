@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import aiohttp
 import pytest
 
 from pc_agent.gateway_update_runtime import GatewayUpdateRuntime
@@ -373,6 +374,84 @@ async def test_startup_reports_rolled_back_release_from_launcher_marker(
         (_OPERATION_ID, "scheduled_retry"),
         (_OPERATION_ID, "rolled_back:3.1.76:launcher_rolled_back"),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("journal_test_directory")
+@pytest.mark.parametrize("before_rollback", ["accepted", "lost_response", "legacy_duplicate", "unreported"])
+async def test_alt_rollback_preserves_the_original_terminal_report(tmp_path, before_rollback):
+    from pc_agent.endpoint_gateway import _gateway_update_runtime
+
+    class Response:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+    class Session:
+        def __init__(self):
+            self.posts = []
+            self.drop_response = False
+
+        def post(self, url, *, headers, json):
+            assert url.endswith(f"/agent/v1/updates/{_OPERATION_ID}/reports")
+            self.posts.append(json)
+            if self.drop_response:
+                raise aiohttp.ServerDisconnectedError()
+            return Response()
+
+    updates = tmp_path / "updates"
+    updates.mkdir()
+    assigned, previous = "3.2.206", "3.2.291"
+    (updates / "update_history.json").write_text(json.dumps([
+        {"operation_id": _OPERATION_ID, "success": True, "version": assigned},
+    ]))
+    (updates / "endpoint_update_state.json").write_text(json.dumps([{
+        "operation_id": _OPERATION_ID, "assigned_version": assigned, "rollback_version": previous,
+        "scheduled_ack_delivered_at": "2026-12-01T20:20:00+00:00",
+    }]))
+    selector = tmp_path / "current.json"
+    reports = updates / "endpoint_update_reports.json"
+    session = Session()
+
+    def runtime(version):
+        selector.write_text(json.dumps({"schema_version": 1, "version": version, "source_revision": "a" * 40}))
+        return _gateway_update_runtime(
+            session, endpoint_origin="https://endpoint.example.test", credential_source=lambda: "lab-token",
+            data_root=tmp_path, current_selector=selector,
+        )
+
+    if before_rollback != "unreported":
+        session.drop_response = before_rollback == "lost_response"
+        assert await runtime(assigned).report_startup_outcome() is (not session.drop_response)
+        assert len(session.posts) == 1 and session.posts[0]["status"] == "applied"
+    if before_rollback == "legacy_duplicate":
+        rows = json.loads(reports.read_text())
+        rows.append({**rows[0], "status": "rolled_back", "report_key": "f" * 32,
+                     "reported_version": previous, "safe_code": "launcher_rolled_back", "delivered_at": None})
+        reports.write_text(json.dumps(rows))
+
+    (updates / "last_failed_launch.json").write_text(json.dumps({
+        "crashed_version": assigned, "rollback_version": previous, "reason": "startup_crash_rollback",
+    }))
+    session.drop_response = False
+    stored = reports.read_bytes() if reports.exists() else None
+    assert await runtime(previous).report_startup_outcome() is True
+    assert await runtime(previous).report_startup_outcome() is True
+
+    if before_rollback in ("accepted", "legacy_duplicate"):
+        assert len(session.posts) == 1
+        assert reports.read_bytes() == stored
+    elif before_rollback == "lost_response":
+        assert len(session.posts) == 2 and session.posts[0] == session.posts[1]
+        result, = json.loads(reports.read_text())
+        assert result["report_key"] == session.posts[0]["report_key"] and result["delivered_at"]
+    else:
+        posted, = session.posts
+        assert posted["status"] == "rolled_back" and posted["reported_version"] == previous
 
 
 @pytest.mark.parametrize('success,version,status,code', [
