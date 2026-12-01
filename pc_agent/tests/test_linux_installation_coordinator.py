@@ -279,6 +279,54 @@ def test_preflight_refusal_keeps_receipt_without_reserving_unknown_native_owner(
     assert backend.calls == ['prepare', 'rpm', 'retry']
 
 
+@pytest.mark.parametrize(('mode', 'uid', 'gid'), [
+    (0o040700, 0, 0),
+    (0o040755, 1, 0),
+    (0o040755, 0, 1),
+    (0o120777, 0, 0),
+    (0o100755, 0, 0),
+])
+def test_unsafe_config_directory_refuses_native_install_before_preparation(monkeypatch, mode, uid, gid):
+    from types import SimpleNamespace
+
+    from pc_agent.platform.linux import installation_coordinator as setup
+    from pc_agent.platform.linux.installation_lifecycle import InstallationPending, LifecycleJournal
+
+    directory = SimpleNamespace(lstat=lambda: SimpleNamespace(st_mode=mode, st_uid=uid, st_gid=gid))
+    monkeypatch.setattr(setup, 'CONFIG_DIRECTORY', directory, raising=False)
+    store = MemoryStore()
+    journal = LifecycleJournal(store)
+    backend = setup.RPMBackend(store)
+    monkeypatch.setattr(backend, 'prepare', lambda *_: pytest.fail('native preparation must not start'))
+    monkeypatch.setattr(backend, 'execute', lambda *_: pytest.fail('RPM must not run'))
+
+    with pytest.raises(InstallationPending, match='native_configuration_directory_invalid'):
+        setup.NativeCoordinator(journal, backend).operate('install', source(), [], device_id=None)
+
+    assert journal.state()['operation'] is None
+    assert any(name.startswith('refused-') for name in store.data)
+
+
+@pytest.mark.parametrize(('action', 'mode'), [
+    ('install', None),
+    ('install', 0o040755),
+    ('upgrade', 0o040755),
+    ('remove', 0o040700),
+])
+def test_native_preflight_preserves_supported_config_directory_states(monkeypatch, action, mode):
+    from types import SimpleNamespace
+
+    from pc_agent.platform.linux import installation_coordinator as setup
+
+    def lstat():
+        if mode is None:
+            raise FileNotFoundError
+        return SimpleNamespace(st_mode=mode, st_uid=0, st_gid=0)
+
+    monkeypatch.setattr(setup, 'CONFIG_DIRECTORY', SimpleNamespace(lstat=lstat))
+    setup.RPMBackend(MemoryStore()).preflight(action, source())
+
+
 def test_preparation_interruption_recovers_owned_state_without_rpm_and_preserves_receipt():
     from pc_agent.platform.linux.installation_coordinator import NativeCoordinator
     from pc_agent.platform.linux.installation_lifecycle import LifecycleJournal

@@ -23,12 +23,18 @@ from pc_agent.platform.linux.installation_configuration import (
 from pc_agent.version import AGENT_VERSION
 
 KEY = Path('/usr/share/endpoint-agent/endpoint-rpm-release.asc')
+CONFIG_DIRECTORY = Path('/etc/endpoint-agent')
 NATIVE_UNITS = ('endpoint-agent.service', 'endpoint-agent-update.path', 'endpoint-agent-update.service',
     'endpoint-support-access.service', 'endpoint-agent-setup-retry.timer')
 
 
 REPAIR_UNITS = NATIVE_UNITS + ('endpoint-agent-browser-policy.service',
     'endpoint-agent-update-rearm.timer', 'endpoint-agent-update-rearm.service')
+
+
+class ConfigurationDirectoryInvalid(InstallationPending):
+    def __init__(self):
+        super().__init__('native_configuration_directory_invalid')
 
 
 def public_unit_state(properties):
@@ -224,6 +230,17 @@ class RPMBackend:
             path = Path('/var/lib/endpoint-agent/updates')/name
             if path.exists() or path.is_symlink():
                 raise InstallationPending('core_update_ownership_pending')
+        if action == 'remove':
+            return
+        try:
+            details = CONFIG_DIRECTORY.lstat()
+        except FileNotFoundError:
+            return  # The Core RPM creates the directory on a clean host.
+        except OSError as exc:
+            raise ConfigurationDirectoryInvalid() from exc
+        if (not stat.S_ISDIR(details.st_mode) or details.st_uid != 0
+                or details.st_gid != 0 or stat.S_IMODE(details.st_mode) != 0o755):
+            raise ConfigurationDirectoryInvalid()
     def _unit_state(self, unit):
         names = ('LoadState,FragmentPath,DropInPaths,NeedDaemonReload,Environment,'
             'UnitFileState,ActiveState,Job,MainPID,ControlPID,InactiveEnterTimestampMonotonic,ActiveEnterTimestampMonotonic')
@@ -926,6 +943,10 @@ def main(argv=None):
         result = subprocess.run([sys.executable, 'notify'], stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120, env=ENV)
         return result.returncode
+    except ConfigurationDirectoryInvalid:
+        print('Endpoint native preflight refused: /etc/endpoint-agent must be a root:root directory with mode 0755.',
+              file=sys.stderr)
+        return 21
     except Exception:
         print('Endpoint native operation pending; retained receipt requires reconciliation.', file=sys.stderr)
         return 21
