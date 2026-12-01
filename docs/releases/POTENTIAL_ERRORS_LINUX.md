@@ -220,8 +220,8 @@ GNOME Wayland дали `LOCKED` и `UNLOCKED`. Событие блокировк
 После перезагрузки XDG-автозапуск из исходных файлов создал
 пользовательский файл окружения с режимом `0600` и запустил
 `endpoint-user-sensor.service`. Служба вернула 1 на образе без RPM
-и селектора Core. Приёмка из установленного RPM, доставка Activity
-в Gateway и транзакция на штатном образе без KF6IdleTime ещё открыты.
+и селектора Core. Приёмка из установленного RPM и доставка Activity
+в Gateway ещё открыты.
 Чистый снимок GNOME сохранён, VM487 возвращена к профилю 11.4
 и остановлена. Сводка 10 квитанций и входных файлов
 `verified-gnome-develop-summary.json` находится в
@@ -233,11 +233,32 @@ SHA-256 сводки —
 `Requires: (... if ...)` и `Suggests:`. В тестовом RPM фильтр
 `%filter_from_requires` удалил только зависимость от
 `libKF6IdleTime.so.6()(64bit)`. У установленной Plasma
-`plasma-workspace` сама требует эту библиотеку. Такой вариант
-нужно проверить на точной паре RPM и обеих штатных средах.
+`plasma-workspace` сама требует эту библиотеку.
 Квитанции `builder-optional-dependency-rpm-retry.json`,
 `builder-suggests-rpm.json`, `builder-filtered-rpm.json`
 и `builder-kde-owner.json` в той же папке.
+
+**Точная пара DEVELOP прошла транзакционный тест на обеих средах.**
+Офлайн-сборка из `0b789fe6a13ad3d5b89413b63dcc1848c1375848` сохранила
+версии Core и UserSensor `3.2.291-alt6`. Из `rpm -qpR` UserSensor
+ушла только зависимость от `libKF6IdleTime.so.6()(64bit)`. Требования
+Qt и подпакета Core совпали, двоичный KDE-помощник совпал по SHA-256.
+
+На чистой ALT Workstation 11.2 без KF6IdleTime `rpm -U --test`
+вернул 0. Замороженный UserSensor из распакованного Core передал
+`IDLE → LOCKED → IDLE` через Unix-сокет с проверкой UID и logind
+непосредственно в штатный код локального приёмника Activity.
+На ALT Workstation K 11.5 RC та же пара прошла `rpm -U --test`.
+В Plasma Wayland распакованный KDE-помощник загрузил штатную
+KF6IdleTime 6.31.0-alt1. После тестового нажатия он сообщил
+0 мс простоя. Это проверка DEVELOP без установки пакетов.
+VM487 возвращена к снимку 11.4, снимки GNOME и Plasma RC сохранены.
+VM486 и VM487 остановлены.
+
+Сводка 20 квитанций и артефактов `verified-gnome-rpm-summary.json`
+находится в `C:/endpoint-platform-wix-build/linux-stability-gnome-rpm-20261202/`.
+SHA-256 сводки —
+`718bdc68a909b9d4119750c8547a8bbb65300e95f4efeab67665a010ab434124`.
 
 На VM487 установлена Workstation 11.2 с официального x86_64 ISO,
 контрольная сумма SHA-512 совпала. На чистом образе `rpm -U --test`
