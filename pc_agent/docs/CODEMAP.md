@@ -32,6 +32,11 @@ runs the packaged Core prerequisite checker before completing native install or
 upgrade reconciliation. A missing or unusable runtime selection keeps the
 recorded native result pending and withholds enrollment. Remove verifies the
 installed RPM source before erase and the package absence after erase.
+Before preparing an install, upgrade or repair, Setup refuses an existing
+`/etc/endpoint-agent` that is not a real root:root directory with mode
+`0755`. For a clean host, the Core RPM creates the missing directory.
+The packaged Support unit requires its own configuration written by successful
+registration. Core and updater readiness markers are independent of this gate.
 Before RPM runs, verified retained packages and the frozen Setup executor are
 written to temporary siblings under the installation lock. Setup verifies the
 written digest, flushes the file, atomically publishes its digest-named copy

@@ -59,7 +59,10 @@ Setup**. The RPM creates a missing `/etc/endpoint-agent` with owner and group
 itself with `stat -c '%F %u:%g %a %n' -- /etc/endpoint-agent`. A real directory
 owned by UID/GID 0 with mode `0755` meets this particular check. Files inside
 retain their separate private permissions. If ownership, type or mode differs,
-resolve the provisioning discrepancy before installing.
+resolve the provisioning discrepancy before installing. In DEVELOP, Setup
+checks the existing directory before preparing an install, upgrade or repair
+and reports the expected ownership and mode with exit 21. Confirm the
+preflight refusal receipt before retrying after the directory is corrected.
 
 On .267, an existing directory at `0700` caused the Core post-install hook
 to fail before the version selector was created, even though RPM returned 0.
@@ -104,6 +107,16 @@ exact matching final package state. Native nonzero, unknown exit, external RPM
 intent or contradictory files remain pending for explicit diagnosis. Exit21 is a
 pending/recovery result, not permission to rerun installation. Direct bare RPM
 hooks can stage intent but cannot assert native0; they do not start Core.
+On the signed 3.2.278 an install against the existing `0700` directory left
+both RPMs and native0 with no selector. Correct directory mode and a clean
+`rpm -V` still left this operation pending. The offline factory Lab recovery
+checked the retained Setup, signed RPMs, installed files and initial selector
+against the original operation, then finished the missing post-install
+steps under the installation lock. An ordinary reboot and automatic
+`reconcile` completed writeback on the same RPM transaction and kept
+enrollment pending. For a registered device, an upgrade, or an unknown
+native result, retain the journal and receipts for explicit diagnosis.
+[Lab findings](../releases/POTENTIAL_ERRORS_LINUX.md#lnx-03-rpm-вернул-0-но-селектор-отсутствует)
 
 Managed install, upgrade and repair verify RPM state and the selector and
 flush the package filesystems, RPM database and selector before committing
@@ -138,6 +151,12 @@ Direct RPM intent clears this marker under the installation lock. The native
 `%pre` hook uses existing Setup before replacing files, or refuses a stale marker
 when no trusted installed helper is available. Only pre/post hooks from the same
 actual RPM PID/start/boot identity share an unmanaged pending receipt.
+
+In DEVELOP the Support unit checks for its own bootstrap configuration before
+starting. Setup saves that configuration after registration and before starting
+Support. This also covers a reboot after offline reinstall while registration
+is pending. Once configured, Support can start independently of the Core and
+updater readiness markers.
 
 The installed-only retry timer uses the same bounded reconciliation path after
 offline installation. It stops after exact bootstrap completion. Runtime401,
