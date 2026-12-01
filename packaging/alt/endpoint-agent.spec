@@ -45,6 +45,9 @@ Source56: build_linux_native_manifest.py
 Source58: endpoint-agent-native-reboot.service
 %endif
 %if_with user_sensor
+# ALT Plasma supplies KF6IdleTime through plasma-workspace. GNOME reads
+# Mutter over D-Bus. Keep the Qt and other generated requirements intact.
+%filter_from_requires /^libKF6IdleTime[.]so[.]6[(]/d
 Source30: endpoint-kde-probe
 Source31: foreground.js
 Source32: start-user-sensor.py
@@ -85,7 +88,8 @@ Requires: libnotify
 %description user-sensor
 Optional per-user KDE Plasma 6 idle/foreground and GNOME idle adapters.
 Both use the local sensor contract and leave device credentials and the server
-connection with Core. Qt and KDE dependencies belong to this optional package.
+connection with Core. The Plasma probe uses KF6IdleTime from the installed
+desktop. The RPM retains the Qt runtime requirements.
 %endif
 
 %description
