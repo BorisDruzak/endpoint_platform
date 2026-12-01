@@ -1,6 +1,7 @@
 [Unit]
 Description=Independent Endpoint Linux Support
 After=network.target
+ConditionPathExists=/var/lib/endpoint-support-access/config.json
 
 [Service]
 Type=simple
