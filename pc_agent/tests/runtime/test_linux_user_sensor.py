@@ -1,4 +1,5 @@
-"""Content-free KDE probe records never become an invented ACTIVE observation."""
+"""Linux desktop samples never become an invented ACTIVE observation."""
+import asyncio
 import json
 
 import pytest
@@ -53,3 +54,66 @@ def test_wayland_startup_null_idle_remains_unknown_until_backend_observes_input(
     assert sample_record(json.dumps(record).encode(), session=_session()).desktop_state == 'UNKNOWN'
     record['idle_ms'] = 0
     assert sample_record(json.dumps(record).encode(), session=_session()).desktop_state == 'UNLOCKED'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'session, idle, shield, state, seconds',
+    [
+        (_session(), b't 61000\n', b'b false\n', 'UNLOCKED', 61),
+        (_session(), b't 0\n', b'b true\n', 'UNKNOWN', None),
+        (_session(), b't -1\n', b'b false\n', 'UNKNOWN', None),
+        (_session(), b'u 0\n', b'b false\n', 'UNKNOWN', None),
+        (_session(), b't 0\n', OSError('bus unavailable'), 'UNKNOWN', None),
+        (_session(locked=True), None, None, 'LOCKED', None),
+        (_session(active=False), None, None, 'DISCONNECTED', None),
+        (None, None, None, 'UNKNOWN', None),
+    ],
+)
+async def test_gnome_runtime_reports_mutter_idle_and_logind_state(
+    monkeypatch, session, idle, shield, state, seconds,
+):
+    from pc_agent.platform.linux import user_sensor, user_sensor_runtime
+    from pc_agent.platform.worktime_user import UserCompanion
+
+    calls = []
+
+    def desktop_bus(command, *_args, **_kwargs):
+        assert '--user' in command and '--auto-start=no' in command
+        method = command[-1]
+        calls.append(method)
+        if method == 'GetIdletime':
+            assert command[-4:-1] == ('org.gnome.Mutter.IdleMonitor', '/org/gnome/Mutter/IdleMonitor/Core',
+                                      'org.gnome.Mutter.IdleMonitor')
+            return idle
+        assert method == 'GetActive'
+        if isinstance(shield, OSError):
+            raise shield
+        return shield
+
+    async def kde_probe_unavailable(*_args, **_kwargs):
+        raise OSError('KWin helper unavailable on GNOME')
+
+    sent = []
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def publish(sample):
+        sent.append(sample)
+        loop.call_soon_threadsafe(stop.set)
+
+    monkeypatch.setenv('XDG_CURRENT_DESKTOP', 'GNOME-Classic:GNOME')
+    monkeypatch.setattr(user_sensor, '_execute_bounded_command', desktop_bus)
+    monkeypatch.setattr(user_sensor_runtime, 'own_session', lambda: session)
+    monkeypatch.setattr(user_sensor_runtime.asyncio, 'create_subprocess_exec', kde_probe_unavailable)
+    monkeypatch.setattr(user_sensor_runtime, 'send_user_sample', publish)
+    monkeypatch.setattr(UserCompanion, 'tick', lambda self: None)
+
+    await asyncio.wait_for(user_sensor_runtime.run_user_sensor(stop=stop), 2)
+
+    sample, = sent
+    assert (sample.desktop_state, sample.idle_seconds, sample.foreground) == (state, seconds, None)
+    if idle is None:
+        assert calls == []
+    else:
+        assert 'GetIdletime' in calls

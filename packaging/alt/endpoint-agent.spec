@@ -77,15 +77,15 @@ Requires: util-linux
 
 %if_with user_sensor
 %package user-sensor
-Summary: Unprivileged KDE session sensor for Endpoint Platform
+Summary: Unprivileged graphical session sensor for Endpoint Platform
 Group: System/Monitoring
 Requires: endpoint-agent = %{version}-%{release}
 Requires: libnotify
 
 %description user-sensor
-Optional per-user KDE Plasma 6 idle/foreground adapter. Uses the existing local
-sensor contract and never receives a device credential or opens a server
-connection. Qt and KDE dependencies belong only to this optional package.
+Optional per-user KDE Plasma 6 idle/foreground and GNOME idle adapters.
+Both use the local sensor contract and leave device credentials and the server
+connection with Core. Qt and KDE dependencies belong to this optional package.
 %endif
 
 %description

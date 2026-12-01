@@ -203,12 +203,41 @@ KDE через `OnlyShowIn=KDE;`. Наличие RPM на Workstation 11.2
 Mutter `48.5-alt1` отдавал возрастающее время простоя через
 `org.gnome.Mutter.IdleMonitor.GetIdletime`. GNOME Shell `48.5-alt2`
 ответил на `org.gnome.ScreenSaver.GetActive`. Проверка прошла от
-имени непривилегированного пользователя. Текущий UserSensor всегда
-запускает KDE-пробу, которая берёт данные об активном окне из KWin.
-Для GNOME требуется поддержка его интерфейсов в UserSensor и отдельная
-приёмка доставки Activity. Квитанция проверки интерфейсов
+имени непривилегированного пользователя. UserSensor из подписанных
+комплектов 3.2.291 и 3.2.292 всегда запускает KDE-пробу, которая
+берёт данные об активном окне из KWin. Квитанция проверки интерфейсов
 `direct-workstation112/gnome-stock-dbus.json`, SHA-256
 `3c4ad140d4868dedde3f6ef26a0572918b51e8a624c94453e2bf51731ae1ffdc`.
+
+**GNOME-датчик и автозапуск проверены в DEVELOP.** На штатной
+Workstation 11.2 VM487 код датчика под UID 1000 прочитал из Mutter
+243 и 248 секунд простоя. Настоящая блокировка и разблокировка
+GNOME Wayland дали `LOCKED` и `UNLOCKED`. Событие блокировки пришло
+из logind. При поднятом экранном щите и неподтверждённой блокировке
+код выдаёт `UNKNOWN`. GNOME-путь передаёт состояние и простой,
+поле приложения остаётся пустым.
+
+После перезагрузки XDG-автозапуск из исходных файлов создал
+пользовательский файл окружения с режимом `0600` и запустил
+`endpoint-user-sensor.service`. Служба вернула 1 на образе без RPM
+и селектора Core. Приёмка из установленного RPM, доставка Activity
+в Gateway и транзакция на штатном образе без KF6IdleTime ещё открыты.
+Чистый снимок GNOME сохранён, VM487 возвращена к профилю 11.4
+и остановлена. Сводка 10 квитанций и входных файлов
+`verified-gnome-develop-summary.json` находится в
+`C:/endpoint-platform-wix-build/linux-stability-gnome-develop-20261202/`.
+SHA-256 сводки —
+`fa403c09d2640d2fd2849ade5e8ee8bfee0b5ebe50697e8b747a99553f199672`.
+
+На сборочной VM486 нативный `rpmbuild` ALT отклонил пробные
+`Requires: (... if ...)` и `Suggests:`. В тестовом RPM фильтр
+`%filter_from_requires` удалил только зависимость от
+`libKF6IdleTime.so.6()(64bit)`. У установленной Plasma
+`plasma-workspace` сама требует эту библиотеку. Такой вариант
+нужно проверить на точной паре RPM и обеих штатных средах.
+Квитанции `builder-optional-dependency-rpm-retry.json`,
+`builder-suggests-rpm.json`, `builder-filtered-rpm.json`
+и `builder-kde-owner.json` в той же папке.
 
 На VM487 установлена Workstation 11.2 с официального x86_64 ISO,
 контрольная сумма SHA-512 совпала. На чистом образе `rpm -U --test`

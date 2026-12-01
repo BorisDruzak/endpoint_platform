@@ -494,11 +494,15 @@ supplies the OS-authenticated session key.
 boundary: UID/PID kernel credentials, logind graphical session, verified SSSD
 UPN, mutually authenticated bounded Unix records and OS lock/inactive override.
 The listener remains an optional adapter around the shared Activity projection.
-`platform/linux/user_sensor{,_runtime}.py` parses bounded records from the
-unprivileged native `platform/linux/kde_probe` helper and forwards only the
-common local envelope. The optional ALT user-sensor RPM stages that helper,
-its PID-only KWin script, a user unit and KDE autostart wrapper. Its private
-environment file affects only that unit; System Core never imports Qt.
+`platform/linux/user_sensor{,_runtime}.py` forwards the common local envelope.
+In KDE the unprivileged native `platform/linux/kde_probe` helper reads idle
+and its KWin script supplies a PID. In GNOME the user sensor reads idle over
+the session bus from Mutter and reports lock state through logind. An active
+GNOME screen shield with a clear logind lock hint gives `UNKNOWN`. GNOME
+samples carry no foreground application. The optional ALT user-sensor RPM
+stages the KDE helper, the user unit and the KDE/GNOME autostart wrapper.
+The wrapper writes a private environment file for that unit. System Core
+runs independently of Qt.
 `platform/windows/activity_api.py` validates the pipe writer's OS identity and
 projects typed user/browser observations; `activity_dispatch.py` holds a
 bounded handoff for WSS reconnects. `RuntimeLifecycle` starts the listener on
@@ -750,7 +754,7 @@ keeps one bounded page; projection freezes each pending SecurityEvent until dura
 handoff succeeds. CUPS acquires its no-history baseline in the supervised polling
 loop. Common server Policy delivery retries SENSOR_NOT_READY after 30 seconds for
 both platforms; Browser Status resumes after the current ACK even on ERROR, while
-Activity still requires APPLIED. KDE autostart replaces its private environment
+Activity still requires APPLIED. Desktop autostart replaces its private environment
 before restarting its own unit. See the current ALT baseline and parity ledger
 for installed acceptance and remaining external gates.
 
