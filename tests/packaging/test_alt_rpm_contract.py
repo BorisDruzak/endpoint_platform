@@ -769,6 +769,23 @@ def test_built_rpm_contains_only_the_approved_absolute_paths() -> None:
     }.intersection(paths)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="RPM inspection runs on the ALT worker")
+def test_built_sensor_rpm_keeps_qt_requirements_without_kde_idle_dependency() -> None:
+    rpm_path = os.environ.get("ENDPOINT_AGENT_TEST_SENSOR_RPM")
+    if not rpm_path:
+        pytest.skip("set ENDPOINT_AGENT_TEST_SENSOR_RPM to inspect the built sensor RPM")
+    result = subprocess.run(
+        ["rpm", "-qp", "--requires", "--", rpm_path], check=True, capture_output=True, text=True
+    )
+    requirements = {line.split()[0] for line in result.stdout.splitlines() if line}
+    assert "libKF6IdleTime.so.6()(64bit)" not in requirements
+    assert all(
+        f"libQt6{component}.so.6()(64bit)" in requirements
+        for component in ("Core", "DBus", "Gui")
+    )
+    assert {"endpoint-agent", "libnotify"} <= requirements
+
+
 def test_rpm_update_path_rearms_after_rate_limit_without_manual_reset() -> None:
     units = ROOT / "deploy" / "agent" / "alt"
     updater = _text(units / "endpoint-agent-update.service")
