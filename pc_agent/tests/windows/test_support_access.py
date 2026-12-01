@@ -1033,6 +1033,94 @@ def test_deferred_preparation_preserves_proven_servicing_cleanup_history(deferre
     assert {path: path.read_bytes() for path in before} == before
 
 
+@pytest.mark.parametrize('change', [None, 'candidate', 'credential', 'service'])
+def test_deferred_existing_support_waits_for_ack_and_preserves_authority(
+        deferred_prepared, change):
+    from contextlib import contextmanager
+    import hashlib
+    import json
+    from types import SimpleNamespace
+
+    support, paths, intent, _, root, ops = deferred_prepared
+    _, program = support._deferred_roots(paths)
+    program.mkdir(parents=True)
+    paths.install_root.mkdir()
+    target = program / 'EndpointSupportAccess.exe'
+    source = paths.install_root / target.name
+    target.write_bytes(b'old signed helper')
+    source.write_bytes(b'new signed helper')
+    config = root / 'support.json'
+    initial = dict(device_id=intent['device_id'], origin='https://endpoint.invalid',
+                   credential_id='old-support-credential', component_version='1.1.7',
+                   dependencies={'profile': 'fixture'})
+    config.write_text(json.dumps(initial))
+    for leaf in ('credential', 'ca.pem', 'host_ed25519', 'host_ed25519.pub',
+                 'tunnel_ed25519', 'tunnel_ed25519.pub'):
+        (root / leaf).write_text('existing-' + leaf)
+    ops.service = {'config': ('owned service',), 'running': True}
+    checks = []
+
+    def inspect(path):
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        return {'sha256': digest, 'version': ((1, 1, 7, 0) if path == target
+                else (*map(int, support.COMPONENT_VERSION.split('.')), 0))}
+
+    @contextmanager
+    def prepare(actual_source, actual_target):
+        assert (actual_source, actual_target) == (source, target)
+        checks.append('prepare signed media')
+
+        def apply(*, reload):
+            assert reload
+            checks.append('activate')
+            actual_target.write_bytes(actual_source.read_bytes())
+
+        yield SimpleNamespace(old=inspect(target), candidate=inspect(source),
+                              state=ops.service, apply=apply,
+                              snapshot_configuration=lambda path: checks.append(('snapshot', path)),
+                              require_initialized_readiness=lambda: checks.append('prove readiness'))
+
+    ops.inspect_payload = inspect
+    ops.prepare_payload = prepare
+    ops.prove_service_ready = lambda actual: checks.append(('already ready', actual))
+    ops.dependencies = lambda *, previous, existing, allow_servicing: (
+        checks.append(('dependencies', previous, existing, allow_servicing)) or previous)
+    ops.protect = lambda _: None
+
+    receipt = support.prepare_deferred_upgrade(paths, intent, _ops=ops)
+    assert receipt is not None
+    assert checks == []
+    assert target.read_bytes() == b'old signed helper'
+    assert json.loads(config.read_text()) == initial
+    intent['support_preparation'] = receipt
+    if change == 'candidate':
+        source.write_bytes(b'different signed helper')
+    elif change == 'credential':
+        (root / 'credential').write_text('new credential outside this transaction')
+    elif change == 'service':
+        ops.service = {'config': ('other service',), 'running': True}
+
+    if change is not None:
+        with pytest.raises(ValueError, match='support_preparation_changed'):
+            support.complete_existing_support_upgrade(paths, intent, _ops=ops)
+        assert 'activate' not in checks
+        assert target.read_bytes() == b'old signed helper'
+        return
+
+    assert support.complete_existing_support_upgrade(paths, intent, _ops=ops)
+    assert target.read_bytes() == b'new signed helper'
+    assert json.loads(config.read_text()) == dict(initial, component_version=support.COMPONENT_VERSION)
+    assert all((root / leaf).read_text() == 'existing-' + leaf for leaf in
+               ('credential', 'ca.pem', 'host_ed25519', 'host_ed25519.pub',
+                'tunnel_ed25519', 'tunnel_ed25519.pub'))
+    assert checks == ['prepare signed media', ('dependencies', initial['dependencies'], True, False),
+                      ('snapshot', config),
+                      'prove readiness', 'activate']
+    checks.clear()
+    assert support.complete_existing_support_upgrade(paths, intent, _ops=ops)
+    assert checks == ['prepare signed media', ('already ready', target)]
+
+
 def test_deferred_preparation_preserves_existing_stopped_service(deferred_prepared):
     support, paths, intent, _, root, ops = deferred_prepared
     ops.service = {'running': False}

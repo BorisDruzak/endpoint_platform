@@ -357,9 +357,16 @@ def finish_after_ack(paths, fact, *, verified_live_job=None):
         return False
     if result == 'acknowledged':
         from .setup_entry import _write_support_install_result
-        from .support_access import SupportRegistrationConflict, complete_deferred_registration
+        from .support_access import (
+            SupportRegistrationConflict, complete_deferred_registration, complete_existing_support_upgrade,
+        )
 
         binding = AcceptedSupportUpgrade(event_id, intent['assignment_id'], intent['attempt_id'])
+        existing = 'existing' in intent['support_preparation']
+        if existing and verified_live_job is not None:
+            # Keep the original native response independent of a service restart.
+            # The retained worker waits for the observer to finish this attempt.
+            return False
         data_root = paths.pending_path.parents[1]
         with ExitStack() as pinned:
             for name, digest in intent['private_sha256'].items():
@@ -368,9 +375,16 @@ def finish_after_ack(paths, fact, *, verified_live_job=None):
             if _private_hashes(paths) != intent['private_sha256']:
                 return True
             try:
-                installed = complete_deferred_registration(paths, intent, binding)
+                if existing:
+                    installed = complete_existing_support_upgrade(paths, intent)
+                else:
+                    installed = complete_deferred_registration(paths, intent, binding)
             except SupportRegistrationConflict as conflict:
                 _write_support_install_result(False, conflict.public_code)
+            except ValueError as error:
+                if not existing or str(error) != 'support_preparation_changed':
+                    raise
+                _log_preparation(paths, 'UNAVAILABLE', 'EXISTING_SUPPORT_CHANGED')
             else:
                 _write_support_install_result(installed, None if installed else 'support_install_failed')
     else:

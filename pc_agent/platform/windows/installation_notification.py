@@ -205,7 +205,7 @@ def _retire_retry_task(paths):
         raise ValueError('INSTALLATION_RETRY_TASK_CONFLICT')
     triggers = definition.Triggers
     settings = definition.Settings
-    if (not task.Enabled or triggers.Count != 2 or settings.ExecutionTimeLimit != 'PT1M'
+    if (not task.Enabled or triggers.Count != 2 or settings.ExecutionTimeLimit not in {'PT1M', 'PT5M'}
             or settings.MultipleInstances != 2 or not settings.StartWhenAvailable
             or settings.DisallowStartIfOnBatteries or settings.StopIfGoingOnBatteries):
         raise ValueError('INSTALLATION_RETRY_TASK_CONFLICT')

@@ -332,7 +332,12 @@ the signed staged `Agent/EndpointSupportAccess.exe` and identical embedded
 uninstall helper. Setup activates it after native acceptance; fresh enrollment
 does so after durable identity and before Core starts. The service renews its
 own HTTPS policy and outbound SSH tunnel. Native failure and staged rollback
-do not stop the active service. See `docs/runbooks/INDEPENDENT_SUPPORT_ACCESS.md`
+do not stop the active service. When the native ACK is delayed,
+`support_upgrade_ack.py` binds any existing signed service and protected
+configuration to that Console attempt. `installation_notification.py` waits
+for the exact ACK and applied observer result before activating the staged
+helper. The existing registration credential and SSH keys are reused.
+See `docs/runbooks/INDEPENDENT_SUPPORT_ACCESS.md`
 for policy, ownership, installation and live qualification boundaries.
 
 `staged_restoration_continuation.py` finalizes only the old native reservation

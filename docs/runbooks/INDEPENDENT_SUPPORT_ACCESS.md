@@ -272,6 +272,15 @@ install Windows capabilities, run DISM, change Windows Update or change GPOs.
 A fresh device without the OS server receives the exact private offline runtime
 embedded in the signed Support payload.
 
+If a Console upgrade retains a delayed native ACK, Setup records the existing
+service identity, protected configuration and exact staged helper without
+restarting the service. After the same native ACK and applied observer result,
+the installation event retry task can activate the signed helper using the
+existing Support registration, keys and installed OpenSSH dependencies. Check
+the new Support receipt and fresh component version in the Console. A changed
+service, credential or staged image leaves the previous Support state in place
+and records `EXISTING_SUPPORT_CHANGED` in the installer log.
+
 The bundled input is the unchanged official Microsoft Win64 ZIP
 [10.4.0.0p1-Preview](https://github.com/PowerShell/Win32-OpenSSH/releases/tag/10.4.0.0p1-Preview),
 SHA256`b67ff8becd203502190ec42ac7787c24c2cd3325ed7700485fe7a1c83d2a7957`.

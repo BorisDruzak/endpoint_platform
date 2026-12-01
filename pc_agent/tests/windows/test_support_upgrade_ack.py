@@ -109,6 +109,43 @@ def test_finish_after_ack_completes_only_passive_registration_once(monkeypatch, 
     assert len(calls) <= 1
 
 
+def test_existing_support_activation_waits_for_the_completed_observer(monkeypatch, tmp_path):
+    from pc_agent.platform.windows import setup_entry, support_access, support_upgrade_ack as worker
+
+    event, assignment, attempt, device, transaction = (str(uuid4()) for _ in range(5))
+    paths = SimpleNamespace(pending_path=tmp_path / 'updates' / 'pending_update.json',
+                            install_root=tmp_path / 'install' / 'Agent')
+    intent = dict(installation_event_id=event, assignment_id=assignment, attempt_id=attempt,
+                  device_id=device, transaction_id=transaction, msi_sha256='1' * 64,
+                  private_sha256={'device-credential': '2' * 64},
+                  support_preparation={'existing': {'image': '3' * 64}, 'candidate_sha256': '4' * 64})
+    fact = dict(action='installed', event={'event_id': event}, ack=None, device_id=device,
+                transaction_id=transaction, native={'msi_sha256': intent['msi_sha256']})
+    path = worker._intent_path(paths, event)
+    path.parent.mkdir(parents=True)
+    path.touch()
+    calls = []
+    monkeypatch.setattr(worker, '_load_intent', lambda *args: intent)
+    monkeypatch.setattr(worker, '_worker_state', lambda *args, **kw: 'acknowledged')
+    monkeypatch.setattr(worker, '_private_hashes', lambda _: intent['private_sha256'])
+    monkeypatch.setattr(worker.durable_state, '_pinned_copy_source', lambda _: nullcontext())
+    monkeypatch.setattr(support_access, 'complete_existing_support_upgrade',
+                        lambda actual, prepared: calls.append((actual, prepared)) or True)
+    monkeypatch.setattr(support_access, 'complete_deferred_registration',
+                        lambda *args: pytest.fail('registration changes retained authority'))
+    monkeypatch.setattr(setup_entry, '_prepare_diagnostics_root', lambda: tmp_path)
+
+    assert worker.finish_after_ack(paths, fact) is True
+    assert path.exists() and not calls
+    fact['ack'] = {'event_id': event}
+    assert worker.finish_after_ack(paths, fact, verified_live_job={}) is False
+    assert path.exists() and not calls
+    assert worker.finish_after_ack(paths, fact) is True
+    assert not path.exists()
+    assert calls == [(paths, intent)]
+    assert json.loads((tmp_path / 'support-install-result.json').read_text())['installed'] is True
+
+
 @pytest.mark.parametrize('defect', [None, 'missing_active', 'missing_job', 'missing_marker',
                                     'wrong_device', 'wrong_msi', 'exited', 'expired_ack'])
 def test_existing_delivery_task_waits_only_for_exact_running_setup(monkeypatch, tmp_path, defect):

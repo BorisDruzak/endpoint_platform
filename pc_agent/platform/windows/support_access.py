@@ -26,6 +26,11 @@ _DEFERRED_FILES = {
     DEFERRED_MARKER: 16384, 'ca.pem': 65536, 'host_ed25519': 8192, 'host_ed25519.pub': 128,
     'tunnel_ed25519': 8192, 'tunnel_ed25519.pub': 128,
 }
+_EXISTING_SUPPORT_FILES = {
+    'support.json': 16384, 'credential': 128, 'ca.pem': 65536,
+    'host_ed25519': 8192, 'host_ed25519.pub': 128,
+    'tunnel_ed25519': 8192, 'tunnel_ed25519.pub': 128,
+}
 
 
 @dataclass(frozen=True)
@@ -439,6 +444,81 @@ def _deferred_file_digests(ops, root):
     return {name: _private_digest(ops, root / name, limit) for name, limit in _DEFERRED_FILES.items()}
 
 
+def _existing_support_snapshot(ops, root, target, service):
+    ops.private(root)
+    ops.private(target.parent)
+    if not service or not service['running']:
+        raise ValueError('support_preparation_changed')
+    return {
+        'files': {name: _private_digest(ops, root / name, limit)
+                  for name, limit in _EXISTING_SUPPORT_FILES.items()},
+        'image': _private_digest(ops, target, 128 * 1024 * 1024),
+        'service': json.loads(json.dumps(service['config'])),
+    }
+
+
+def _existing_support_config(root, device_id, origin):
+    config = json.loads((root / 'support.json').read_bytes())
+    if (config['device_id'] != device_id or config['origin'] != origin
+            or not isinstance(config['dependencies'], dict)):
+        raise ValueError('support_preparation_changed')
+    return config
+
+
+def _capture_existing_support(paths, intent, origin, ops, root, target):
+    if not ((root / 'support.json').is_file() and target.is_file()):
+        return None
+    with ops.activation_lock():
+        service = ops.capture_service(target)
+        if not service or not service['running']:
+            return None
+        snapshot = _existing_support_snapshot(ops, root, target, service)
+        _existing_support_config(root, intent['device_id'], origin)
+        candidate = ops.inspect_payload(paths.install_root / target.name)
+        if candidate['version'] != (*map(int, COMPONENT_VERSION.split('.')), 0):
+            raise ValueError('support_payload_version_conflict')
+        return {'existing': snapshot, 'candidate_sha256': candidate['sha256']}
+
+
+def complete_existing_support_upgrade(paths, intent, *, _ops=None):
+    """Activate the exact staged helper without changing retained access authority."""
+    from .support_access_native import WindowsSupportOps, atomic_write
+
+    ops = _ops or WindowsSupportOps()
+    _, origin, _ = _deferred_enrollment(paths, intent)
+    root, program = _deferred_roots(paths)
+    target = program / 'EndpointSupportAccess.exe'
+    preparation = intent['support_preparation']
+    with ops.prepare_payload(paths.install_root / target.name, target) as activation:
+        captured = preparation['existing']
+        current = _existing_support_snapshot(ops, root, target, activation.state)
+        config = _existing_support_config(root, intent['device_id'], origin)
+        candidate = activation.candidate
+        if (activation.old is None or activation.old['version'] > candidate['version']
+                or candidate['sha256'] != preparation['candidate_sha256']
+                or candidate['version'] != (*map(int, COMPONENT_VERSION.split('.')), 0)):
+            raise ValueError('support_preparation_changed')
+        # A completed activation can outlive the retry task's final receipt.
+        previous_files = captured['files'] | {'support.json': current['files']['support.json']}
+        if (current['image'] == candidate['sha256'] and current['service'] == captured['service']
+                and current['files'] == previous_files
+                and config['component_version'] == COMPONENT_VERSION):
+            ops.prove_service_ready(target)
+            return True
+        if current != captured:
+            raise ValueError('support_preparation_changed')
+        config_path = root / 'support.json'
+        dependencies = ops.dependencies(previous=config['dependencies'], existing=True, allow_servicing=False)
+        if _existing_support_snapshot(ops, root, target, ops.capture_service(target)) != captured:
+            raise ValueError('support_preparation_changed')
+        activation.snapshot_configuration(config_path)
+        atomic_write(config_path, json.dumps(dict(config, component_version=COMPONENT_VERSION,
+                                                  dependencies=dependencies)), protect=ops.protect)
+        activation.require_initialized_readiness()
+        activation.apply(reload=True)
+    return True
+
+
 def _empty_support_namespace(ops, root, program, *, staged=None):
     from .support_access_native import reject_links
     from .support_access_os import CLEANUP_AUTHORIZATION_NAME, read_cleanup_authorization
@@ -482,7 +562,7 @@ def _empty_support_namespace(ops, root, program, *, staged=None):
 
 
 def prepare_deferred_upgrade(paths, intent, *, _ops=None):
-    """Prepare an absent component while the original authenticated Setup owns activation."""
+    """Prepare absent Support or bind the existing service without modifying it."""
     from .support_access_native import DeferredPreparationCompensated, WindowsSupportOps, atomic_write
 
     binding = _deferred_binding(intent)
@@ -491,7 +571,7 @@ def prepare_deferred_upgrade(paths, intent, *, _ops=None):
     root, program = _deferred_roots(paths)
     target = program / 'EndpointSupportAccess.exe'
     if not _empty_support_namespace(ops, root, program):
-        return None
+        return _capture_existing_support(paths, intent, origin, ops, root, target)
     if ops.capture_service(target) is not None:
         return None
     ops.protect(root)

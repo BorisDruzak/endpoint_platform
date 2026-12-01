@@ -325,6 +325,9 @@ if($Case -ceq 'new' -and ($task.Definition.Actions.Item(1).Arguments -cne $mode 
 if($Case -cin $handoverCases -and ($task.Definition.Actions.Item(1).Path -cne $helper -or $task.Definition.Actions.Item(1).WorkingDirectory -cne $launch)){
  throw 'handed-over task still runs the previous sender'
 }
+if($Case -cin (@('new')+$handoverCases) -and $task.Definition.Settings.ExecutionTimeLimit -cne 'PT5M'){
+ throw 'retry task cannot complete bounded Support activation'
+}
 $boundaryAfter=$task.Definition.Triggers.Item(1).StartBoundary
 if($Case -cin $repairCases){
  $repaired=[DateTimeOffset]::ParseExact($boundaryAfter,$format,$invariant)
