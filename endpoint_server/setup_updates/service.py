@@ -305,6 +305,7 @@ async def require_restored_source(session, job, release, report, now):
             or release is None or version_tuple(proof.foundation_version) < (3, 2, 177)
             or proof.core_version != proof.foundation_version
             or job.source_core_version != proof.core_version or job.source_foundation_version != proof.foundation_version
+            or (job.source_msi_sha256 is not None and job.source_msi_sha256 != proof.msi_sha256)
             or descriptor.target_version != release.version or descriptor.target_source_revision != release.source_revision
             or descriptor.target_msi_sha256 != release.msi_sha256 or descriptor.target_setup_sha256 != release.sha256
             or not presence.ready
@@ -312,12 +313,18 @@ async def require_restored_source(session, job, release, report, now):
             or not -timedelta(seconds=30) <= now - utc(presence.last_seen_at) <= timedelta(seconds=90)
             or utc(presence.last_seen_at) <= utc(job.started_at)):
         raise SetupConflict('matching attempt and fresh qualified source recovery required')
-    catalog = await session.scalar(select(WindowsSetupRelease).where(WindowsSetupRelease.version == proof.foundation_version))
-    if (catalog is None or catalog.retired_at is not None or catalog.agent_version != proof.core_version
-            or catalog.msi_source_commit != proof.source_revision or catalog.msi_sha256 != proof.msi_sha256
-            or catalog.product_code != descriptor.source_product_code
-            or catalog.authenticode_status != 'valid' or catalog.msi_authenticode_status != 'valid'
-            or not catalog.authenticode_publisher or catalog.authenticode_publisher != catalog.msi_authenticode_publisher):
+    catalog_id = await session.scalar(select(WindowsSetupRelease.id).where(
+        WindowsSetupRelease.agent_version == proof.foundation_version,
+        WindowsSetupRelease.msi_source_commit == proof.source_revision,
+        WindowsSetupRelease.msi_sha256 == proof.msi_sha256,
+        WindowsSetupRelease.product_code == descriptor.source_product_code,
+        WindowsSetupRelease.retired_at.is_(None),
+        WindowsSetupRelease.authenticode_status == 'valid',
+        WindowsSetupRelease.msi_authenticode_status == 'valid',
+        WindowsSetupRelease.authenticode_publisher != '',
+        WindowsSetupRelease.authenticode_publisher == WindowsSetupRelease.msi_authenticode_publisher,
+    ).limit(1))
+    if catalog_id is None:
         raise SetupConflict('exact trusted immutable source installer required')
     competing = await session.scalar(select(UpdateTarget.id).where(UpdateTarget.device_id == job.device_id,
         UpdateTarget.status.in_(['assigned', 'requested', 'scheduled'])))

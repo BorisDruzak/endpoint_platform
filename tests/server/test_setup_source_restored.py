@@ -114,6 +114,46 @@ async def test_interrupted_source_closes_only_the_failed_attempt(db, source_rest
     await record_progress(db, r.job.device_id, r.job.id, raw, now=r.when + timedelta(hours=1))
 
 
+@pytest.mark.parametrize('reported_msi', ['revised', 'original'])
+async def test_interrupted_source_uses_the_assigned_msi_with_two_catalog_revisions(db, source_restored, reported_msi):
+    r = source_restored
+    r.catalog.version = '3.2.290-setup.5'
+    r.catalog.agent_version = '3.2.290'
+    r.job.source_core_version = r.job.source_foundation_version = '3.2.290'
+    r.job.source_msi_sha256 = r.presence.foundation_msi_sha256 = r.catalog.msi_sha256
+    r.presence.core_version = r.presence.foundation_version = '3.2.290'
+    r.instance.agent_version = r.instance.launcher_version = '3.2.290'
+    r.release.version = '3.2.291'
+    original = WindowsSetupRelease(
+        id=uuid4(), version='3.2.290', agent_version='3.2.290',
+        artifact_identifier='original290', filename='Original290.exe', setup_sha256='7' * 64,
+        msi_sha256='8' * 64, source_commit='9' * 40, msi_source_commit='9' * 40,
+        authenticode_status='valid', msi_authenticode_status='valid',
+        authenticode_publisher='CN=Trusted', msi_authenticode_publisher='CN=Trusted',
+        product_code='{88888888-8888-4888-8888-888888888888}',
+    )
+    db.add(original)
+    raw = interrupted_report(r)
+    r.job.source_client_version = r.presence.client_version = '1.0.14'
+    proof = raw['proof']
+    proof.update(foundation_version='3.2.290', core_version='3.2.290')
+    proof['source_recovery']['target_version'] = '3.2.291'
+    if reported_msi == 'original':
+        proof.update(msi_sha256=original.msi_sha256, source_revision=original.msi_source_commit)
+        proof['source_recovery']['source_product_code'] = original.product_code
+    await db.flush()
+
+    if reported_msi == 'original':
+        with pytest.raises(SetupConflict):
+            await record_progress(db, r.job.device_id, r.job.id, raw, now=r.when)
+        assert r.job.status == 'recovery_required' and r.job.finished_at is None
+        return
+
+    await record_progress(db, r.job.device_id, r.job.id, raw, now=r.when)
+    assert r.job.status == 'failed' and r.job.finished_at == r.when
+    assert r.job.last_report['proof']['msi_sha256'] == '2' * 64
+
+
 @pytest.mark.parametrize('fault', ['reported_exit', 'old_observer', 'old_wss', 'wrong_target',
                                    'wrong_source', 'stale_activity', 'missing_receipt', 'unknown_hold'])
 async def test_interrupted_source_keeps_recovery_ownership_without_matching_evidence(db, source_restored, fault):
