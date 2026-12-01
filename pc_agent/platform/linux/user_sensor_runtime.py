@@ -16,7 +16,7 @@ from pc_agent.browser_protocol import BrowserBridgeAckV1
 from pc_agent.local_sensor_protocol import LocalUserSessionEnvelopeV1, serialize_local_sensor_payload
 from .local_ipc import authorize_peer, exchange, pid_session_id
 from .sessions import list_sessions
-from .user_sensor import sample_record
+from .user_sensor import sample_gnome, sample_record
 
 PROBE_PATH = Path('/usr/lib/endpoint-agent/endpoint-kde-probe')
 
@@ -59,11 +59,32 @@ async def _next_record(probe, stop: asyncio.Event):
         await asyncio.gather(reading, stopping, return_exceptions=True)
 
 
+async def _publish_sample(sample, companion) -> None:
+    with suppress(OSError, ValueError):
+        await asyncio.to_thread(send_user_sample, sample)
+        if sample.desktop_state == 'UNLOCKED':
+            companion.tick()
+
+
+async def _wait_for_stop(stop: asyncio.Event) -> None:
+    with suppress(TimeoutError):
+        await asyncio.wait_for(stop.wait(), 5)
+
+
 async def run_user_sensor(*, stop: asyncio.Event, probe_path: Path = PROBE_PATH) -> None:
-    """Keep Core loss and optional KDE helper failure isolated from the session."""
+    """Keep Core loss and desktop probe failure isolated from the session."""
     from pc_agent.platform.worktime_user import UserCompanion
     from .worktime_notification import notify
     companion = UserCompanion(exchange, notify)
+    if 'GNOME' in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':'):
+        while not stop.is_set():
+            session = await asyncio.to_thread(own_session)
+            sample = await asyncio.to_thread(sample_gnome, session)
+            if not stop.is_set():
+                await _publish_sample(sample, companion)
+                await _wait_for_stop(stop)
+        return
+
     while not stop.is_set():
         probe = None
         try:
@@ -77,10 +98,7 @@ async def run_user_sensor(*, stop: asyncio.Event, probe_path: Path = PROBE_PATH)
                     break
                 session = await asyncio.to_thread(own_session)
                 sample = await asyncio.to_thread(sample_record, record, session=session)
-                with suppress(OSError, ValueError):
-                    await asyncio.to_thread(send_user_sample, sample)
-                    if sample.desktop_state == 'UNLOCKED':
-                        companion.tick()
+                await _publish_sample(sample, companion)
                 # The helper samples every 5 seconds; send at that same fixed
                 # rate without accumulating historical user observations.
         except (OSError, ValueError, TimeoutError):
@@ -91,8 +109,7 @@ async def run_user_sensor(*, stop: asyncio.Event, probe_path: Path = PROBE_PATH)
             if probe is not None:
                 await _stop_probe(probe)
         if not stop.is_set():
-            with suppress(TimeoutError):
-                await asyncio.wait_for(stop.wait(), 5)
+            await _wait_for_stop(stop)
 
 
 async def _main() -> int:
