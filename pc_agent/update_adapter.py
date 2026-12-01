@@ -127,8 +127,10 @@ class EndpointUpdateAdapter:
         legacy_fetch: Callable[[], Awaitable[object]] | None = None,
         data_root: Path | None = None,
         strict_recovery: bool = False,
+        preserve_terminal_report: bool = False,
     ) -> None:
         self._strict_recovery = strict_recovery
+        self._preserve_terminal_report = preserve_terminal_report
         if strict_recovery:
             from pc_agent.transport.http_pull import validate_endpoint_origin
             validate_endpoint_origin(api_url)
@@ -395,9 +397,9 @@ class EndpointUpdateAdapter:
         payload = {
             "schema_version": "agent_update_report_v1",
             "report_key": record["report_key"],
-            "status": status,
-            "reported_version": reported_version,
-            "safe_code": safe_code,
+            "status": record["status"],
+            "reported_version": record["reported_version"],
+            "safe_code": record["safe_code"],
         }
         try:
             async with self._session.post(
@@ -496,6 +498,14 @@ class EndpointUpdateAdapter:
         self, operation_id: str, status: str, reported_version: str, safe_code: str
     ) -> dict[str, str | None]:
         journal = self._load_report_journal()
+        if self._preserve_terminal_report:
+            # Gateway commits one terminal outcome. Keep its saved body when ALT returns to the previous Core.
+            reports = [
+                record for record in journal
+                if record["operation_id"] == operation_id and _valid_report_record(record)
+            ]
+            if reports:
+                return next((record for record in reports if record["delivered_at"] is not None), reports[0])
         for record in journal:
             if all(
                 record[key] == value
