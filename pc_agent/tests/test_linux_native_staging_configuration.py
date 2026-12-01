@@ -1,4 +1,5 @@
 """Native staging admission must preserve exact configuration before any mutation."""
+from contextlib import nullcontext
 import copy
 import json
 
@@ -74,6 +75,38 @@ def test_exact_approved_staging_configuration_crosses_native_boundary_unchanged(
     proof = store.json(backend._preparation_name())
     assert set(proof['configuration']) == {'endpoint-agent.service','endpoint-agent-update.path',
         'endpoint-agent-update.service','endpoint-support-access.service','endpoint-agent-setup-retry.timer'}
+
+
+def test_ota_selection_during_preparation_keeps_native_invocation_unstarted(monkeypatch, tmp_path):
+    from pc_agent.platform.linux import installation_coordinator as setup
+
+    store, journal, backend, coordinator = native(monkeypatch)
+    current = tmp_path / 'current.json'
+    installed = tmp_path / 'current.json.initial'
+    return_selector = {'schema_version': 1, 'source_revision': 'a' * 40, 'version': '3.2.176'}
+    ota_selector = {'schema_version': 1, 'source_revision': 'b' * 40, 'version': '3.2.177'}
+    current.write_text(json.dumps(return_selector))
+    installed.write_text(json.dumps(return_selector))
+    monkeypatch.setattr(setup, 'ACTIVE_SELECTOR', current)
+    monkeypatch.setattr(setup, 'PACKAGED_SELECTOR', installed)
+    monkeypatch.setattr(setup, 'snapshot', lambda path, **_: nullcontext((path, None)))
+
+    def select_ota(event, unit):
+        if (event, unit) == ('stop', CORE):
+            current.write_text(json.dumps(ota_selector))
+
+    backend.hook = select_ota
+    with pytest.raises(InstallationPending, match='native_ota_selector_requires_return'):
+        coordinator.operate('upgrade', source(), [], device_id=None)
+
+    assert backend.commands == [('stop', CORE)]
+    assert journal.state()['operation']['phase'] == 'preparing'
+    assert journal.state()['operation']['exit_code'] is None
+    assert json.loads(current.read_bytes()) == ota_selector
+    assert coordinator.reconcile(device_id=None) == 'preparation_recovered'
+    assert backend.commands == [('stop', CORE), ('start', CORE)]
+    assert json.loads(current.read_bytes()) == ota_selector
+    assert store.data['runtime-ready'] == {'ready': True}
 
 
 @pytest.mark.parametrize('change', ['production','approval','origin','extra-path','extra-directive','reload'])

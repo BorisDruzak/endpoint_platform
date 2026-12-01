@@ -128,6 +128,14 @@ A different boot alone grants nothing. Reconcile verifies the same identity,
 both expected RPMs and the selector and repeats writeback without rerunning RPM.
 If the retry fails, a new reboot witness is required for that attempt.
 
+Before a native install or upgrade on a device running a Core-only OTA
+release, compare the selected version and source revision with the installed
+RPM's initial selector and the signed target. When the active selector matches
+neither, return Core to the verified RPM release through the approved OTA
+rollback and confirm its WSS session before starting Setup. Preserve the active
+selector and native journal if that return cannot be verified.
+[ALT Core OTA workflow](ALT_AGENT_INSTALL.md)
+
 A nonmutating preflight refusal retains a separate refusal receipt and reserves
 no native invocation. Preparation has its own durable phase and owned service
 snapshots. `reconcile` may restore only the exact unchanged preparation state and
