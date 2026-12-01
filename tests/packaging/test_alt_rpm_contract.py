@@ -37,6 +37,13 @@ def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def test_native_support_start_requires_its_own_bootstrap_configuration():
+    unit = _text(SOURCES / "endpoint-support-access.service")
+    unit_section = unit.split("[Unit]\n", 1)[1].split("\n[Service]", 1)[0].splitlines()
+    assert "ConditionPathExists=/var/lib/endpoint-support-access/config.json" in unit_section
+    assert not any("runtime-ready" in line or "core-ready" in line for line in unit_section)
+
+
 @pytest.mark.parametrize("checker_exit", [0, 1])
 def test_native_rpm_match_requires_a_runnable_core(monkeypatch, checker_exit):
     from pc_agent.platform.linux.installation_coordinator import RPMBackend
