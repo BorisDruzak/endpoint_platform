@@ -16,6 +16,7 @@ QUALIFIED_SETUP_CLIENT_VERSION = '1.0.6'
 INTERRUPTED_SOURCE_RECOVERY_OBSERVER_VERSIONS = ('1.0.17',)
 PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS = ('1.0.14', '1.0.15', '1.0.16', *INTERRUPTED_SOURCE_RECOVERY_OBSERVER_VERSIONS)
 LEGACY_BROWSER_BLOCK_CODES = ('setup_legacy_browser_active', 'setup_legacy_browser_state_unknown')
+ARTIFACT_PRE_NATIVE_BLOCK_CODES = ('artifact_file_busy', 'artifact_security_blocked')
 SupportServicingReason = Literal['worker_lock_missing', 'worker_lock_held', 'worker_completion_missing',
     'servicing_host_not_settled', 'servicing_boot_unverified', 'servicing_reboot_not_observed',
     'servicing_capabilities_unexpected']
@@ -155,8 +156,8 @@ class SetupProgressV1(ContractModelV1):
     def require_real_completion(self):
         if self.safe_code in LEGACY_BROWSER_BLOCK_CODES and (self.phase != 'blocked' or self.proof is not None):
             raise ValueError('legacy browser reason requires a pre-native block without proof')
-        if self.safe_code == 'artifact_file_busy' and (self.phase != 'blocked' or self.proof is not None):
-            raise ValueError('artifact sharing reason requires a pre-native block without proof')
+        if self.safe_code in ARTIFACT_PRE_NATIVE_BLOCK_CODES and (self.phase != 'blocked' or self.proof is not None):
+            raise ValueError('artifact reason requires a pre-native block without proof')
         source_restored = self.safe_code == 'native_failed_source_restored'
         interrupted_source = self.safe_code == 'native_interrupted_source_restored'
         if source_restored or interrupted_source:

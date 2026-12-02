@@ -237,6 +237,47 @@ async def test_full_setup_is_never_returned_to_old_core_recommendation(db, state
         assert artifact.status_code == 200 and artifact.content == b'published immutable full Setup fixture'
 
 
+@pytest.mark.parametrize('before_native', [True, False])
+async def test_artifact_security_block_keeps_the_native_start_boundary(db, state, before_native):
+    from endpoint_server.auth.admin_sessions import require_admin
+    from tests.server.test_update_admin_api import _principal
+
+    app, token = await boundary(db, state)
+    app.dependency_overrides[require_admin] = lambda: _principal([])
+    device, release, *_ = state
+    await record_presence(db, device.id, dict(client_version='1.0.4', ready=True))
+    job = await assign_setup(db, device.id, release.id, 'Full Setup canary',
+                             actor='test-admin', request_id='assign')
+    job_id = job.id
+    await db.commit()
+    transport = httpx.ASGITransport(app=app, client=('127.0.0.1', 12345))
+    path = f'/agent/v1/setup-updates/assignments/{job_id}/progress'
+    owner = {'attempt_id': str(uuid4())}
+    async with httpx.AsyncClient(transport=transport, base_url='https://endpoint.sosnadmin.local',
+                                headers={'Authorization': 'Bearer ' + token}) as client:
+        assert (await client.post(path, json={**owner, 'phase': 'downloading'})).status_code == 200
+        if not before_native:
+            for phase in ('verified', 'installing'):
+                assert (await client.post(path, json={**owner, 'phase': phase})).status_code == 200
+        report = {**owner, 'phase': 'blocked', 'safe_code': 'artifact_security_blocked'}
+        result = await client.post(path, json=report)
+        if before_native:
+            assert result.status_code == 200
+            assert result.json()['phase'] == 'blocked'
+            dashboard = await client.get(f'/api/admin/setup-updates/devices/{device.id}')
+            assert dashboard.status_code == 200
+            console_job = next(row for row in dashboard.json()['data'] if row['id'] == str(job_id))
+            assert (console_job['status'], console_job['safe_code']) == ('blocked', 'artifact_security_blocked')
+            assert (await client.get('/agent/v1/setup-updates/recommendation')).status_code == 204
+        else:
+            assert result.status_code == 409
+    await db.refresh(job)
+    assert (job.status, job.safe_code) == (
+        ('blocked', 'artifact_security_blocked') if before_native else ('installing', None)
+    )
+    assert (job.started_at is None) is before_native
+
+
 async def test_another_authenticated_device_cannot_read_assignment_artifact(db, state):
     app, token = await boundary(db, state)
     device, release, *_ = state

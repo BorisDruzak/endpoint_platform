@@ -1745,9 +1745,14 @@ function Get-PermanentFailureCode([string]$message){
  if($message -cin @('setup_legacy_browser_active','setup_legacy_browser_state_unknown','setup_observer_destination_conflict','setup_observer_archive_invalid','setup_source_not_supported','setup_source_unverified','setup_source_recovery_active','setup_source_newer_than_target','setup_agent_not_running','setup_disk_not_ready','setup_current_binding_differs','cached_artifact_differs','artifact_file_busy','artifact_size_differs','artifact_hash_differs','artifact_hash_mismatch','artifact_signature_invalid','target_native_binding_differs','target_native_not_current','rollback_source_differs','private_material_changed','native_observation_expired')){return $message}
  return $null
 }
-function Get-LocalFailureCode([Exception]$error){
+function Get-LocalFailureCode([Exception]$error,[string]$stage){
  for($cause=$error;$null -ne $cause;$cause=$cause.InnerException){
   if($cause.Message -cin @('default_os_tls_required','artifact_file_busy')){return $cause.Message}
+  # ERROR_VIRUS_INFECTED / ERROR_VIRUS_DELETED in Win32 or HRESULT form.
+  if($stage -ceq 'download' -and ($cause.HResult -in @(-2147024671,-2147024670) -or
+     ($cause -is [ComponentModel.Win32Exception] -and $cause.NativeErrorCode -in @(225,226)))){
+   return 'artifact_security_blocked'
+  }
   if($cause -is [Net.WebException]){
    if($cause.Status -eq [Net.WebExceptionStatus]::TrustFailure){return 'endpoint_tls_trust_failed'}
    if($cause.Status -eq [Net.WebExceptionStatus]::SecureChannelFailure){return 'endpoint_tls_handshake_failed'}
@@ -1758,7 +1763,7 @@ function Get-LocalFailureCode([Exception]$error){
 function Report-ClientFailure($job,[string]$failure){
  if(!$job -or $job.report -or (Test-TerminalPhase $job.phase)){return}
  if($job.native_started){
-  $code=if($failure -and $failure -cnotin @('setup_legacy_browser_active','setup_legacy_browser_state_unknown','artifact_file_busy')){$failure}else{'native_observation_unavailable'}
+  $code=if($failure -and $failure -cnotin @('setup_legacy_browser_active','setup_legacy_browser_state_unknown','artifact_file_busy','artifact_security_blocked')){$failure}else{'native_observation_unavailable'}
   Send-Progress $job 'recovery_required' $null $code
  }elseif($failure -and $job.phase -cin @('installing','verifying')){
   Send-Progress $job 'recovery_required' $null 'setup_outcome_unknown'
@@ -1884,9 +1889,9 @@ try{
 }catch{
  # Only a fixed code and line number leave the exception boundary. Neither
  # response bodies nor credentials, paths or arbitrary exception text are logged.
- $failure=Get-PermanentFailureCode $_.Exception.Message
+ $localCode=Get-LocalFailureCode $_.Exception $script:Stage
+ $failure=if($localCode -ceq 'artifact_security_blocked'){$localCode}else{Get-PermanentFailureCode $_.Exception.Message}
  try{Report-ClientFailure $script:CurrentJob $failure}catch{}
- $localCode=Get-LocalFailureCode $_.Exception
  try{Save-ClientStatus $localCode $script:CurrentJob $_.InvocationInfo.ScriptLineNumber}catch{}
  exit 20
 }finally{

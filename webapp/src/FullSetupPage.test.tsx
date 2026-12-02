@@ -43,6 +43,7 @@ it.each([
   ['blocked', 'setup_legacy_browser_state_unknown', /Не удалось проверить состояние браузеров/],
   ['blocked', 'setup_source_not_supported', /Клиент отклонил исходное состояние/],
   ['blocked', 'artifact_file_busy', /Файл установщика занят другим процессом/],
+  ['blocked', 'artifact_security_blocked', /Windows сообщила о блокировке файла установщика защитным ПО/],
 ] as const)('explains a %s automated start before MSI', async (status, safeCode, reason) => {
   fixtures()
   const implementation = vi.mocked(request).getMockImplementation()!

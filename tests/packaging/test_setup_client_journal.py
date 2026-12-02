@@ -63,6 +63,69 @@ if([IO.File]::ReadAllText($file) -cne 'test payload'){throw 'protected cache was
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell5.1 exception handling')
+@pytest.mark.parametrize(('kind', 'stage', 'native_started', 'local_code', 'progress'), [
+    ('infected_hresult', 'download', False, 'artifact_security_blocked', 'blocked'),
+    ('deleted_win32', 'download', False, 'artifact_security_blocked', 'blocked'),
+    ('access_denied', 'download', False, 'client_run_failed', None),
+    ('infected_hresult', 'preflight', False, 'client_run_failed', None),
+    ('deleted_win32', 'native_setup', True, 'client_run_failed', 'recovery_required'),
+])
+def test_observer_reports_explicit_artifact_security_denial_before_native(
+    tmp_path, kind, stage, native_started, local_code, progress,
+):
+    harness = tmp_path / 'artifact-security.ps1'
+    harness.write_text(r'''
+param($Script,$Kind,$Stage,$NativeStarted)
+$ErrorActionPreference='Stop';$tokens=$null;$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($Script,[ref]$tokens,[ref]$errors)
+if($errors.Count){throw 'source parse failed'}
+foreach($function in $ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)){
+    Invoke-Expression $function.Extent.Text
+}
+function Start-Sleep { throw 'security error was retried' }
+function Save-ClientStatus($code,$job,$line){
+    @{local=$code;calls=$script:calls} | ConvertTo-Json -Compress
+}
+function Send-Progress($job,$phase,$proof,$code){
+    @{phase=$phase;code=$code;proof=$proof} | ConvertTo-Json -Compress
+}
+$script:Stage=$Stage
+$script:calls=0
+$native=$NativeStarted -ceq 'true'
+$script:CurrentJob=@{phase=$(if($native){'installing'}else{'downloading'});native_started=$native;report=$null}
+$cause=switch($Kind){
+    'infected_hresult' {[IO.IOException]::new('private file details',[int]-2147024671)}
+    'deleted_win32' {[ComponentModel.Win32Exception]::new(226,'private file details')}
+    'access_denied' {[UnauthorizedAccessException]::new('private file details')}
+}
+$rootTry=$ast.EndBlock.Statements |
+    Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] } |
+    Select-Object -Last 1
+$entryCatch=$rootTry.CatchClauses[0].Body.Extent.Text
+. ([ScriptBlock]::Create('try {
+    Invoke-SetupArtifactFileOperation {
+        $script:calls++
+        throw [InvalidOperationException]::new("outer wrapper", $cause)
+    }
+} catch ' + $entryCatch))
+''', encoding='ascii')
+    result = subprocess.run(
+        ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(harness),
+         str(SCRIPT), kind, stage, str(native_started).lower()],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 20, result.stdout + result.stderr
+    assert not result.stderr
+    observed = [json.loads(line) for line in result.stdout.splitlines()]
+    reports = [] if progress is None else [{
+        'phase': progress,
+        'code': local_code if progress == 'blocked' else 'native_observation_unavailable',
+        'proof': None,
+    }]
+    assert observed == [*reports, {'local': local_code, 'calls': 1}]
+
+
 @pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell5.1 TLS exception types')
 @pytest.mark.parametrize(('profile', 'expected'), [
     ('modern', 'SystemDefault'),

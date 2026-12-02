@@ -21,6 +21,7 @@ export const setupStartBlockReasons: Record<string, string> = {
   setup_observer_destination_conflict: 'Setup заблокирован до запуска MSI. Проверьте содержимое и права доступа к каталогу Setup Observer.',
   setup_observer_archive_invalid: 'Setup заблокирован до запуска MSI. В подписанном пакете повреждён или отсутствует Setup Observer.',
   artifact_file_busy: 'Файл установщика занят другим процессом. Setup остановлен до запуска MSI.',
+  artifact_security_blocked: 'Windows сообщила о блокировке файла установщика защитным ПО. Setup остановлен до запуска MSI.',
 }
 type Qualification = SetupSource & { qualified_at?: string | null; expires_at?: string | null; evidence_assignment_id: string; lab_only?: boolean; evidence_issue?: 'lab_only' | 'support_required' | null }
 type Item = WindowsProfile & { device_id: string; display_name: string | null; status: string; safe_code: string; job_id?: string | null; policy_revision?: number }

@@ -140,3 +140,15 @@ def test_legacy_browser_reason_only_describes_pre_native_block(code):
     for phase in ('installing', 'recovery_required', 'failed'):
         with pytest.raises(ValidationError):
             SetupProgressV1(attempt_id=attempt_id, phase=phase, safe_code=code)
+
+
+@pytest.mark.parametrize('code', ['artifact_file_busy', 'artifact_security_blocked'])
+def test_artifact_reason_only_describes_pre_native_block(code):
+    attempt_id = uuid4()
+    assert SetupProgressV1(attempt_id=attempt_id, phase='blocked', safe_code=code).safe_code == code
+    for phase in ('installing', 'recovery_required', 'failed'):
+        with pytest.raises(ValidationError, match='pre-native block'):
+            SetupProgressV1(attempt_id=attempt_id, phase=phase, safe_code=code)
+    with pytest.raises(ValidationError, match='pre-native block'):
+        SetupProgressV1(attempt_id=attempt_id, phase='blocked',
+                        safe_code=code, proof=recovered_target_proof())
