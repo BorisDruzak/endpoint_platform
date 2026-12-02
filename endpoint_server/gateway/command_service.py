@@ -23,6 +23,9 @@ from endpoint_contracts import (
     DiagnosticCollectionParametersV1,
 )
 from endpoint_contracts.capabilities import module_capability_descriptor
+from endpoint_contracts.cups_actions import (
+    CUPS_ACTION_PARAMETERS, CupsActionResultV1, CupsQueueConfigureParametersV1,
+)
 from endpoint_contracts.modules import EndpointRecipeModuleSpecV1
 from endpoint_contracts.gateway_ws import (
     CommandCancelEnvelopeV1,
@@ -74,6 +77,7 @@ _DELIVERABLE_COLLECTION_STATUSES = ("requested", "delivered")
 _ACTIVE_MODULE_STEP_STATUSES = ("delivered", "acknowledged", "running")
 _ACTIVE_MODULE_STATUSES = ("queued", *_ACTIVE_MODULE_STEP_STATUSES)
 _MAX_AGENT_CLOCK_SKEW = timedelta(minutes=5)
+_CUPS_QUEUE_FULL_ERROR = "agent_command_queue_full"
 _CAPABILITIES = {
     **{rule.profile: rule.capability for rule in SCHEDULE_RULES},
     "diagnostic_v1": "context.diagnostic.collect",
@@ -86,6 +90,33 @@ _MODULE_CAPABILITIES = frozenset(MODULE_OPERATION_STEP_CAPABILITIES)
 
 class CommandStateRejected(ValueError):
     pass
+
+
+def _is_cups_queue_refusal(result: AgentResultV1) -> bool:
+    return result.status == "failed" and result.message == "AGENT_COMMAND_QUEUE_FULL" and not result.result_items
+
+
+def _validated_cups_result(operation: EndpointOperation, result: AgentResultV1) -> CupsActionResultV1:
+    if len(result.result_items) != 1:
+        raise CommandStateRejected("CUPS result shape is invalid")
+    try:
+        action = CupsActionResultV1.model_validate(result.result_items[0])
+    except ValueError as error:
+        raise CommandStateRejected("CUPS result shape is invalid") from error
+    if (
+        action.capability != operation.capability
+        or action.queue != operation.parameters["queue"]
+        or result.status != ("succeeded" if action.error_code is None else "failed")
+    ):
+        raise CommandStateRejected("CUPS result does not match its operation")
+    if action.outcome == "configured":
+        desired = CupsQueueConfigureParametersV1.model_validate(operation.parameters)
+        if any(
+            change != "keep" and getattr(action.after, field) != (change == "on")
+            for field, change in (("enabled", desired.enabled), ("accepting", desired.accepting))
+        ):
+            raise CommandStateRejected("CUPS configuration result does not match the requested state")
+    return action
 
 
 def _command_payload(
@@ -644,6 +675,15 @@ async def resolve_command_context_relation(
         .where(EndpointOperation.command_id == command.id)
         .with_for_update()
     )
+    if command.command_kind in CUPS_ACTION_PARAMETERS:
+        if (
+            direct_operation is None or collection is not None
+            or direct_operation.capability != command.command_kind
+            or direct_operation.device_id != command.device_id
+            or direct_operation.context_collection_id is not None
+        ):
+            raise CommandStateRejected("CUPS command relation is unavailable")
+        return None, direct_operation
     if direct_operation is None:
         if collection is None or collection.operation_id is None:
             return collection, None
@@ -749,6 +789,65 @@ async def _lock_command_device(session: AsyncSession, device_id: UUID) -> None:
     await session.scalar(select(Device.id).where(Device.id == device_id).with_for_update())
 
 
+async def _next_pending_cups_command(
+    session: AsyncSession,
+    device_id: UUID,
+    allowed_capabilities: AbstractSet[str] | None,
+    device_instance_id: UUID | None,
+    *,
+    current_session_id: UUID | None,
+) -> _PendingCommand | None:
+    if device_instance_id is None or not allowed_capabilities:
+        return None
+    capabilities = set(CUPS_ACTION_PARAMETERS) & allowed_capabilities
+    if not capabilities:
+        return None
+    now = datetime.now(UTC)
+    work = _pending_cups_operations(device_id, capabilities, now, current_session_id).where(
+        or_(
+            EndpointOperation.action_device_instance_id == device_instance_id,
+            EndpointOperation.action_device_instance_id.is_(None),
+        ),
+    )
+    operation = await session.scalar(
+        work.order_by(EndpointOperation.created_at, EndpointOperation.id).limit(1).with_for_update(skip_locked=True)
+    )
+    if operation is None:
+        return None
+    delivery = None
+    if operation.command_id is None:
+        if operation.status != "queued":
+            raise CommandStateRejected("CUPS operation delivery is unavailable")
+        command = Command(
+            id=uuid4(), created_at=now, command_identifier=f"cups-{operation.id.hex}",
+            device_id=device_id, command_kind=operation.capability, status="delivered",
+            expires_at=operation.deadline_at,
+        )
+        session.add(command)
+        await session.flush()
+        operation.command_id = command.id
+        operation.status = "delivered"
+        operation.action_device_instance_id = device_instance_id
+        delivery = CommandDelivery(
+            id=uuid4(), command_id=command.id, delivery_identifier=f"delivery-{command.id.hex}", status="delivered",
+        )
+    else:
+        command = await session.get(Command, operation.command_id)
+        if (
+            operation.action_device_instance_id != device_instance_id
+            or command is None or command.device_id != device_id or command.command_kind != operation.capability
+            or command.status != operation.status
+        ):
+            raise CommandStateRejected("CUPS operation command is unavailable")
+    payload = GatewayCommandV1(
+        schema_version="agent_command_v1", command_id=command.id, device_id=device_id,
+        capability=operation.capability, parameters=operation.parameters, requested_by_service="endpoint-platform",
+        idempotency_key=f"endpoint-cups:{operation.id.hex}", created_at=_as_utc(command.created_at),
+        deadline_at=_as_utc(operation.deadline_at), correlation=CommandCorrelationV1(request_id=operation.id),
+    )
+    return _PendingCommand(payload, delivery)
+
+
 async def next_pending_command(
     session,
     device_id: UUID,
@@ -756,10 +855,12 @@ async def next_pending_command(
     *,
     transport: str = "http_pull",
     agent_platform: str | None = None,
+    device_instance_id: UUID | None = None,
 ) -> GatewayCommandV1 | None:
     """Replay only unacknowledged deliveries before creating a new command."""
     pending = await _next_pending_command(
         session, device_id, allowed_capabilities, transport=transport, agent_platform=agent_platform,
+        device_instance_id=device_instance_id,
     )
     if pending is None:
         return None
@@ -781,6 +882,8 @@ async def _next_pending_command(
     *,
     transport: str,
     agent_platform: str | None,
+    device_instance_id: UUID | None = None,
+    current_session_id: UUID | None = None,
 ) -> _PendingCommand | None:
     from endpoint_server.installation_lifecycle.service import installation_state_statement, removed
     await _lock_command_device(session, device_id)
@@ -800,6 +903,23 @@ async def _next_pending_command(
     if transport not in {"http_pull", "gateway_wss"}:
         raise ValueError("unsupported gateway transport")
     await expire_overdue_collections(session, device_id, now=datetime.now(UTC))
+    if (
+        transport == "gateway_wss"
+        and agent_platform == "linux_amd64"
+        and allowed_capabilities
+        and not allowed_capabilities.isdisjoint(CUPS_ACTION_PARAMETERS)
+    ):
+        if current_session_id is not None:
+            gateway_session = await session.scalar(_open_gateway_session(device_id, current_session_id))
+            if gateway_session is None:
+                raise CommandStateRejected("gateway session is unavailable")
+            device_instance_id = gateway_session.device_instance_id
+        cups_payload = await _next_pending_cups_command(
+            session, device_id, allowed_capabilities, device_instance_id,
+            current_session_id=current_session_id,
+        )
+        if cups_payload is not None:
+            return cups_payload
     if has_module_work:
         module_payload = await _next_pending_module_command(
             session,
@@ -906,6 +1026,36 @@ async def _next_pending_command(
     return None
 
 
+def _open_gateway_session(device_id: UUID, session_id: UUID):
+    return select(DeviceSession).where(
+        DeviceSession.id == session_id,
+        DeviceSession.device_id == device_id,
+        DeviceSession.closed_at.is_(None),
+    )
+
+
+def _pending_cups_operations(
+    device_id: UUID,
+    capabilities: AbstractSet[str],
+    now: datetime,
+    current_session_id: UUID | None,
+):
+    operation = EndpointOperation
+    work = select(operation).where(
+        operation.device_id == device_id,
+        operation.capability.in_(capabilities),
+        operation.deadline_at > now,
+        operation.status.in_(("queued", "delivered", "acknowledged", "running")),
+    )
+    if current_session_id is not None:
+        already_delivered = select(CommandDelivery.id).where(
+            CommandDelivery.command_id == operation.command_id,
+            CommandDelivery.device_session_id == current_session_id,
+        ).correlate(operation).exists()
+        work = work.where(~already_delivered)
+    return work
+
+
 def wss_work_available(
     device_id: UUID, allowed_capabilities: AbstractSet[str] | None, *,
     current_session_id: UUID | None = None,
@@ -926,7 +1076,14 @@ def wss_work_available(
         deliverable = deliverable.where(or_(ContextCollection.status != "delivered", ~delivered_here))
     module = _active_module_operations(device_id).with_only_columns(EndpointOperation.id)
     overdue = overdue_collection_statement(device_id, now=datetime.now(UTC))
-    return or_(deliverable.exists(), module.exists(), overdue.exists())
+    work = [deliverable.exists(), module.exists(), overdue.exists()]
+    cups_capabilities = set(CUPS_ACTION_PARAMETERS).intersection(allowed_capabilities or ())
+    if cups_capabilities:
+        cups = _pending_cups_operations(
+            device_id, cups_capabilities, datetime.now(UTC), current_session_id,
+        ).with_only_columns(EndpointOperation.id)
+        work.append(cups.exists())
+    return or_(*work)
 
 
 class CommandService:
@@ -945,7 +1102,11 @@ class CommandService:
             device_id for device_id, advertised in capabilities.items()
             if not _MODULE_CAPABILITIES.isdisjoint(advertised)
         ]
-        if not context_devices and not module_devices:
+        cups_devices = [
+            device_id for device_id, advertised in capabilities.items()
+            if not set(CUPS_ACTION_PARAMETERS).isdisjoint(advertised)
+        ]
+        if not context_devices and not module_devices and not cups_devices:
             return ()
         now = datetime.now(UTC)
         collection = ContextCollection
@@ -985,7 +1146,16 @@ class CommandService:
                 ~blocked,
             )
         )
-        requests = union_all(context_requests, module_requests).subquery()
+        cups_requests = select(
+            operation.device_id, operation.capability, operation.created_at.label("requested_at"),
+        ).where(
+            operation.device_id.in_(cups_devices),
+            operation.capability.in_(CUPS_ACTION_PARAMETERS),
+            operation.status == "queued",
+            operation.deadline_at > now,
+            operation.command_id.is_(None),
+        )
+        requests = union_all(context_requests, module_requests, cups_requests).subquery()
         statement = select(requests.c.device_id, requests.c.capability).order_by(
             requests.c.requested_at, requests.c.device_id,
         )
@@ -1007,7 +1177,8 @@ class CommandService:
         """Commit one delivery before exposing it to the network callback."""
         async with self._session_provider() as session:
             try:
-                if not await session.scalar(select(wss_work_available(device_id, allowed_capabilities))):
+                work_available = wss_work_available(device_id, allowed_capabilities)
+                if not await session.scalar(select(work_available)):
                     return False
                 pending = await _next_pending_command(
                     session,
@@ -1015,6 +1186,7 @@ class CommandService:
                     allowed_capabilities,
                     transport="gateway_wss",
                     agent_platform=agent_platform,
+                    current_session_id=session_id,
                 )
                 if pending is None:
                     await session.commit()
@@ -1022,21 +1194,18 @@ class CommandService:
                 payload = pending.payload
                 delivery = pending.new_delivery
                 if delivery is None:
+                    cups = payload.capability in CUPS_ACTION_PARAMETERS
                     delivery = await session.scalar(
                         select(CommandDelivery)
                         .where(CommandDelivery.command_id == payload.command_id)
-                        .with_for_update()
+                        .with_for_update(skip_locked=cups)
                     )
+                    if cups and delivery is None:
+                        await session.rollback()
+                        return False
                     if delivery is None:
                         raise CommandStateRejected("command delivery is unavailable")
-                gateway_session = await session.scalar(
-                    select(DeviceSession).where(
-                        DeviceSession.id == session_id,
-                        DeviceSession.device_id == device_id,
-                        DeviceSession.closed_at.is_(None),
-                    )
-                )
-                if gateway_session is None:
+                if await session.scalar(_open_gateway_session(device_id, session_id)) is None:
                     raise CommandStateRejected("gateway session is unavailable")
                 if delivery.device_session_id == session_id:
                     # A heartbeat or unrelated result can ask for more work
@@ -1078,8 +1247,8 @@ class CommandService:
         async with self._session_provider() as session:
             try:
                 await _lock_command_device(session, device_id)
-                command = await session.scalar(
-                    select(Command)
+                row = (await session.execute(
+                    select(Command, DeviceSession.device_instance_id)
                     .join(DeviceSession, DeviceSession.device_id == Command.device_id)
                     .where(
                         Command.id == acknowledgement.command_id,
@@ -1088,9 +1257,10 @@ class CommandService:
                         DeviceSession.closed_at.is_(None),
                     )
                     .with_for_update(of=(DeviceSession, Command))
-                )
-                if command is None:
+                )).one_or_none()
+                if row is None:
                     raise CommandStateRejected("command is unavailable")
+                command, session_instance_id = row
                 delivery = await session.scalar(
                     select(CommandDelivery)
                     .where(CommandDelivery.command_id == command.id)
@@ -1143,6 +1313,9 @@ class CommandService:
                     session,
                     command,
                 )
+                if (operation is not None and operation.capability in CUPS_ACTION_PARAMETERS
+                    and operation.action_device_instance_id != session_instance_id):
+                    raise CommandStateRejected("CUPS acknowledgement device instance does not match")
                 denied = _deny_start(command, operation, acknowledgement, start_permission)
                 if denied is not None:
                     await session.rollback()
@@ -1343,6 +1516,7 @@ class CommandService:
                 if stored is None:
                     accepted_result = result
                     accepted_at: datetime | None = None
+                    cups_result = None
                     if operation is not None:
                         if (
                             delivery is None
@@ -1370,10 +1544,20 @@ class CommandService:
                             raise CommandStateRejected(
                                 "operation result timing is unavailable"
                             )
-                        accepted_result = _safe_operation_result(
-                            operation,
-                            result,
-                        ).model_copy(update={"completed_at": accepted_at})
+                        if operation.capability in CUPS_ACTION_PARAMETERS:
+                            if operation.action_device_instance_id != device_instance_id:
+                                raise CommandStateRejected("CUPS result device instance does not match")
+                            if _is_cups_queue_refusal(result):
+                                if not command.status == delivery.status == operation.status == "acknowledged":
+                                    raise CommandStateRejected("CUPS queue refusal requires acknowledgement before start")
+                            else:
+                                cups_result = _validated_cups_result(operation, result)
+                            accepted_result = result.model_copy(update={"completed_at": accepted_at})
+                        else:
+                            accepted_result = _safe_operation_result(
+                                operation,
+                                result,
+                            ).model_copy(update={"completed_at": accepted_at})
                     stored = CommandResult(
                         id=uuid4(),
                         command_id=command.id,
@@ -1413,7 +1597,27 @@ class CommandService:
                     command.status = result.status
                     if delivery is not None:
                         delivery.status = result.status
-                    if operation is not None:
+                    if operation is not None and operation.capability in CUPS_ACTION_PARAMETERS:
+                        operation.status = result.status
+                        operation.completed_at = accepted_at
+                        operation.action_result = cups_result.model_dump(mode="json") if cups_result is not None else None
+                        outcome = operation.action_result or {
+                            "outcome": "rejected", "job_id": None, "before": None, "after": None,
+                            "error_code": _CUPS_QUEUE_FULL_ERROR,
+                        }
+                        operation.error_code = outcome["error_code"]
+                        await append_audit_event(
+                            session, actor_kind="device", actor_identifier=str(device_id),
+                            action=f"endpoint.cups_action_{result.status}", object_kind="endpoint_operation",
+                            object_identifier=str(operation.id), request_id=f"cups-operation-{operation.id.hex}",
+                            details={
+                                "capability": operation.capability, "queue": operation.parameters["queue"],
+                                "outcome": outcome["outcome"], "cups_job_id": outcome["job_id"],
+                                "before": outcome["before"], "after": outcome["after"],
+                                "error_code": operation.error_code,
+                            }, occurred_at=accepted_at,
+                        )
+                    elif operation is not None:
                         operation.status = result.status
                         operation.completed_at = accepted_at
                         if result.status != "succeeded":
@@ -1473,12 +1677,19 @@ class CommandService:
                             or operation.completed_at is None
                             or _as_utc(stored.completed_at)
                             != _as_utc(operation.completed_at)
-                            or collection.command_result_id != stored.id
+                            or (collection is not None and collection.command_result_id != stored.id)
                         ):
                             raise CommandStateRejected(
                                 "operation result replay conflicts with stored result"
                             )
-                        if result.status == "succeeded":
+                        if operation.capability in CUPS_ACTION_PARAMETERS:
+                            if operation.action_result is None and not (
+                                operation.action_device_instance_id == device_instance_id
+                                and operation.error_code == _CUPS_QUEUE_FULL_ERROR
+                                and _is_cups_queue_refusal(result)
+                            ):
+                                raise CommandStateRejected("stored CUPS operation result is unavailable")
+                        elif result.status == "succeeded":
                             snapshot = await session.scalar(
                                 select(ContextSnapshot).where(
                                     ContextSnapshot.collection_id == collection.id
