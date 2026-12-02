@@ -124,6 +124,35 @@ async def test_interrupted_source_accepts_current_observer_after_upgrade(db, sou
     assert r.job.status == 'failed' and r.job.safe_code == 'native_interrupted_source_restored'
 
 
+@pytest.mark.parametrize(('assigned_observer', 'reporting_observer', 'accepted'), [
+    ('1.0.16', '1.0.17', True),
+    ('1.0.16', '1.0.99', True),
+    ('1.0.99', '1.0.17', False),
+    ('1.0.17', '1.0.100', False),
+])
+async def test_interrupted_source_preserves_qualification_across_observer_releases(
+        db, source_restored, monkeypatch, assigned_observer, reporting_observer, accepted):
+    from endpoint_server.setup_updates import service
+
+    # Model a successor that was explicitly qualified. Its version is a test fixture.
+    monkeypatch.setattr(service, 'INTERRUPTED_SOURCE_RECOVERY_OBSERVER_VERSIONS',
+                        ('1.0.17', '1.0.99'))
+    monkeypatch.setattr(service, 'PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS',
+                        (*service.PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS, '1.0.99'))
+    r = source_restored
+    raw = interrupted_report(r)
+    r.job.source_client_version = assigned_observer
+    r.presence.client_version = reporting_observer
+    await db.flush()
+    if accepted:
+        await record_progress(db, r.job.device_id, r.job.id, raw, now=r.when)
+        assert r.job.status == 'failed' and r.job.safe_code == 'native_interrupted_source_restored'
+    else:
+        with pytest.raises(SetupConflict, match='matching qualified source observer required'):
+            await record_progress(db, r.job.device_id, r.job.id, raw, now=r.when)
+        assert r.job.status == 'recovery_required' and r.job.finished_at is None
+
+
 @pytest.mark.parametrize('fault', ['reported_exit', 'old_observer', 'old_wss', 'wrong_target',
                                    'wrong_source', 'stale_activity', 'missing_receipt', 'unknown_hold',
                                    'unqualified_predecessor', 'observer_downgrade'])

@@ -13,8 +13,8 @@ WindowsVersion = Annotated[str, StringConstraints(pattern=r'^(0|[1-9][0-9]*)\.(0
 SourceRevision = Annotated[str, StringConstraints(pattern=r'^[0-9a-f]{40}$')]
 
 QUALIFIED_SETUP_CLIENT_VERSION = '1.0.6'
-INTERRUPTED_SOURCE_RECOVERY_OBSERVER = '1.0.17'
-PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS = ('1.0.14', '1.0.15', '1.0.16', INTERRUPTED_SOURCE_RECOVERY_OBSERVER)
+INTERRUPTED_SOURCE_RECOVERY_OBSERVER_VERSIONS = ('1.0.17',)
+PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS = ('1.0.14', '1.0.15', '1.0.16', *INTERRUPTED_SOURCE_RECOVERY_OBSERVER_VERSIONS)
 LEGACY_BROWSER_BLOCK_CODES = ('setup_legacy_browser_active', 'setup_legacy_browser_state_unknown')
 SupportServicingReason = Literal['worker_lock_missing', 'worker_lock_held', 'worker_completion_missing',
     'servicing_host_not_settled', 'servicing_boot_unverified', 'servicing_reboot_not_observed',
