@@ -61,6 +61,7 @@ def test_operations_provider_release_workflow_covers_required_gate_surface() -> 
         "tests/deploy/test_keycloak_ad_pilot.py",
         "tests/packaging/test_compound_wrapper_orchestration.py",
         "tests/packaging/test_installation_notification_stage.py",
+        "tests/packaging/test_setup_client_journal.py",
         "tests/packaging/test_setup_preflight_process.py",
         "tests/packaging/test_staged_cleanup_retry.py",
         "tests/packaging/test_support_access_signing.py",
