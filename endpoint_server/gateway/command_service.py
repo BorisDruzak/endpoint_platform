@@ -77,6 +77,7 @@ _DELIVERABLE_COLLECTION_STATUSES = ("requested", "delivered")
 _ACTIVE_MODULE_STEP_STATUSES = ("delivered", "acknowledged", "running")
 _ACTIVE_MODULE_STATUSES = ("queued", *_ACTIVE_MODULE_STEP_STATUSES)
 _MAX_AGENT_CLOCK_SKEW = timedelta(minutes=5)
+_CUPS_QUEUE_FULL_ERROR = "agent_command_queue_full"
 _CAPABILITIES = {
     **{rule.profile: rule.capability for rule in SCHEDULE_RULES},
     "diagnostic_v1": "context.diagnostic.collect",
@@ -89,6 +90,33 @@ _MODULE_CAPABILITIES = frozenset(MODULE_OPERATION_STEP_CAPABILITIES)
 
 class CommandStateRejected(ValueError):
     pass
+
+
+def _is_cups_queue_refusal(result: AgentResultV1) -> bool:
+    return result.status == "failed" and result.message == "AGENT_COMMAND_QUEUE_FULL" and not result.result_items
+
+
+def _validated_cups_result(operation: EndpointOperation, result: AgentResultV1) -> CupsActionResultV1:
+    if len(result.result_items) != 1:
+        raise CommandStateRejected("CUPS result shape is invalid")
+    try:
+        action = CupsActionResultV1.model_validate(result.result_items[0])
+    except ValueError as error:
+        raise CommandStateRejected("CUPS result shape is invalid") from error
+    if (
+        action.capability != operation.capability
+        or action.queue != operation.parameters["queue"]
+        or result.status != ("succeeded" if action.error_code is None else "failed")
+    ):
+        raise CommandStateRejected("CUPS result does not match its operation")
+    if action.outcome == "configured":
+        desired = CupsQueueConfigureParametersV1.model_validate(operation.parameters)
+        if any(
+            change != "keep" and getattr(action.after, field) != (change == "on")
+            for field, change in (("enabled", desired.enabled), ("accepting", desired.accepting))
+        ):
+            raise CommandStateRejected("CUPS configuration result does not match the requested state")
+    return action
 
 
 def _command_payload(
@@ -1506,25 +1534,11 @@ class CommandService:
                         if operation.capability in CUPS_ACTION_PARAMETERS:
                             if operation.action_device_instance_id != device_instance_id:
                                 raise CommandStateRejected("CUPS result device instance does not match")
-                            if len(result.result_items) != 1:
-                                raise CommandStateRejected("CUPS result shape is invalid")
-                            try:
-                                cups_result = CupsActionResultV1.model_validate(result.result_items[0])
-                            except ValueError as error:
-                                raise CommandStateRejected("CUPS result shape is invalid") from error
-                            if (
-                                cups_result.capability != operation.capability
-                                or cups_result.queue != operation.parameters["queue"]
-                                or result.status != ("succeeded" if cups_result.error_code is None else "failed")
-                            ):
-                                raise CommandStateRejected("CUPS result does not match its operation")
-                            if cups_result.outcome == "configured":
-                                desired = CupsQueueConfigureParametersV1.model_validate(operation.parameters)
-                                if any(
-                                    change != "keep" and getattr(cups_result.after, field) != (change == "on")
-                                    for field, change in (("enabled", desired.enabled), ("accepting", desired.accepting))
-                                ):
-                                    raise CommandStateRejected("CUPS configuration result does not match the requested state")
+                            if _is_cups_queue_refusal(result):
+                                if not command.status == delivery.status == operation.status == "acknowledged":
+                                    raise CommandStateRejected("CUPS queue refusal requires acknowledgement before start")
+                            else:
+                                cups_result = _validated_cups_result(operation, result)
                             accepted_result = result.model_copy(update={"completed_at": accepted_at})
                         else:
                             accepted_result = _safe_operation_result(
@@ -1570,20 +1584,24 @@ class CommandService:
                     command.status = result.status
                     if delivery is not None:
                         delivery.status = result.status
-                    if operation is not None and cups_result is not None:
+                    if operation is not None and operation.capability in CUPS_ACTION_PARAMETERS:
                         operation.status = result.status
                         operation.completed_at = accepted_at
-                        operation.error_code = cups_result.error_code
-                        operation.action_result = cups_result.model_dump(mode="json")
+                        operation.action_result = cups_result.model_dump(mode="json") if cups_result is not None else None
+                        outcome = operation.action_result or {
+                            "outcome": "rejected", "job_id": None, "before": None, "after": None,
+                            "error_code": _CUPS_QUEUE_FULL_ERROR,
+                        }
+                        operation.error_code = outcome["error_code"]
                         await append_audit_event(
                             session, actor_kind="device", actor_identifier=str(device_id),
                             action=f"endpoint.cups_action_{result.status}", object_kind="endpoint_operation",
                             object_identifier=str(operation.id), request_id=f"cups-operation-{operation.id.hex}",
                             details={
-                                "capability": cups_result.capability, "queue": cups_result.queue,
-                                "outcome": cups_result.outcome, "cups_job_id": cups_result.job_id,
-                                "before": operation.action_result["before"], "after": operation.action_result["after"],
-                                "error_code": cups_result.error_code,
+                                "capability": operation.capability, "queue": operation.parameters["queue"],
+                                "outcome": outcome["outcome"], "cups_job_id": outcome["job_id"],
+                                "before": outcome["before"], "after": outcome["after"],
+                                "error_code": operation.error_code,
                             }, occurred_at=accepted_at,
                         )
                     elif operation is not None:
@@ -1652,7 +1670,11 @@ class CommandService:
                                 "operation result replay conflicts with stored result"
                             )
                         if operation.capability in CUPS_ACTION_PARAMETERS:
-                            if operation.action_result is None:
+                            if operation.action_result is None and not (
+                                operation.action_device_instance_id == device_instance_id
+                                and operation.error_code == _CUPS_QUEUE_FULL_ERROR
+                                and _is_cups_queue_refusal(result)
+                            ):
                                 raise CommandStateRejected("stored CUPS operation result is unavailable")
                         elif result.status == "succeeded":
                             snapshot = await session.scalar(

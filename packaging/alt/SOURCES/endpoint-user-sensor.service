@@ -1,5 +1,5 @@
 [Unit]
-Description=Endpoint Platform KDE session sensor
+Description=Endpoint Platform graphical session sensor
 PartOf=graphical-session.target
 After=graphical-session.target
 StartLimitIntervalSec=0

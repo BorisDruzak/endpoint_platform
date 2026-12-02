@@ -23,12 +23,47 @@ from pc_agent.platform.linux.installation_configuration import (
 from pc_agent.version import AGENT_VERSION
 
 KEY = Path('/usr/share/endpoint-agent/endpoint-rpm-release.asc')
+CONFIG_DIRECTORY = Path('/etc/endpoint-agent')
+ACTIVE_SELECTOR = Path('/opt/endpoint-agent/current.json')
+PACKAGED_SELECTOR = Path('/usr/lib/endpoint-agent/current.json.initial')
 NATIVE_UNITS = ('endpoint-agent.service', 'endpoint-agent-update.path', 'endpoint-agent-update.service',
     'endpoint-support-access.service', 'endpoint-agent-setup-retry.timer')
 
 
 REPAIR_UNITS = NATIVE_UNITS + ('endpoint-agent-browser-policy.service',
     'endpoint-agent-update-rearm.timer', 'endpoint-agent-update-rearm.service')
+
+
+class ConfigurationDirectoryInvalid(InstallationPending):
+    def __init__(self):
+        super().__init__('native_configuration_directory_invalid')
+
+
+class NativeSelectorConflict(InstallationPending):
+    def __init__(self):
+        super().__init__('native_ota_selector_requires_return')
+
+
+def _assert_native_selector_available(action, source):
+    if action not in ('install', 'upgrade'):
+        return
+    try:
+        ACTIVE_SELECTOR.lstat()
+    except FileNotFoundError:
+        return
+    with snapshot(ACTIVE_SELECTOR, max_bytes=4096) as (active, _):
+        selected = json.loads(active.read_bytes())
+    target = {'schema_version': 1, 'source_revision': source['source_revision'], 'version': source['version']}
+    if selected == target:
+        return
+    if isinstance(selected, dict) and selected.keys() == target.keys():
+        try:
+            with snapshot(PACKAGED_SELECTOR, max_bytes=4096) as (packaged, _):
+                if selected == json.loads(packaged.read_bytes()):
+                    return
+        except FileNotFoundError:
+            pass
+    raise NativeSelectorConflict()
 
 
 def public_unit_state(properties):
@@ -224,6 +259,18 @@ class RPMBackend:
             path = Path('/var/lib/endpoint-agent/updates')/name
             if path.exists() or path.is_symlink():
                 raise InstallationPending('core_update_ownership_pending')
+        if action == 'remove':
+            return
+        _assert_native_selector_available(action, source)
+        try:
+            details = CONFIG_DIRECTORY.lstat()
+        except FileNotFoundError:
+            return  # The Core RPM creates the directory on a clean host.
+        except OSError as exc:
+            raise ConfigurationDirectoryInvalid() from exc
+        if (not stat.S_ISDIR(details.st_mode) or details.st_uid != 0
+                or details.st_gid != 0 or stat.S_IMODE(details.st_mode) != 0o755):
+            raise ConfigurationDirectoryInvalid()
     def _unit_state(self, unit):
         names = ('LoadState,FragmentPath,DropInPaths,NeedDaemonReload,Environment,'
             'UnitFileState,ActiveState,Job,MainPID,ControlPID,InactiveEnterTimestampMonotonic,ActiveEnterTimestampMonotonic')
@@ -370,6 +417,8 @@ class RPMBackend:
             self.store.write('browser-cleanup.json', json.dumps({'browser':'complete' if helper.exists() else 'not_applicable'}).encode())
         # Obsolete units disappear on rollback; never mutate enablement in preparation.
         self._assert_prepared()
+        # The updater may have changed the selector before its unit stopped.
+        _assert_native_selector_available(action, source)
 
     @staticmethod
     def _repair_private_inputs():
@@ -926,6 +975,14 @@ def main(argv=None):
         result = subprocess.run([sys.executable, 'notify'], stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120, env=ENV)
         return result.returncode
+    except ConfigurationDirectoryInvalid:
+        print('Endpoint native preflight refused: /etc/endpoint-agent must be a root:root directory with mode 0755.',
+              file=sys.stderr)
+        return 21
+    except NativeSelectorConflict:
+        print('Endpoint native operation refused: return the selected Core to the installed RPM version before retrying.',
+              file=sys.stderr)
+        return 21
     except Exception:
         print('Endpoint native operation pending; retained receipt requires reconciliation.', file=sys.stderr)
         return 21

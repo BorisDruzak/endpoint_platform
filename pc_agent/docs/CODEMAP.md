@@ -32,6 +32,10 @@ runs the packaged Core prerequisite checker before completing native install or
 upgrade reconciliation. A missing or unusable runtime selection keeps the
 recorded native result pending and withholds enrollment. Remove verifies the
 installed RPM source before erase and the package absence after erase.
+Before install, upgrade or repair, Setup checks that an existing
+`/etc/endpoint-agent` is a real directory owned by root:root with mode `0755`.
+On a clean host, the Core RPM creates the directory. The Support unit requires
+the bootstrap configuration written by successful registration.
 Before RPM runs, verified retained packages and the frozen Setup executor are
 written to temporary siblings under the installation lock. Setup verifies the
 written digest, flushes the file, atomically publishes its digest-named copy
@@ -489,11 +493,15 @@ supplies the OS-authenticated session key.
 boundary: UID/PID kernel credentials, logind graphical session, verified SSSD
 UPN, mutually authenticated bounded Unix records and OS lock/inactive override.
 The listener remains an optional adapter around the shared Activity projection.
-`platform/linux/user_sensor{,_runtime}.py` parses bounded records from the
-unprivileged native `platform/linux/kde_probe` helper and forwards only the
-common local envelope. The optional ALT user-sensor RPM stages that helper,
-its PID-only KWin script, a user unit and KDE autostart wrapper. Its private
-environment file affects only that unit; System Core never imports Qt.
+`platform/linux/user_sensor{,_runtime}.py` forwards the common local envelope.
+In KDE the unprivileged native `platform/linux/kde_probe` helper reads idle
+and its KWin script supplies a PID. In GNOME the user sensor reads idle over
+the session bus from Mutter and reports lock state through logind. An active
+GNOME screen shield with a clear logind lock hint gives `UNKNOWN`. GNOME
+samples carry no foreground application. The optional ALT user-sensor RPM
+stages the KDE helper, the user unit and the KDE/GNOME autostart wrapper.
+The wrapper writes a private environment file for that unit. System Core
+runs independently of Qt.
 `platform/windows/activity_api.py` validates the pipe writer's OS identity and
 projects typed user/browser observations; `activity_dispatch.py` holds a
 bounded handoff for WSS reconnects. `RuntimeLifecycle` starts the listener on
@@ -745,7 +753,7 @@ keeps one bounded page; projection freezes each pending SecurityEvent until dura
 handoff succeeds. CUPS acquires its no-history baseline in the supervised polling
 loop. Common server Policy delivery retries SENSOR_NOT_READY after 30 seconds for
 both platforms; Browser Status resumes after the current ACK even on ERROR, while
-Activity still requires APPLIED. KDE autostart replaces its private environment
+Activity still requires APPLIED. Desktop autostart replaces its private environment
 before restarting its own unit. See the current ALT baseline and parity ledger
 for installed acceptance and remaining external gates.
 

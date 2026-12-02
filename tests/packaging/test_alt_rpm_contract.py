@@ -37,6 +37,13 @@ def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def test_native_support_start_requires_its_own_bootstrap_configuration():
+    unit = _text(SOURCES / "endpoint-support-access.service")
+    unit_section = unit.split("[Unit]\n", 1)[1].split("\n[Service]", 1)[0].splitlines()
+    assert "ConditionPathExists=/var/lib/endpoint-support-access/config.json" in unit_section
+    assert not any("runtime-ready" in line or "core-ready" in line for line in unit_section)
+
+
 @pytest.mark.parametrize("checker_exit", [0, 1])
 def test_native_rpm_match_requires_a_runnable_core(monkeypatch, checker_exit):
     from pc_agent.platform.linux.installation_coordinator import RPMBackend
@@ -760,6 +767,23 @@ def test_built_rpm_contains_only_the_approved_absolute_paths() -> None:
         "/var/lib/endpoint-agent/device-credential",
         "/var/lib/endpoint-agent/enrollment-identity.json",
     }.intersection(paths)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="RPM inspection runs on the ALT worker")
+def test_built_sensor_rpm_keeps_qt_requirements_without_kde_idle_dependency() -> None:
+    rpm_path = os.environ.get("ENDPOINT_AGENT_TEST_SENSOR_RPM")
+    if not rpm_path:
+        pytest.skip("set ENDPOINT_AGENT_TEST_SENSOR_RPM to inspect the built sensor RPM")
+    result = subprocess.run(
+        ["rpm", "-qp", "--requires", "--", rpm_path], check=True, capture_output=True, text=True
+    )
+    requirements = {line.split()[0] for line in result.stdout.splitlines() if line}
+    assert "libKF6IdleTime.so.6()(64bit)" not in requirements
+    assert all(
+        f"libQt6{component}.so.6()(64bit)" in requirements
+        for component in ("Core", "DBus", "Gui")
+    )
+    assert {"endpoint-agent", "libnotify"} <= requirements
 
 
 def test_rpm_update_path_rearms_after_rate_limit_without_manual_reset() -> None:

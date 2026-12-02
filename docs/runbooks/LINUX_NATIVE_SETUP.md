@@ -60,6 +60,9 @@ itself with `stat -c '%F %u:%g %a %n' -- /etc/endpoint-agent`. A real directory
 owned by UID/GID 0 with mode `0755` meets this particular check. Files inside
 retain their separate private permissions. If ownership, type or mode differs,
 resolve the provisioning discrepancy before installing.
+Setup with the directory preflight checks the existing directory before
+preparing an install, upgrade or repair. Exit 21 records the expected ownership
+and mode. Verify the preflight refusal receipt before retrying after correction.
 
 On .267, an existing directory at `0700` caused the Core post-install hook
 to fail before the version selector was created, even though RPM returned 0.
@@ -115,6 +118,14 @@ A different boot alone grants nothing. Reconcile verifies the same identity,
 both expected RPMs and the selector and repeats writeback without rerunning RPM.
 If the retry fails, a new reboot witness is required for that attempt.
 
+Before a native install or upgrade on a device running a Core-only OTA
+release, compare the selected version and source revision with the installed
+RPM's initial selector and the signed target. When the active selector matches
+neither, return Core to the verified RPM release through the approved OTA
+rollback and confirm its WSS session before starting Setup. Preserve the active
+selector and native journal if that return cannot be verified.
+[ALT Core OTA workflow](ALT_AGENT_INSTALL.md)
+
 A nonmutating preflight refusal retains a separate refusal receipt and reserves
 no native invocation. Preparation has its own durable phase and owned service
 snapshots. `reconcile` may restore only the exact unchanged preparation state and
@@ -138,6 +149,10 @@ Direct RPM intent clears this marker under the installation lock. The native
 `%pre` hook uses existing Setup before replacing files, or refuses a stale marker
 when no trusted installed helper is available. Only pre/post hooks from the same
 actual RPM PID/start/boot identity share an unmanaged pending receipt.
+
+The Support unit with the registration gate waits for its own bootstrap
+configuration. Setup writes that configuration after registration. This gate
+also applies after an offline reinstall and reboot while registration is pending.
 
 The installed-only retry timer uses the same bounded reconciliation path after
 offline installation. It stops after exact bootstrap completion. Runtime401,
