@@ -223,6 +223,10 @@ if(Get-PermanentFailureCode $code){throw 'reported an assignment failure for a l
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell5.1 audit correlation')
 def test_observer_reports_only_bounded_support_receipts_and_deduplicates(tmp_path):
+    from endpoint_contracts.setup_updates import SUPPORT_SETUP_FAILURE_CODES
+
+    allowed = tmp_path / 'support-codes.json'
+    allowed.write_text(json.dumps(sorted(SUPPORT_SETUP_FAILURE_CODES)), encoding='ascii')
     harness = tmp_path / 'support-report.ps1'
     harness.write_text(r'''
 param($Script,$Root)
@@ -253,7 +257,7 @@ $script:receipt=[pscustomobject]@{schema_version='endpoint_support_install_resul
     prerequisite_reason='worker_lock_held'; updated_at=[DateTimeOffset]::UtcNow.ToString('o')}
 Send-SupportInstallResult
 Send-SupportInstallResult
-if($script:reports.Count -ne 1 -or $script:reports[0].reason -cne 'worker_lock_held' -or $script:reports[0].installed){throw 'hold was not sent once'}
+if($script:reports.Count -ne 1 -or $script:reports[0].reason -cne 'worker_lock_held' -or $script:reports[0].installed -or $script:reports[0].ContainsKey('error_code')){throw 'legacy hold was not sent once in its original shape'}
 $script:receipt.updated_at=[DateTimeOffset]::UtcNow.AddSeconds(1).ToString('o')
 $script:receipt.prerequisite_reason='private detail';Send-SupportInstallResult
 if($script:reports.Count -ne 1){throw 'unbounded reason was reported'}
@@ -262,6 +266,28 @@ Send-SupportInstallResult
 if($script:reports.Count -ne 2 -or !$script:reports[1].installed -or $null -ne $script:reports[1].reason){throw 'success did not clear the hold'}
 $script:receipt.updated_at=[DateTimeOffset]::UtcNow.AddDays(-31).ToString('o');Send-SupportInstallResult
 if($script:reports.Count -ne 2){throw 'stale result was reported'}
+$script:receipt.installed=$false;$script:receipt.status='unavailable';$script:receipt.error_code='support_install_failed'
+$script:receipt.updated_at=[DateTimeOffset]::UtcNow.AddSeconds(2).ToString('o')
+$script:receipt.PSObject.Properties.Remove('prerequisite_reason')
+Send-SupportInstallResult
+if($script:reports.Count -ne 2){throw 'old provider was sent an unsupported failure'}
+Send-SupportInstallResult $true
+Send-SupportInstallResult $true
+if($script:reports.Count -ne 3 -or $script:reports[2].error_code -cne 'support_install_failed' -or $script:reports[2].installed){throw 'negotiated failure was not sent once'}
+$script:receipt.updated_at=[DateTimeOffset]::UtcNow.AddSeconds(3).ToString('o')
+$script:receipt.error_code='private_exception';Send-SupportInstallResult $true
+if($script:reports.Count -ne 3){throw 'unknown failure code was reported'}
+$supported=Get-Content -Raw -LiteralPath (Join-Path $Root 'support-codes.json')|ConvertFrom-Json
+foreach($code in $supported){
+ $count=$script:reports.Count
+ $script:receipt.updated_at=[DateTimeOffset]::UtcNow.AddSeconds($count+2).ToString('o')
+ $script:receipt.error_code=$code
+ Send-SupportInstallResult $true
+ if($script:reports.Count -ne ($count+1)){throw "missing public Support code $code"}
+ if($code -ceq 'support_dependency_recovery_required'){
+  if($script:reports[-1].ContainsKey('error_code')){throw 'legacy recovery shape changed'}
+ }elseif($script:reports[-1].error_code -cne $code){throw 'public Support code changed'}
+}
 ''', encoding='ascii')
     result = subprocess.run(
         ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(harness), str(SCRIPT), str(tmp_path)],

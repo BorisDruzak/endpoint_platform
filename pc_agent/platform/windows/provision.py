@@ -137,22 +137,10 @@ class ProvisioningResult:
 
 # Only fixed component codes may leave its process boundary. Never forward
 # exception strings, stderr, paths, enrollment identity or bearer material.
-_SUPPORT_ERROR_CODES = frozenset({
-    'support_not_installed','support_install_failed','support_dependency_install_failed',
-    'support_dependency_reboot_required','support_process_identity_unavailable',
-    'support_process_exit_timeout','support_dependency_firewall_conflict',
-    'support_dependency_signature_invalid','support_dependency_changed',
-    'support_identity_conflict','support_key_role_conflict','support_key_generation_failed',
-    'support_key_read_failed','support_enrollment_unavailable','unsafe_support_acl',
-    'unsafe_support_path','invalid_support_origin','support_signature_invalid',
-    'support_payload_recovery_required','support_service_not_ready','support_install_busy',
-    'support_bundle_invalid','support_bundle_signature_invalid','support_dependency_migration_unsupported'})
-_SUPPORT_ERROR_CODES = _SUPPORT_ERROR_CODES | {'support_dependency_recovery_required', 'support_registration_conflict'}
-
-
 def safe_support_error_code(value) -> str:
-    from .support_access import RESTORED_ACTIVATION_CODES
-    return value if isinstance(value,str) and value in (_SUPPORT_ERROR_CODES | RESTORED_ACTIVATION_CODES) else 'support_install_failed'
+    from endpoint_contracts.setup_updates import SUPPORT_SETUP_FAILURE_CODES
+
+    return value if isinstance(value, str) and value in SUPPORT_SETUP_FAILURE_CODES else 'support_install_failed'
 
 
 def safe_support_prerequisite_reason(value, *, installed, error_code) -> str | None:

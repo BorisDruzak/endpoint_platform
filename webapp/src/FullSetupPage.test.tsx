@@ -238,6 +238,22 @@ it('shows a Support servicing result separately from a ready Setup Observer', as
   expect(screen.getByText(/Core 3.2.295 .* клиент готов/)).toBeTruthy()
 })
 
+it('shows a Support activation failure with its own code and receipt time', async () => {
+  fixtures()
+  const implementation = vi.mocked(request).getMockImplementation()!
+  const observed = '2026-12-02T12:42:07.251Z'
+  vi.mocked(request).mockImplementation((path, options) => path.endsWith('/devices/device')
+    ? Promise.resolve({ client: { client_version: '1.0.17', core_version: '3.2.295', foundation_version: '3.2.295',
+      ready: true, safe_code: null, last_seen_at: new Date().toISOString() }, data: [],
+      support_setup: { installed: false, error_code: 'support_install_failed', reason: null, observed_at: observed } })
+    : implementation(path, options))
+  render(<FullSetupPage canWrite={false} initialDevice="device" revision={0} />)
+  const code = await screen.findByText('support_install_failed')
+  expect(code.closest('[role="status"]')?.querySelector('time')?.dateTime).toBe(observed)
+  expect(screen.getByText(/Core 3.2.295 .* клиент готов/)).toBeTruthy()
+  expect(screen.queryByText(/требуется восстановление OpenSSH/)).toBeNull()
+})
+
 it('shows a verified TLS diagnostic received without a Setup hello', async () => {
   fixtures()
   const implementation = vi.mocked(request).getMockImplementation()!

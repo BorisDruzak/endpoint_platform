@@ -14283,6 +14283,43 @@ components:
         installed:
           type: "boolean"
           title: "Installed"
+        error_code:
+          anyOf:
+            -
+              type: "string"
+              enum:
+                - "support_not_installed"
+                - "support_install_failed"
+                - "support_dependency_install_failed"
+                - "support_dependency_reboot_required"
+                - "support_process_identity_unavailable"
+                - "support_process_exit_timeout"
+                - "support_dependency_firewall_conflict"
+                - "support_dependency_signature_invalid"
+                - "support_dependency_changed"
+                - "support_identity_conflict"
+                - "support_key_role_conflict"
+                - "support_key_generation_failed"
+                - "support_key_read_failed"
+                - "support_enrollment_unavailable"
+                - "unsafe_support_acl"
+                - "unsafe_support_path"
+                - "invalid_support_origin"
+                - "support_signature_invalid"
+                - "support_payload_recovery_required"
+                - "support_service_not_ready"
+                - "support_install_busy"
+                - "support_bundle_invalid"
+                - "support_bundle_signature_invalid"
+                - "support_dependency_migration_unsupported"
+                - "support_dependency_recovery_required"
+                - "support_registration_conflict"
+                - "support_activation_image_restored"
+                - "support_activation_start_restored"
+                - "support_activation_readiness_restored"
+            -
+              type: "null"
+          title: "Error Code"
         reason:
           anyOf:
             -

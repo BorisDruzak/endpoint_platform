@@ -158,7 +158,8 @@ async def hello(body: SetupClientHelloV1, request: Request):
         await record_presence(session, principal.device.id, body)
         await _revalidate_device_principal(session, request, principal)
         await session.commit()
-        return {'device_id': principal.device.id, 'client_version': body.client_version, 'support_install_result_v1': True}
+        return {'device_id': principal.device.id, 'client_version': body.client_version,
+                'support_install_result_v1': True, 'support_install_error_code_v1': True}
 
 
 @agent_router.post('/support-install-result', status_code=204, openapi_extra={'security': [{'AgentBearer': []}]})

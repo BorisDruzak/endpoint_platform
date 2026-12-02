@@ -21,6 +21,21 @@ SupportServicingReason = Literal['worker_lock_missing', 'worker_lock_held', 'wor
     'servicing_host_not_settled', 'servicing_boot_unverified', 'servicing_reboot_not_observed',
     'servicing_capabilities_unexpected']
 SERVICING_PREREQUISITE_REASONS = frozenset(get_args(SupportServicingReason))
+SupportSetupFailureCode = Literal[
+    'support_not_installed', 'support_install_failed', 'support_dependency_install_failed',
+    'support_dependency_reboot_required', 'support_process_identity_unavailable',
+    'support_process_exit_timeout', 'support_dependency_firewall_conflict',
+    'support_dependency_signature_invalid', 'support_dependency_changed',
+    'support_identity_conflict', 'support_key_role_conflict', 'support_key_generation_failed',
+    'support_key_read_failed', 'support_enrollment_unavailable', 'unsafe_support_acl',
+    'unsafe_support_path', 'invalid_support_origin', 'support_signature_invalid',
+    'support_payload_recovery_required', 'support_service_not_ready', 'support_install_busy',
+    'support_bundle_invalid', 'support_bundle_signature_invalid', 'support_dependency_migration_unsupported',
+    'support_dependency_recovery_required', 'support_registration_conflict',
+    'support_activation_image_restored', 'support_activation_start_restored',
+    'support_activation_readiness_restored',
+]
+SUPPORT_SETUP_FAILURE_CODES = frozenset(get_args(SupportSetupFailureCode))
 SETUP_OBSERVER_TLS_HEADER = 'X-Endpoint-Setup-Observer-Tls'
 SetupObserverTlsCode = Literal['default_os_tls_required', 'endpoint_tls_trust_failed', 'endpoint_tls_handshake_failed']
 QUALIFIED_SETUP_CLIENT_VERSIONS = ('1.0.5', QUALIFIED_SETUP_CLIENT_VERSION, '1.0.7', '1.0.8', '1.0.11', '1.0.13', *PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS)
@@ -221,13 +236,16 @@ class SetupClientHelloV1(ContractModelV1):
 
 class SetupSupportInstallResultV1(ContractModelV1):
     installed: Annotated[bool, Field(strict=True)]
+    error_code: SupportSetupFailureCode | None = None
     reason: SupportServicingReason | None = None
     observed_at: AwareDatetime
 
     @model_validator(mode='after')
-    def require_failure_for_reason(self):
-        if self.installed and self.reason is not None:
-            raise ValueError('an installed result has no servicing hold')
+    def require_consistent_failure(self):
+        if self.installed and (self.error_code is not None or self.reason is not None):
+            raise ValueError('an installed result has no Support failure')
+        if self.reason is not None and self.error_code not in (None, 'support_dependency_recovery_required'):
+            raise ValueError('a servicing reason requires a dependency recovery failure')
         return self
 
 

@@ -353,6 +353,11 @@ Observer can relay the protected optional Support result through its existing
 authenticated origin, independently of native setup progress.
 The [Endpoint Platform v1 contract](../../contracts/openapi/endpoint-platform-v1.yaml)
 publishes `POST /agent/v1/setup-updates/support-install-result` with device bearer authentication.
+The authenticated Setup hello advertises `support_install_error_code_v1` when
+the server accepts the bounded `error_code` field. A Setup Observer without
+that confirmation can still report successful activation and OpenSSH servicing
+recovery receipts using the original fields. The Full Setup device card shows
+the latest reported Support failure independently of Core and MSI acceptance.
 `setup_observer_tls_status.py` reads the protected Observer status for the
 independent Support service. Only an allowlisted TLS authentication reason,
 version and time enter the negotiated HTTPS request. Full Setup diagnostics

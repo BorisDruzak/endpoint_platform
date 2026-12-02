@@ -859,7 +859,7 @@ function Read-AdministrativeRecord([string]$path,[switch]$PublicState,[switch]$O
  if(!$value -or [EndpointSetupFileEvidence]::Read($path) -cne $before){throw 'recovery_record_changed'}
  return $value
 }
-function Send-SupportInstallResult {
+function Send-SupportInstallResult([bool]$SupportsErrorCode=$false) {
  $path=Join-Path $script:ProgramData 'Endpoint Platform\Installer\support-install-result.json'
  if(!(Test-Path -LiteralPath $path)){return}
  $result=Read-AdministrativeRecord $path -OperatorResult
@@ -872,15 +872,35 @@ function Send-SupportInstallResult {
  $cursorPath=Join-Path $script:StateRoot 'support-install-result-sent.json'
  $cursor=Read-BoundedJson $cursorPath 4096
  if($cursor -and $cursor.device_id -ceq $script:DeviceId -and $cursor.observed_at -ceq $observedAt){return}
+ $payload=@{installed=$result.installed;reason=$null;observed_at=$observedAt}
  if($result.installed){
   if($result.status -cne 'installed' -or $null -ne $result.error_code){return}
- }elseif($result.status -cne 'unavailable' -or $result.error_code -cne 'support_dependency_recovery_required'){return}
- $reason=$null
- if(!$result.installed -and $result.PSObject.Properties['prerequisite_reason']){
-  if($result.prerequisite_reason -cnotin @('worker_lock_missing','worker_lock_held','worker_completion_missing','servicing_host_not_settled','servicing_boot_unverified','servicing_reboot_not_observed','servicing_capabilities_unexpected')){return}
-  $reason=$result.prerequisite_reason
+ }else{
+  if($result.status -cne 'unavailable'){return}
+  $code=$result.error_code
+  if($code -isnot [string]){return}
+  if($code -ceq 'support_dependency_recovery_required' -and $result.PSObject.Properties['prerequisite_reason']){
+   if($result.prerequisite_reason -cnotin @('worker_lock_missing','worker_lock_held','worker_completion_missing','servicing_host_not_settled','servicing_boot_unverified','servicing_reboot_not_observed','servicing_capabilities_unexpected')){return}
+   $payload.reason=$result.prerequisite_reason
+  }
+  if($code -cne 'support_dependency_recovery_required'){
+   if(!$SupportsErrorCode){return}
+   if($code -cnotin @(
+    'support_not_installed','support_install_failed','support_dependency_install_failed',
+    'support_dependency_reboot_required','support_process_identity_unavailable',
+    'support_process_exit_timeout','support_dependency_firewall_conflict',
+    'support_dependency_signature_invalid','support_dependency_changed',
+    'support_identity_conflict','support_key_role_conflict','support_key_generation_failed',
+    'support_key_read_failed','support_enrollment_unavailable','unsafe_support_acl',
+    'unsafe_support_path','invalid_support_origin','support_signature_invalid',
+    'support_payload_recovery_required','support_service_not_ready','support_install_busy',
+    'support_bundle_invalid','support_bundle_signature_invalid','support_dependency_migration_unsupported',
+    'support_registration_conflict',
+    'support_activation_image_restored','support_activation_start_restored','support_activation_readiness_restored')){return}
+   $payload.error_code=$code
+  }
  }
- $null=Invoke-EndpointJson 'POST' '/agent/v1/setup-updates/support-install-result' @{installed=$result.installed;reason=$reason;observed_at=$observedAt}
+ $null=Invoke-EndpointJson 'POST' '/agent/v1/setup-updates/support-install-result' $payload
  Write-PrivateJson $cursorPath @{device_id=$script:DeviceId;observed_at=$observedAt}
 }
 function Assert-StagedOwnerDead($owner){
@@ -1782,7 +1802,10 @@ function Invoke-SetupClient {
  $accepted=Invoke-EndpointJson 'POST' '/agent/v1/setup-updates/hello' $hello
  if($accepted.device_id -cne $script:DeviceId){throw 'authenticated_device_differs'}
  if((!$job -or (Test-TerminalPhase $job.phase)) -and $accepted.PSObject.Properties['support_install_result_v1'] -and
-    $accepted.support_install_result_v1 -ceq $true){try{Send-SupportInstallResult}catch{}}
+    $accepted.support_install_result_v1 -ceq $true){
+  $supportsErrorCode=$accepted.PSObject.Properties['support_install_error_code_v1'] -and $accepted.support_install_error_code_v1 -ceq $true
+  try{Send-SupportInstallResult $supportsErrorCode}catch{}
+ }
  if($job -and !(Test-TerminalPhase $job.phase)){Sync-ServerJob $job}
  if($job -and $job.report){
   $pending=$job.report;Send-Progress $job $pending.phase $pending.proof $pending.safe_code

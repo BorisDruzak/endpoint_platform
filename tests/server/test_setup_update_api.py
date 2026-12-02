@@ -386,3 +386,50 @@ async def test_support_servicing_diagnostic_is_visible_without_support_registrat
         assert (await client.post(path, json=success, headers=auth)).status_code == 204
         assert (await client.post(path, json=failure, headers=auth)).status_code == 204
         assert (await client.get(console)).json()['support_setup']['installed'] is True
+
+
+@pytest.mark.parametrize('code', ['support_install_failed', 'support_registration_conflict',
+                                 'support_dependency_reboot_required'])
+async def test_support_setup_failure_code_is_reported_without_support_registration(db, state, code):
+    from sqlalchemy import select
+    from endpoint_server.audit.service import append_audit_event
+    from endpoint_server.auth.admin_sessions import require_admin
+    from endpoint_server.db.models import AuditEvent
+    from tests.server.test_update_admin_api import _principal
+
+    app, token = await boundary(db, state)
+    app.dependency_overrides[require_admin] = lambda: _principal([])
+    device, *_ = state
+    transport = httpx.ASGITransport(app=app, client=('127.0.0.1', 12345))
+    auth = {'Authorization': 'Bearer ' + token}
+    path = '/agent/v1/setup-updates/support-install-result'
+    now = datetime.now(UTC)
+    failure = {'installed': False, 'error_code': code, 'observed_at': now.isoformat()}
+    async with httpx.AsyncClient(transport=transport, base_url='https://endpoint.sosnadmin.local') as client:
+        hello = {'client_version': '1.0.17', 'ready': True, 'foundation_version': '3.2.295', 'core_version': '3.2.295'}
+        response = await client.post('/agent/v1/setup-updates/hello', json=hello, headers=auth)
+        assert response.status_code == 200 and response.json()['support_install_result_v1'] is True
+        assert (await client.post(path, json=failure, headers=auth)).status_code == 204
+        assert response.json()['support_install_error_code_v1'] is True
+        assert (await client.post(path, json=dict(failure, error_code='private_exception'), headers=auth)).status_code == 422
+        assert (await client.post(path, json=dict(failure, installed=True), headers=auth)).status_code == 422
+        assert (await client.post(path, json=dict(failure, reason='worker_lock_missing'), headers=auth)).status_code == 422
+        console = f'/api/admin/setup-updates/devices/{device.id}'
+        legacy_action = 'setup_updates.support_install_result'
+        # A previous Gateway can write an older servicing receipt after a rollback.
+        legacy = {'installed': False, 'reason': 'worker_lock_missing',
+                  'observed_at': (now - timedelta(seconds=1)).isoformat()}
+        await append_audit_event(db, actor_kind='agent', actor_identifier=str(device.id),
+            action=legacy_action, object_kind='device', object_identifier=str(device.id),
+            request_id=str(uuid4()), details=legacy)
+        await db.commit()
+        view = (await client.get(console)).json()
+        assert view['data'] == [] and view['client']['ready'] is True and view['client']['safe_code'] is None
+        assert view['support_setup']['error_code'] == code
+        success = {'installed': True, 'observed_at': (now + timedelta(seconds=1)).isoformat()}
+        assert (await client.post(path, json=success, headers=auth)).status_code == 204
+        assert (await client.post(path, json=failure, headers=auth)).status_code == 204
+        assert (await client.get(console)).json()['support_setup']['installed'] is True
+        old_gateway_rows = (await db.scalars(select(AuditEvent.details).where(AuditEvent.action == legacy_action))).all()
+        assert len(old_gateway_rows) == 2
+        assert all('error_code' not in details for details in old_gateway_rows)

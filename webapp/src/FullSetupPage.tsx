@@ -34,7 +34,7 @@ type Job = WindowsProfile & {
 type State = {
   client: Client | null
   data: Job[]
-  support_setup?: { installed: boolean; reason: string | null; observed_at: string } | null
+  support_setup?: { installed: boolean; error_code?: string | null; reason: string | null; observed_at: string } | null
   observer_tls?: { client_version: string; safe_code: string; observed_at: string } | null
 }
 const observerTlsReasons: Record<string, string> = {
@@ -50,6 +50,12 @@ const supportServicingReasons: Record<string, string> = {
   servicing_boot_unverified: 'Не удалось подтвердить загрузку Windows после обслуживания OpenSSH.',
   servicing_reboot_not_observed: 'После прерванного обслуживания OpenSSH более поздняя загрузка Windows не подтверждена.',
   servicing_capabilities_unexpected: 'Состояние компонентов OpenSSH не допускает штатное восстановление.',
+}
+const supportSetupErrors: Record<string, string> = {
+  support_dependency_recovery_required: 'Для Support требуется восстановление OpenSSH.',
+  support_dependency_reboot_required: 'Для установки Support требуется перезагрузка Windows.',
+  support_registration_conflict: 'Обнаружен конфликт при регистрации Support на сервере.',
+  support_service_not_ready: 'Служба Support не подтвердила готовность после запуска.',
 }
 const labels: Record<string, string> = { recovering_client: 'Восстановление клиента обновления', recovering_source: 'Возврат исходной версии Core', recovery_required: 'Требуется восстановление', preparing_client: 'Подготовка клиента', restoring_core: 'Подготовка полного Setup', assigned: 'Назначено', downloading: 'Загрузка', verified: 'Проверено перед установкой', installing: 'Установка', verifying: 'Проверка после перезапуска', applied: 'Установлено и проверено', already_current: 'Уже установлено', blocked: 'Требуется разбор', failed: 'Ошибка', cancelled: 'Отменено', rolled_back: 'Выполнен откат' }
 const cancellable = ['preparing_client', 'restoring_core', 'assigned', 'downloading', 'verified']
@@ -173,7 +179,10 @@ export function FullSetupPage({ canWrite, initialDevice = '', revision }: { canW
         {' '}Версия {state.observer_tls.client_version}. Наблюдение от <time dateTime={state.observer_tls.observed_at}>{new Date(state.observer_tls.observed_at).toLocaleString('ru-RU')}</time>.
       </p>}
       {state?.support_setup?.installed === false && <p role="status">
-        {supportServicingReasons[state.support_setup.reason ?? ''] ?? 'Windows Setup сообщает, что для Support требуется восстановление OpenSSH.'}
+        {supportServicingReasons[state.support_setup.reason ?? '']
+          ?? supportSetupErrors[state.support_setup.error_code ?? 'support_dependency_recovery_required']
+          ?? 'Windows Setup не активировал Support.'}
+        {state.support_setup.error_code && <> Код <code>{state.support_setup.error_code}</code>.</>}
         {' '}Квитанция Setup от <time dateTime={state.support_setup.observed_at}>{new Date(state.support_setup.observed_at).toLocaleString('ru-RU')}</time>.
       </p>}
       {canWrite && <><label>Причина<input required maxLength={256} value={reason} onChange={e => { pinTarget(); setReason(e.target.value) }} /></label><div><button className="primary" disabled={busy || !state || !device || !release || !reason.trim() || state.data.some(j => active.includes(j.status))}>Обновить полным Setup</button></div></>}
