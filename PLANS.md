@@ -1,5 +1,61 @@
 # Endpoint Platform Plan
 
+## Windows Setup and Support recovery (2026-12-02)
+
+Goal and scope: implement the next-release corrections recorded in
+`docs/releases/POTENTIAL_ERRORS.md` for Support servicing, missing Support
+diagnostics, legacy Setup Observer TLS and artifact sharing. Preserve the
+accepted interrupted-source and Browser Bridge behavior.
+
+- Use the existing Windows build checkout at the 3.2.295 source and the
+  DEVELOP workflow. Keep package versioning and rollout separate.
+- Verify the exact C1-ARHIT-N receipt before deciding how its v2 hold may
+  recover. On .295 the old worker lock is still missing, the protected
+  operation directory is empty, the staged Support payload exists, and the
+  active image is absent. The native power journal reports the same boot
+  recorded in the old receipt. The isolated path checks idle servicing and a
+  later boot before querying capabilities.
+- Reproduce and correct Win32 sharing errors before native installation.
+  Keep file integrity and signature checks authoritative.
+- Integrate verified legacy v1 Support recovery without weakening the v2
+  safeguards. Surface Support failure independently of Core acceptance.
+- Reproduce legacy TLS and distinguish local observer startup failures from
+  TLS negotiation. Retest the exact .196 interruption and Browser Bridge
+  profiles with a native candidate.
+- Reuse existing guests only. VM484/485 are the paired Windows 11 Lab and
+  provider. Verify the suitable existing Windows 10 slot and preserve any
+  active recovery or paired-checkpoint obligations.
+
+The Win32 sharing regression passed with a real exclusive handle on VM484.
+Observer uses Windows TLS defaults in its own process and selects TLS 1.2
+on EnterpriseS 14393 with .NET 4.6.2 release 394802. It retains bounded local
+trust and handshake errors. The protected Support Setup result is
+visible in Console before Support enrollment. The v1 verifier matched the
+archived ADMIN-2 DISM/CBS session and tests cover protected recovery and retry.
+VM484 passed the SYSTEM inspection on the legacy fixture and restored the
+original Support when the disconnected provider could not prove readiness.
+With the paired VM485 restored, activation also passed with an authenticated
+Support 1.1.14 report and strict, operator-attested SSH. The client retained
+ACK7, the original servicing receipt and nine identity and key files. The
+updated Observer and provider delivered a failure and success receipt over TLS
+and showed them in the authenticated Full Setup response without an assignment.
+On B2-ZHKH-S7 the updated TLS function selected TLS 1.2 and obtained HTTP 200
+with the unchanged Windows certificate validation. This was an isolated
+read-only process on the exact source OS. B2 also rejects policy v3 with
+`SENSOR_NOT_READY` while required print audit is unavailable. The Windows
+print worker retries acquisition and detects the stale subscription after a
+Spooler restart by checking the live SCM process. Independent Support can relay
+a protected TLS failure before Setup hello through its own verified HTTPS.
+The signed candidate must show B2 policy `APPLIED`, advancing genuine
+UserSensor timestamps and an authenticated Setup hello. Qualification needs
+the exact 3.2.196 and antivirus profiles and a repeat of Support acceptance
+using the release artifact.
+The combined Windows, native packaging and provider regression run passed
+3,967 tests with four skipped. The Console passed 40 tests and the TypeScript
+check. The exact licensed EnterpriseS 14393.9612 source remains unavailable
+in the existing Lab inventory. The Microsoft updates for that build are saved
+with verified signatures for use once the matching OS source is available.
+
 ## Agent release engineering (2026-11-25)
 
 Current scope: Windows and ALT. See the

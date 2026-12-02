@@ -337,6 +337,17 @@ do not stop the active service. When the native ACK is delayed,
 configuration to that Console attempt. `installation_notification.py` waits
 for the exact ACK and applied observer result before activating the staged
 helper. The existing registration credential and SSH keys are reused.
+`support_access_legacy_recovery.py` handles explicit, signed Setup recovery of
+the old v1 Server FoD receipt. It correlates the archived DISM/CBS records,
+verifies the current OS and accepted MSI, activates the staged Support image
+under both locks and preserves the original receipt beside a recovery audit.
+The audit keeps CBS completion and the old helper result distinct. Setup
+Observer can relay the protected optional Support result through its existing
+authenticated origin, independently of native setup progress.
+`setup_observer_tls_status.py` reads the protected Observer status for the
+independent Support service. Only an allowlisted TLS authentication reason,
+version and time enter the negotiated HTTPS request. Full Setup diagnostics
+do not update device presence, native admission or Support leases.
 See `docs/runbooks/INDEPENDENT_SUPPORT_ACCESS.md`
 for policy, ownership, installation and live qualification boundaries.
 
@@ -573,6 +584,10 @@ does not request the document-title field, read spool files or persist the
 local job ID. Unsafe printer names become bounded hashes. The runtime starts
 the worker before restoring cached policy and accepts `print_events=audit` only
 while the notification worker and protected SecurityEvent spool are available.
+If Spooler is late at startup or its subscription is lost, the worker closes
+the old handles and retries every ten seconds. It checks the running Spooler
+PID using read-only SCM access to detect silent stale handles. The provider
+redelivers a policy rejected with `SENSOR_NOT_READY` after the readiness backoff.
 Native subscription start/stop has passed on Windows; a real disposable print
 job and durable server/Console projection are still acceptance gates.
 

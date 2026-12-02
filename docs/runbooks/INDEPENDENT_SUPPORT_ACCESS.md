@@ -218,6 +218,26 @@ preserved. A missing default firewall name is reserved by a disabled, operation-
 bound rule before servicing; only that exact unchanged reservation may be removed.
 Unknown servicing, reboot requirements and conflicts retain durable receipts.
 Never replay DISM or remove the old channel to make the check pass.
+The Windows Setup Support result can distinguish an absent or held worker lock,
+an absent worker completion, an unsettled host, an unverified boot, a required
+later boot, and unexpected capability states. The original servicing record
+remains the authority for resuming the operation.
+For the isolated bundle route with an uncertain v2 result, Windows must be
+idle and prove a later boot before the capability query can wake the
+servicing worker. The original receipt and empty operation directory stay
+intact through this route.
+Setup Observer relays this result over its authenticated Setup channel once
+the provider advertises support for the report. The Console Full Setup device
+view shows the reason and the receipt timestamp even before the separate
+Support registration exists. A newer successful receipt clears the advisory.
+If Setup Observer fails during TLS authentication, the registered Windows
+Support service can relay the protected status over its own verified HTTPS
+channel. The provider advertises this route in the
+`X-Endpoint-Setup-Observer-Tls` policy response header. The report holds the
+Observer version, the fixed TLS reason and the UTC observation time. Full Setup
+shows it for up to 30 minutes and clears it after a later authenticated Setup
+hello. Diagnostic delivery has its own two-second HTTP timeout. It requires a
+valid independent Support registration and healthy Support HTTPS.
 
 The188 missing-Server canary exposed two separate servicing limits: a540second
 caller timeout killed PowerShell while CBS continued for about15minutes; CBS
@@ -226,6 +246,25 @@ allow rule. Its v1 servicing receipt stays held and old Support stays active.
 An installed capability or a later CBS success does not reconstruct the helper's
 cleanup proof. Do not remove the replacement under nonce ownership. Preserve
 the original receipt and Windows session evidence for explicit audited recovery.
+
+For a protected v1 Server FoD receipt, use the signed Windows Setup executable
+as LocalSystem with `--inspect-legacy-openssh` before
+`--reconcile-legacy-openssh`. Use the enrolled device whose legacy receipt and
+accepted Foundation match the request. Collect the original CBS archive and
+DISM records from that machine. Keep the servicing receipt and its original
+last-write time intact. The verifier must correlate a single Server add with an
+installed CBS session that finished successfully without reboot or repair.
+
+The system-owned, protected `%ProgramData%\Endpoint Platform\SupportRecovery`
+directory holds `legacy-openssh-cbs.log`, `legacy-openssh-dism.log` and
+`legacy-openssh-request.json`. The request has `schema_version` 1, the exact
+`device_id` and `dmi_uuid`, and lowercase SHA-256 values in `receipt_sha256`,
+`cbs_sha256`, `dism_sha256`, `msi_sha256`, `source_support_sha256` and
+`staged_support_sha256`. The staged image comes from the current signed MSI.
+Readiness is checked before archiving the original receipt byte for byte.
+The adjacent audit records the Windows result and the unconfirmed historical
+helper result. A successful activation still requires a fresh Support report
+and a strict, operator-attested SSH command on the same device card.
 Mass rollout remains paused; see the [188 receipt](../verification/2026-11-10-windows188-fleet-auto.md).
 If Server is missing but another global sshd already exists, preserve that
 service and block FoD preparation before mutation. It requires a separately

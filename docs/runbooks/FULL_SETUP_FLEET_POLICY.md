@@ -243,6 +243,14 @@ Worker использует отдельные ограниченные тран
 контроллер. Browser-тесты используют явные HTTP fixtures; PostgreSQL acceptance
 выполняется только в отдельных disposable databases, не в производственной схеме.
 
+Setup Observer обычно использует `SystemDefault` в собственном процессе.
+На Windows EnterpriseS 14393 с .NET Framework 4.6.2 (Release 394802) он выбирает
+TLS 1.2 для HTTPS. Этот профиль воспроизвёл `ReceiveFailure` с кодом `80070057`
+при `SystemDefault`, а TLS 1.2 прошёл с обычной проверкой имени и цепочки CA.
+Системная политика Schannel действует для обоих вариантов. Локальный статус
+Observer различает проблемы настройки TLS, проверки сертификата и согласования.
+[Параметры TLS в Schannel](https://learn.microsoft.com/en-us/windows-server/security/tls/tls-registry-settings).
+
 Проверки реализации: `tests/server/test_setup_fleet_policy.py`,
 `tests/server/test_setup_fleet_postgresql.py`, `tests/gateway/test_fleet_platform_presence.py`,
 `webapp/src/SetupFleetPolicy.test.tsx`, `webapp/e2e/setup-fleet.spec.ts`.
