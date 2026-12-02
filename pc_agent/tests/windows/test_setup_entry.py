@@ -22,6 +22,30 @@ from pc_agent.windows_setup import (
 )
 
 
+@pytest.mark.parametrize(('mode', 'signed'), [('--inspect-legacy-openssh', True),
+    ('--reconcile-legacy-openssh', True), ('--reconcile-legacy-openssh', False)])
+def test_legacy_openssh_cli_requires_trusted_setup_and_reports_verified_activation(monkeypatch, mode, signed):
+    from pc_agent.platform.windows import authenticode_timestamp, support_access_legacy_recovery
+
+    calls = []
+    result = {'installed': True, 'historical_helper_result': 'unconfirmed'}
+    monkeypatch.setattr(setup_entry.sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(authenticode_timestamp, 'has_verified_timestamp', lambda *args, **kwargs: signed)
+    monkeypatch.setattr(support_access_legacy_recovery, 'reconcile_legacy_openssh',
+                        lambda *, check_only: calls.append(('recover', check_only)) or result)
+    monkeypatch.setattr(setup_entry, '_emit_preflight', lambda payload: calls.append(('emit', payload)))
+    monkeypatch.setattr(setup_entry, '_write_support_install_result', lambda installed: calls.append(('support', installed)))
+    if not signed:
+        assert setup_entry.main([mode]) == setup_entry.EXIT_PREFLIGHT_FAILED
+        assert calls == [('emit', {'error': 'support_legacy_setup_unverified'})]
+    elif mode == '--inspect-legacy-openssh':
+        assert setup_entry.main([mode]) == 0
+        assert calls == [('recover', True), ('emit', result)]
+    else:
+        assert setup_entry.main([mode]) == 0
+        assert calls == [('recover', False), ('support', True), ('emit', result)]
+
+
 @pytest.mark.parametrize('defect,wrapper_exit,terminal,receipt', [
     (None, 0, 'accepted', ('UPDATED', 0, 'SERVICE', 'SERVICE_RUNNING')),
     (None, 67, 'rolled-back', ('ROLLED_BACK', 67, 'MSI', 'CANDIDATE_ROLLED_BACK')),

@@ -120,6 +120,8 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument("--recover-staged-update", type=_canonical_operation)
     mode.add_argument("--recover-native-continuation", type=_canonical_operation)
     mode.add_argument("--recover-staged-restoration", type=_canonical_operation)
+    mode.add_argument("--inspect-legacy-openssh", action="store_true")
+    mode.add_argument("--reconcile-legacy-openssh", action="store_true")
     mode.add_argument("--inspect-interrupted-source", type=_canonical_operation)
     mode.add_argument("--inventory-fingerprint", action="store_true")
     mode.add_argument("--inventory-assignment-file", type=Path)
@@ -1623,6 +1625,31 @@ def _has_interrupted_staged_msi(paths: WindowsUpdatePaths) -> bool:
         return False
 
 
+def _run_legacy_openssh_recovery(*, check_only: bool) -> int:
+    from pc_agent.platform.windows.authenticode_timestamp import has_verified_timestamp
+    from pc_agent.platform.windows.native_setup_observer import _PUBLISHER
+    from pc_agent.platform.windows.support_access import RESTORED_ACTIVATION_CODES
+    from pc_agent.platform.windows.support_access_legacy_recovery import reconcile_legacy_openssh
+
+    try:
+        if not getattr(sys, 'frozen', False) or not has_verified_timestamp(Path(sys.executable), _PUBLISHER, cache_only=True):
+            raise ValueError('support_legacy_setup_unverified')
+        result = reconcile_legacy_openssh(check_only=check_only)
+    except Exception as error:
+        known = {'support_legacy_request_invalid', 'support_legacy_receipt_mismatch',
+                 'support_legacy_log_unverified', 'support_legacy_cbs_unverified',
+                 'support_legacy_requires_system', 'support_legacy_native_unverified',
+                 'support_legacy_payload_mismatch', 'support_legacy_host_not_settled',
+                 'support_legacy_recovery_changed', 'support_legacy_setup_unverified'}
+        code = str(error) if str(error) in known | RESTORED_ACTIVATION_CODES else 'support_dependency_recovery_required'
+        _emit_preflight({'error': code})
+        return EXIT_PREFLIGHT_FAILED
+    if not check_only:
+        _write_support_install_result(True)
+    _emit_preflight(result)
+    return EXIT_SUCCESS
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     from pc_agent.platform.windows.installation_notification import notification_main
     notification = notification_main(argv)
@@ -1633,6 +1660,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         from pc_agent.platform.windows.offline_reinstall import resume
         return resume(arguments[1], _activate_enrolled_support)
     args = _parser().parse_args(arguments)
+    if args.inspect_legacy_openssh or args.reconcile_legacy_openssh:
+        return _run_legacy_openssh_recovery(check_only=args.inspect_legacy_openssh)
     if args.inspect_interrupted_source:
         return _run_interrupted_source_inspection(args.inspect_interrupted_source)
     if args.recover_staged_restoration:
