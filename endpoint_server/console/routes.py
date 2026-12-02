@@ -543,7 +543,7 @@ async def console_device_detail(
             snapshot["fresh"] = isinstance(collected, datetime) and now - CONTEXT_TTL <= collected <= now
         presence = await device_presence(session, device_id)
         if include_components:
-            evidence = await device_component_evidence(session, device_id, now)
+            evidence = await device_component_evidence(session, device_id)
             health_snapshot = next((item for item in snapshots if item["profile"] == "health_v1"), None)
             if health_snapshot is not None:
                 evidence.updater = updater_evidence(

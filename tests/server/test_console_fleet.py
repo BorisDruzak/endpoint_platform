@@ -196,7 +196,8 @@ async def test_fleet_is_paginated_and_does_not_expose_raw_context() -> None:
 
 
 @pytest.mark.asyncio
-async def test_console_device_api_uses_session_and_safe_projection() -> None:
+async def test_console_device_api_uses_session_and_safe_projection(monkeypatch) -> None:
+    from endpoint_server.console import component_evidence, routes as console_routes
     from endpoint_server.policy.models import PolicySensorHealthCurrent
     from endpoint_server.setup_updates.models import SetupClientPresence
     from endpoint_server.support_access.models import SupportAccess
@@ -349,6 +350,34 @@ async def test_console_device_api_uses_session_and_safe_projection() -> None:
                                       snapshot_id=activity.id, updated_at=now, last_observed_at=now))
             await session.execute(update(SupportAccess).values(access_verified_at=now - timedelta(hours=1)))
         observed_components = await client.get(f"/api/admin/console/devices/{device.id}?include_components=true")
+        # A heartbeat can arrive after the card starts reading, before its component query.
+        heartbeat_at = now + timedelta(milliseconds=43)
+        stored_heartbeat = heartbeat_at
+        clock = now
+
+        class CardClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock.astimezone(tz)
+
+        async def presence_with_new_heartbeat(session, device_id):
+            nonlocal clock
+            await session.execute(update(DeviceSession).where(DeviceSession.device_id == device_id)
+                                  .values(last_seen_at=stored_heartbeat))
+            clock = heartbeat_at + timedelta(milliseconds=1)
+            return await device_presence(session, device_id)
+
+        with monkeypatch.context() as patches:
+            patches.setattr(console_routes, "datetime", CardClock)
+            patches.setattr(component_evidence, "datetime", CardClock)
+            patches.setattr(console_routes, "device_presence", presence_with_new_heartbeat)
+            concurrent_heartbeat = await client.get(f"/api/admin/console/devices/{device.id}?include_components=true")
+            stored_heartbeat = heartbeat_at + timedelta(minutes=5)
+            future_heartbeat = await client.get(f"/api/admin/console/devices/{device.id}?include_components=true")
+        wss_evidence = concurrent_heartbeat.json()["device"]["component_evidence"]["core"]
+        assert datetime.fromisoformat(wss_evidence["observed_at"]) == heartbeat_at
+        assert wss_evidence["fresh"] is True
+        assert future_heartbeat.json()["device"]["component_evidence"]["core"]["fresh"] is False
         changes = await client.get(f"/api/admin/console/devices/{device.id}/changes")
         changes_first = await client.get(f"/api/admin/console/devices/{device.id}/changes?limit=2")
         changes_second = await client.get(f"/api/admin/console/devices/{device.id}/changes?limit=2&offset=2")

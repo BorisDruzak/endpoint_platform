@@ -93,7 +93,7 @@ def updater_evidence(
 
 
 async def device_component_evidence(
-    session: AsyncSession, device_id: UUID, now: datetime,
+    session: AsyncSession, device_id: UUID,
 ) -> DeviceComponentEvidence:
     wss = aliased(DeviceSession)
     health = PolicySensorHealthCurrent
@@ -124,6 +124,8 @@ async def device_component_evidence(
     if row is None:
         return DeviceComponentEvidence(support=SupportEvidence())
 
+    # A heartbeat or report can arrive while the card is reading its evidence.
+    now = datetime.now(UTC)
     core = None
     if row.wss_seen is not None:
         observed = _utc(row.wss_seen)
