@@ -32,6 +32,10 @@ runs the packaged Core prerequisite checker before completing native install or
 upgrade reconciliation. A missing or unusable runtime selection keeps the
 recorded native result pending and withholds enrollment. Remove verifies the
 installed RPM source before erase and the package absence after erase.
+Before install, upgrade or repair, Setup checks that an existing
+`/etc/endpoint-agent` is a real directory owned by root:root with mode `0755`.
+On a clean host, the Core RPM creates the directory. The Support unit requires
+the bootstrap configuration written by successful registration.
 Before RPM runs, verified retained packages and the frozen Setup executor are
 written to temporary siblings under the installation lock. Setup verifies the
 written digest, flushes the file, atomically publishes its digest-named copy
