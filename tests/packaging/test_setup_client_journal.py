@@ -12,6 +12,57 @@ from endpoint_contracts.setup_updates import SetupProgressV1
 SCRIPT = Path(__file__).resolve().parents[2] / 'packaging/windows/EndpointSetupUpdater.ps1'
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows file-sharing semantics')
+@pytest.mark.parametrize('case', ['releases', 'busy', 'mismatch'])
+def test_cached_setup_sharing_has_bounded_file_retry(tmp_path, case):
+    harness = tmp_path / 'artifact-lock.ps1'
+    harness.write_text(r'''
+param($Script,$Root,$Case)
+$ErrorActionPreference='Stop';$tokens=$null;$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($Script,[ref]$tokens,[ref]$errors)
+if($errors.Count){throw 'source parse failed'}
+foreach($function in $ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)){
+    Invoke-Expression $function.Extent.Text
+}
+function Assert-AdministrativePath($Path){}
+function Start-Sleep {
+    param([int]$Milliseconds)
+    if($Milliseconds -le 0 -or $Milliseconds -gt 2000){throw 'unbounded retry delay'}
+    $script:retries++
+    if($Case -ceq 'releases' -and $script:retries -eq 1){$script:handle.Dispose()}
+}
+$file=Join-Path $Root 'Setup.exe'
+[IO.File]::WriteAllText($file,'test payload')
+$hash=(Get-FileHash -LiteralPath $file).Hash
+if($Case -ceq 'mismatch'){$hash='0'*64}
+$job=@{release=@{size=(Get-Item -LiteralPath $file).Length;sha256=$hash}}
+$script:retries=0
+$script:handle=$null
+if($Case -cne 'mismatch'){$script:handle=[IO.File]::Open($file,'Open','Read','None')}
+$failure=$null
+try{Get-SetupArtifact $job $file}catch{$failure=$_.Exception.Message}finally{
+    if($script:handle){$script:handle.Dispose()}
+}
+switch($Case){
+    'releases' {if($failure -or $script:retries -ne 1){throw "did not retry released handle: $failure"}}
+    'busy' {
+        if($failure -cne 'artifact_file_busy' -or $script:retries -ne 3){throw "wrong bounded failure: $failure"}
+        if((Get-PermanentFailureCode $failure) -cne 'artifact_file_busy'){throw 'missing progress code'}
+    }
+    'mismatch' {if($failure -cne 'cached_artifact_differs' -or $script:retries){throw 'integrity failure retried'}}
+}
+if([IO.File]::ReadAllText($file) -cne 'test payload'){throw 'protected cache was altered'}
+''', encoding='ascii')
+    result = subprocess.run(
+        ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(harness),
+         str(SCRIPT), str(tmp_path), case],
+        env=dict(os.environ, PSModulePath=str(Path(os.environ['SystemRoot']) /
+                                             'System32/WindowsPowerShell/v1.0/Modules')),
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell5.1 audit correlation')
 @pytest.mark.parametrize('scenario', ['exact', 'zero', 'signed-exit', 'missing-start', 'other-image', 'pid-reuse', 'later-boot',
                                      'duplicate-exit', 'bad-status', 'stale-start', 'log-cleared',

@@ -153,6 +153,8 @@ class SetupProgressV1(ContractModelV1):
     def require_real_completion(self):
         if self.safe_code in LEGACY_BROWSER_BLOCK_CODES and (self.phase != 'blocked' or self.proof is not None):
             raise ValueError('legacy browser reason requires a pre-native block without proof')
+        if self.safe_code == 'artifact_file_busy' and (self.phase != 'blocked' or self.proof is not None):
+            raise ValueError('artifact sharing reason requires a pre-native block without proof')
         source_restored = self.safe_code == 'native_failed_source_restored'
         interrupted_source = self.safe_code == 'native_interrupted_source_restored'
         if source_restored or interrupted_source:

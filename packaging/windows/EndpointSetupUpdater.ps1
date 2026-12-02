@@ -347,21 +347,41 @@ function Send-Progress($job,[string]$phase,$proof=$null,[string]$safeCode=$null)
  if($response.phase -cne $phase -and !$blockedBeforeNative){throw 'progress_ack_differs'}
  $job.phase=$response.phase;$job.report=$null;Save-Job $job
 }
+function Invoke-SetupArtifactFileOperation([scriptblock]$operation){
+ # Retry only Win32 ERROR_SHARING_VIOLATION, and only before native admission.
+ # File.Open preserves the numeric cause that Get-FileHash -LiteralPath can hide.
+ foreach($delay in @(250,750,1500,0)){
+  try{return (& $operation)}catch{
+   $cause=$_.Exception
+   while($cause -and $cause.HResult -ne -2147024864){$cause=$cause.InnerException}
+   if(!$cause){throw}
+   if(!$delay){throw 'artifact_file_busy'}
+   Start-Sleep -Milliseconds $delay
+  }
+ }
+}
+function Get-SetupArtifactHash([string]$path){
+ return (Invoke-SetupArtifactFileOperation {
+  $inputStream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try{(Get-FileHash -InputStream $inputStream).Hash}finally{$inputStream.Dispose()}
+ })
+}
 function Get-SetupArtifact($job,[string]$destination){
- if(Test-Path -LiteralPath $destination){Assert-AdministrativePath $destination;if((Get-Item -LiteralPath $destination).Length -eq $job.release.size -and (Get-FileHash -LiteralPath $destination).Hash -ieq $job.release.sha256){return};throw 'cached_artifact_differs'}
+ if(Test-Path -LiteralPath $destination){Assert-AdministrativePath $destination;if((Get-Item -LiteralPath $destination).Length -eq $job.release.size -and (Get-SetupArtifactHash $destination) -ieq $job.release.sha256){return};throw 'cached_artifact_differs'}
  $partial=$destination+'.partial';Assert-NoReparse $partial
- if(Test-Path -LiteralPath $partial){Assert-AdministrativePath $partial;Remove-Item -LiteralPath $partial}
+ if(Test-Path -LiteralPath $partial){Assert-AdministrativePath $partial;Invoke-SetupArtifactFileOperation {[IO.File]::Delete($partial)}}
  $request=New-EndpointRequest 'GET' ('/agent/v1/setup-updates/assignments/'+$job.assignment_id+'/artifact') $null;$response=$null;$stream=$null;$output=$null
  try{
   $response=$script:Http.SendAsync($request,[Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
   if(!$response.IsSuccessStatusCode){throw ('api_status_'+[int]$response.StatusCode)}
   if($response.Content.Headers.ContentLength -ne $job.release.size){throw 'artifact_size_differs'}
-  $stream=$response.Content.ReadAsStreamAsync().GetAwaiter().GetResult();$output=[IO.File]::Open($partial,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+  $stream=$response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+  $output=Invoke-SetupArtifactFileOperation {[IO.File]::Open($partial,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)}
   $buffer=New-Object byte[] 65536;$received=[long]0
   while($true){$read=$stream.ReadAsync($buffer,0,$buffer.Length);if(!$read.Wait(30000)){throw 'artifact_read_timeout'};$count=$read.Result;if(!$count){break};$received+=$count;if($received -gt $job.release.size){throw 'artifact_size_differs'};$output.Write($buffer,0,$count)}
   $output.Flush($true);$output.Dispose();$output=$null
-  if($received -ne $job.release.size -or (Get-FileHash -LiteralPath $partial).Hash -ine $job.release.sha256){throw 'artifact_integrity_failed'}
-  [IO.File]::Move($partial,$destination)
+  if($received -ne $job.release.size -or (Get-SetupArtifactHash $partial) -ine $job.release.sha256){throw 'artifact_integrity_failed'}
+  Invoke-SetupArtifactFileOperation {[IO.File]::Move($partial,$destination)}
  }finally{if($output){$output.Dispose()};if($stream){$stream.Dispose()};if($response){$response.Dispose()};$request.Headers.Authorization=$null;$request.Dispose()}
 }
 function Initialize-SetupPreflightProcess {
@@ -1666,13 +1686,19 @@ function Sync-ServerJob($job){
  }
 }
 function Get-PermanentFailureCode([string]$message){
- if($message -cin @('setup_legacy_browser_active','setup_legacy_browser_state_unknown','setup_observer_destination_conflict','setup_observer_archive_invalid','setup_source_not_supported','setup_source_unverified','setup_source_recovery_active','setup_source_newer_than_target','setup_agent_not_running','setup_disk_not_ready','setup_current_binding_differs','cached_artifact_differs','artifact_size_differs','artifact_hash_differs','artifact_hash_mismatch','artifact_signature_invalid','target_native_binding_differs','target_native_not_current','rollback_source_differs','private_material_changed','native_observation_expired')){return $message}
+ if($message -cin @('setup_legacy_browser_active','setup_legacy_browser_state_unknown','setup_observer_destination_conflict','setup_observer_archive_invalid','setup_source_not_supported','setup_source_unverified','setup_source_recovery_active','setup_source_newer_than_target','setup_agent_not_running','setup_disk_not_ready','setup_current_binding_differs','cached_artifact_differs','artifact_file_busy','artifact_size_differs','artifact_hash_differs','artifact_hash_mismatch','artifact_signature_invalid','target_native_binding_differs','target_native_not_current','rollback_source_differs','private_material_changed','native_observation_expired')){return $message}
  return $null
+}
+function Get-LocalFailureCode([Exception]$error){
+ for($cause=$error;$null -ne $cause;$cause=$cause.InnerException){
+  if($cause.Message -ceq 'artifact_file_busy'){return $cause.Message}
+ }
+ return 'client_run_failed'
 }
 function Report-ClientFailure($job,[string]$failure){
  if(!$job -or $job.report -or (Test-TerminalPhase $job.phase)){return}
  if($job.native_started){
-  $code=if($failure -and $failure -cnotin @('setup_legacy_browser_active','setup_legacy_browser_state_unknown')){$failure}else{'native_observation_unavailable'}
+  $code=if($failure -and $failure -cnotin @('setup_legacy_browser_active','setup_legacy_browser_state_unknown','artifact_file_busy')){$failure}else{'native_observation_unavailable'}
   Send-Progress $job 'recovery_required' $null $code
  }elseif($failure -and $job.phase -cin @('installing','verifying')){
   Send-Progress $job 'recovery_required' $null 'setup_outcome_unknown'
@@ -1751,7 +1777,8 @@ function Invoke-SetupClient {
    Save-ClientStatus 'client_disk_insufficient' $job;return
   }
   Get-SetupArtifact $job $setup;Assert-AdministrativePath $setup
-  $pin=[IO.File]::Open($setup,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read);Assert-SignedFile $setup $job.release.sha256
+  $pin=Invoke-SetupArtifactFileOperation {[IO.File]::Open($setup,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)}
+  Assert-SignedFile $setup $job.release.sha256
   $script:Stage='preflight';$before=Read-SetupPreflight $setup;$decision=Assert-FullSetupSource $before $job.release
   $job.before=$before;$job.private_before=Get-PrivateSnapshot;$job.companions=@(Get-CompanionSessions)
   $native=Read-BoundedJson (Join-Path $script:InstallerState 'staged-update.json');$job.previous_native_id=$(if($native){$native.binding.operation_id}else{$null});Save-Job $job
@@ -1797,7 +1824,8 @@ try{
  # response bodies nor credentials, paths or arbitrary exception text are logged.
  $failure=Get-PermanentFailureCode $_.Exception.Message
  try{Report-ClientFailure $script:CurrentJob $failure}catch{}
- try{Save-ClientStatus 'client_run_failed' $script:CurrentJob $_.InvocationInfo.ScriptLineNumber}catch{}
+ $localCode=Get-LocalFailureCode $_.Exception
+ try{Save-ClientStatus $localCode $script:CurrentJob $_.InvocationInfo.ScriptLineNumber}catch{}
  exit 20
 }finally{
  if($script:Http){$script:Http.Dispose()};$script:Credential=$null
