@@ -64,6 +64,55 @@ if([IO.File]::ReadAllText($file) -cne 'test payload'){throw 'protected cache was
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell5.1 audit correlation')
+def test_observer_reports_only_bounded_support_receipts_and_deduplicates(tmp_path):
+    harness = tmp_path / 'support-report.ps1'
+    harness.write_text(r'''
+param($Script,$Root)
+$ErrorActionPreference='Stop';Set-StrictMode -Version 2
+$tokens=$null;$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($Script,[ref]$tokens,[ref]$errors)
+if($errors.Count){throw 'source parse failed'}
+foreach($function in $ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)){
+    Invoke-Expression $function.Extent.Text
+}
+$script:ProgramData=$Root;$script:StateRoot=$Root;$script:DeviceId='known-device'
+$script:reports=@();$script:cursor=$null
+$path=Join-Path $Root 'Endpoint Platform\Installer\support-install-result.json'
+[IO.Directory]::CreateDirectory((Split-Path $path))|Out-Null
+[IO.File]::WriteAllText($path,'receipt')
+function Read-AdministrativeRecord($file,[switch]$OperatorResult){
+    if($file -cne $path -or !$OperatorResult){throw 'bad receipt boundary'}
+    return $script:receipt
+}
+function Read-BoundedJson($file,$limit){return $script:cursor}
+function Write-PrivateJson($file,$content){$script:cursor=$content}
+function Invoke-EndpointJson($method,$route,$payload){
+    if($method -cne 'POST' -or $route -cne '/agent/v1/setup-updates/support-install-result'){throw 'bad route'}
+    $script:reports+=,$payload
+}
+$script:receipt=[pscustomobject]@{schema_version='endpoint_support_install_result_v1'; installed=$false;
+    status='unavailable'; error_code='support_dependency_recovery_required';
+    prerequisite_reason='worker_lock_held'; updated_at=[DateTimeOffset]::UtcNow.ToString('o')}
+Send-SupportInstallResult
+Send-SupportInstallResult
+if($script:reports.Count -ne 1 -or $script:reports[0].reason -cne 'worker_lock_held' -or $script:reports[0].installed){throw 'hold was not sent once'}
+$script:receipt.updated_at=[DateTimeOffset]::UtcNow.AddSeconds(1).ToString('o')
+$script:receipt.prerequisite_reason='private detail';Send-SupportInstallResult
+if($script:reports.Count -ne 1){throw 'unbounded reason was reported'}
+$script:receipt.installed=$true;$script:receipt.status='installed';$script:receipt.error_code=$null
+Send-SupportInstallResult
+if($script:reports.Count -ne 2 -or !$script:reports[1].installed -or $null -ne $script:reports[1].reason){throw 'success did not clear the hold'}
+$script:receipt.updated_at=[DateTimeOffset]::UtcNow.AddDays(-31).ToString('o');Send-SupportInstallResult
+if($script:reports.Count -ne 2){throw 'stale result was reported'}
+''', encoding='ascii')
+    result = subprocess.run(
+        ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(harness), str(SCRIPT), str(tmp_path)],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell5.1 audit correlation')
 @pytest.mark.parametrize('scenario', ['exact', 'zero', 'signed-exit', 'missing-start', 'other-image', 'pid-reuse', 'later-boot',
                                      'duplicate-exit', 'bad-status', 'stale-start', 'log-cleared',
                                      'audit-dropped', 'kernel-boundary'])

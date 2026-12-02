@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Annotated, Literal, get_args
 from uuid import UUID
 
-from pydantic import Field, StringConstraints, model_validator, field_validator
+from pydantic import AwareDatetime, Field, StringConstraints, model_validator, field_validator
 
 from .base import ContractModelV1
 from .updates import ArtifactNameV1, SafeCodeV1, Sha256V1, UpdateIdentifierV1
@@ -213,6 +213,18 @@ class SetupClientHelloV1(ContractModelV1):
             raise ValueError('Windows edition and full build must be supplied together')
         if self.windows_edition is not None and self.client_version not in PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS:
             raise ValueError('Windows profile requires a profile-capable Setup observer')
+        return self
+
+
+class SetupSupportInstallResultV1(ContractModelV1):
+    installed: Annotated[bool, Field(strict=True)]
+    reason: SupportServicingReason | None = None
+    observed_at: AwareDatetime
+
+    @model_validator(mode='after')
+    def require_failure_for_reason(self):
+        if self.installed and self.reason is not None:
+            raise ValueError('an installed result has no servicing hold')
         return self
 
 

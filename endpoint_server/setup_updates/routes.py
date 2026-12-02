@@ -10,19 +10,21 @@ from sqlalchemy import select, text
 from endpoint_contracts.setup_lab_source import LabSourceRequest, LabSourceSubmission
 from endpoint_contracts.setup_updates import (
     ACTIVE_SETUP_PHASES, SetupReleaseManifestV1, SetupAssignmentRequestV1,
-    SetupClientHelloV1, SetupProgressV1, SetupRecommendationV1,
+    SetupClientHelloV1, SetupProgressV1, SetupRecommendationV1, SetupSupportInstallResultV1,
 )
 from endpoint_server.audit.request_ids import audit_request_id
 from endpoint_server.auth.admin_sessions import (
     AdminPrincipal, require_admin, require_admin_update_scope, load_update_admin_in_transaction,
 )
 from endpoint_server.db.models import AdminUser, AdminSession
+from endpoint_server.device_binding.service import ChallengeThrottled
 from endpoint_server.updates.agent_routes import _authenticate_device, _artifact_path, _revalidate_device_principal
 from .models import SetupRelease, SetupAssignment, SetupClientPresence, SetupPreparation
 from .preparation import request_setup, cancel_preparation
 from .lab_source import issue_challenge, require_native_start, submit_witness
 from .service import (WINDOWS_PROFILE_QUALIFICATION_CHANGED, SetupConflict, register_release, assign_setup, cancel_assignment,
-                      record_presence, record_progress, release_manifest, qualified_presence)
+                      record_presence, record_progress, release_manifest, qualified_presence,
+                      latest_support_install_result, record_support_install_result)
 
 admin_router = APIRouter(prefix='/api/admin/setup-updates', tags=['admin-setup-updates'])
 agent_router = APIRouter(prefix='/agent/v1/setup-updates', tags=['agent-setup-updates'])
@@ -100,7 +102,8 @@ async def device_updates(device_id: UUID, request: Request,
         return {'client': None if presence is None else {key: getattr(presence, key) for key in (
             'client_version', 'foundation_version', 'core_version', 'ready', 'safe_code', 'last_seen_at',
             'windows_edition', 'windows_build')},
-            'data': [assignment_data(row) for row in preps + list(jobs)]}
+            'data': [assignment_data(row) for row in preps + list(jobs)],
+            'support_setup': await latest_support_install_result(session, device_id)}
 
 
 @admin_router.post('/assignments', status_code=201)
@@ -153,7 +156,24 @@ async def hello(body: SetupClientHelloV1, request: Request):
         await record_presence(session, principal.device.id, body)
         await _revalidate_device_principal(session, request, principal)
         await session.commit()
-        return {'device_id': principal.device.id, 'client_version': body.client_version}
+        return {'device_id': principal.device.id, 'client_version': body.client_version, 'support_install_result_v1': True}
+
+
+@agent_router.post('/support-install-result', status_code=204, openapi_extra={'security': [{'AgentBearer': []}]})
+async def support_install_result(body: SetupSupportInstallResultV1, request: Request):
+    async with request.app.state.session_provider() as session:
+        principal = await _authenticate_device(session, request)
+        try:
+            await record_support_install_result(session, principal.device.id, body, request_id=audit_request_id(request))
+            await _revalidate_device_principal(session, request, principal)
+            await session.commit()
+        except SetupConflict as error:
+            await session.rollback()
+            raise HTTPException(409, 'Windows Support Setup result conflicts with current state') from error
+        except ChallengeThrottled as error:
+            await session.rollback()
+            raise HTTPException(429, 'Windows Support Setup reporting rate exceeded') from error
+    return Response(status_code=204, headers={'Cache-Control': 'no-store'})
 
 
 @agent_router.get('/recommendation', response_model=None)

@@ -300,7 +300,7 @@ function Initialize-EndpointClient {
  $script:Http=[Net.Http.HttpClient]::new($handler);$script:Http.Timeout=[TimeSpan]::FromSeconds(30);$script:Http.MaxResponseContentBufferSize=65536
 }
 function New-EndpointRequest([string]$method,[string]$path,$body){
- if($path -cnotmatch '^/agent/v1/setup-updates/(hello|recommendation|assignments/[0-9a-f-]{36}/(artifact|progress|status))$'){throw 'api_path_invalid'}
+ if($path -cnotmatch '^/agent/v1/setup-updates/(hello|recommendation|support-install-result|assignments/[0-9a-f-]{36}/(artifact|progress|status))$'){throw 'api_path_invalid'}
  $request=[Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::new($method),[uri]($script:Origin+$path))
  $request.Headers.Authorization=[Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer',$script:Credential)
  if($null -ne $body){$request.Content=[Net.Http.StringContent]::new(($body|ConvertTo-Json -Depth 18 -Compress),[Text.Encoding]::UTF8,'application/json')}
@@ -811,8 +811,19 @@ function Get-SetupTextHash([string]$text){
  $hash=[Security.Cryptography.SHA256]::Create()
  try{return ([BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)))).Replace('-','').ToLowerInvariant()}finally{$hash.Dispose()}
 }
-function Read-AdministrativeRecord([string]$path,[switch]$PublicState){
- if($PublicState){
+function Read-AdministrativeRecord([string]$path,[switch]$PublicState,[switch]$OperatorResult){
+ if($OperatorResult){
+  Assert-NoReparse $path
+  $parent=[IO.Path]::GetDirectoryName($path)
+  foreach($item in @($parent,$path)){
+   $acl=Get-Acl -LiteralPath $item
+   if(($item -ceq $parent -and !$acl.AreAccessRulesProtected) -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -cnotin @('S-1-5-18','S-1-5-32-544')){throw 'unsafe_state_acl'}
+   foreach($ace in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
+    $sid=$ace.IdentityReference.Value
+    if($ace.AccessControlType -ne 'Allow' -or ($sid -cnotin @('S-1-5-18','S-1-5-32-544') -and ($sid -cne 'S-1-5-32-545' -or ([int]$ace.FileSystemRights -band (-bnot 0x1200a9))))){throw 'unsafe_state_acl'}
+   }
+  }
+ }elseif($PublicState){
   Assert-NoReparse $path;$acl=Get-Acl -LiteralPath $path
   if(!$acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -cnotin @('S-1-5-18','S-1-5-32-544')){throw 'unsafe_state_acl'}
   $readers=@('S-1-5-80-327494974-20047353-929432329-1920152597-707704661','S-1-5-80-1102781572-1373263041-1070489469-7526906-1468061691')
@@ -826,6 +837,30 @@ function Read-AdministrativeRecord([string]$path,[switch]$PublicState){
  $value=Read-BoundedJson $path 65536
  if(!$value -or [EndpointSetupFileEvidence]::Read($path) -cne $before){throw 'recovery_record_changed'}
  return $value
+}
+function Send-SupportInstallResult {
+ $path=Join-Path $script:ProgramData 'Endpoint Platform\Installer\support-install-result.json'
+ if(!(Test-Path -LiteralPath $path)){return}
+ $result=Read-AdministrativeRecord $path -OperatorResult
+ if($result.schema_version -cne 'endpoint_support_install_result_v1' -or $result.installed -isnot [bool] -or
+    $result.updated_at -cnotmatch '(Z|[+-][0-9]{2}:[0-9]{2})$'){return}
+ $observed=[DateTimeOffset]::Parse($result.updated_at)
+ $age=[DateTimeOffset]::UtcNow-$observed
+ if($age.TotalDays -gt 30 -or $age.TotalMinutes -lt -5){return}
+ $observedAt=$observed.UtcDateTime.ToString('o')
+ $cursorPath=Join-Path $script:StateRoot 'support-install-result-sent.json'
+ $cursor=Read-BoundedJson $cursorPath 4096
+ if($cursor -and $cursor.device_id -ceq $script:DeviceId -and $cursor.observed_at -ceq $observedAt){return}
+ if($result.installed){
+  if($result.status -cne 'installed' -or $null -ne $result.error_code){return}
+ }elseif($result.status -cne 'unavailable' -or $result.error_code -cne 'support_dependency_recovery_required'){return}
+ $reason=$null
+ if(!$result.installed -and $result.PSObject.Properties['prerequisite_reason']){
+  if($result.prerequisite_reason -cnotin @('worker_lock_missing','worker_lock_held','worker_completion_missing','servicing_host_not_settled','servicing_boot_unverified','servicing_reboot_not_observed','servicing_capabilities_unexpected')){return}
+  $reason=$result.prerequisite_reason
+ }
+ $null=Invoke-EndpointJson 'POST' '/agent/v1/setup-updates/support-install-result' @{installed=$result.installed;reason=$reason;observed_at=$observedAt}
+ Write-PrivateJson $cursorPath @{device_id=$script:DeviceId;observed_at=$observedAt}
 }
 function Assert-StagedOwnerDead($owner){
  if(!$owner -or $owner.pid -isnot [int] -or $owner.pid -lt 1 -or $owner.created -le 0 -or $owner.sid -cne 'S-1-5-18' -or $owner.elevated -cne $true -or $owner.hash -cnotmatch '^[0-9a-f]{64}$'){throw 'recovery_owner_invalid'}
@@ -1716,6 +1751,8 @@ function Invoke-SetupClient {
  if(!$maintenanceReady -and $hello.safe_code -cne 'local_native_outcome_unconfirmed'){$hello.safe_code='user_companion_unavailable'}
  $accepted=Invoke-EndpointJson 'POST' '/agent/v1/setup-updates/hello' $hello
  if($accepted.device_id -cne $script:DeviceId){throw 'authenticated_device_differs'}
+ if((!$job -or (Test-TerminalPhase $job.phase)) -and $accepted.PSObject.Properties['support_install_result_v1'] -and
+    $accepted.support_install_result_v1 -ceq $true){try{Send-SupportInstallResult}catch{}}
  if($job -and !(Test-TerminalPhase $job.phase)){Sync-ServerJob $job}
  if($job -and $job.report){
   $pending=$job.report;Send-Progress $job $pending.phase $pending.proof $pending.safe_code

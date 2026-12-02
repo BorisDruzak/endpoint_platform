@@ -263,3 +263,39 @@ async def test_local_native_advisory_is_visible_without_an_assignment(db, state)
             observed = observed.replace(tzinfo=UTC)
         assert timedelta(0) <= datetime.now(UTC) - observed <= timedelta(seconds=10)
         assert (await client.get('/agent/v1/setup-updates/recommendation', headers=auth)).status_code == 204
+
+
+async def test_support_servicing_diagnostic_is_visible_without_support_registration_or_change_to_setup(db, state):
+    from sqlalchemy import func, select
+    from endpoint_server.auth.admin_sessions import require_admin
+    from endpoint_server.db.models import AuditEvent
+    from tests.server.test_update_admin_api import _principal
+
+    app, token = await boundary(db, state)
+    app.dependency_overrides[require_admin] = lambda: _principal([])
+    device, *_ = state
+    transport = httpx.ASGITransport(app=app, client=('127.0.0.1', 12345))
+    auth = {'Authorization': 'Bearer ' + token}
+    path = '/agent/v1/setup-updates/support-install-result'
+    console = f'/api/admin/setup-updates/devices/{device.id}'
+    now = datetime.now(UTC)
+    failure = {'installed': False, 'reason': 'servicing_reboot_not_observed', 'observed_at': now.isoformat()}
+    async with httpx.AsyncClient(transport=transport, base_url='https://endpoint.sosnadmin.local') as client:
+        hello = {'client_version': '1.0.17', 'ready': True, 'foundation_version': '3.2.295', 'core_version': '3.2.295'}
+        response = await client.post('/agent/v1/setup-updates/hello', json=hello, headers=auth)
+        assert response.status_code == 200 and response.json()['support_install_result_v1'] is True
+        assert (await client.post(path, json=failure)).status_code == 401
+        assert (await client.post(path, json=dict(failure, reason='private exception'), headers=auth)).status_code == 422
+        assert (await client.post(path, json=dict(failure, device_id=str(uuid4())), headers=auth)).status_code == 422
+        assert (await client.post(path, json=dict(failure, installed=True), headers=auth)).status_code == 422
+        for _ in range(2):
+            assert (await client.post(path, json=failure, headers=auth)).status_code == 204
+        assert await db.scalar(select(func.count(AuditEvent.id)).where(
+            AuditEvent.action == 'setup_updates.support_install_result')) == 1
+        view = (await client.get(console)).json()
+        assert view['data'] == [] and view['client']['ready'] is True and view['client']['safe_code'] is None
+        assert view['support_setup']['reason'] == failure['reason']
+        success = {'installed': True, 'reason': None, 'observed_at': (now + timedelta(seconds=1)).isoformat()}
+        assert (await client.post(path, json=success, headers=auth)).status_code == 204
+        assert (await client.post(path, json=failure, headers=auth)).status_code == 204
+        assert (await client.get(console)).json()['support_setup']['installed'] is True

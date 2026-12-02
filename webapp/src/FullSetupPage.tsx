@@ -31,7 +31,20 @@ type Job = WindowsProfile & {
   source_msi_sha256?: string | null
   last_report?: { phase?: string; proof?: { exit_code?: number | null; soak?: Soak | null } | null } | null
 }
-type State = { client: Client | null; data: Job[] }
+type State = {
+  client: Client | null
+  data: Job[]
+  support_setup?: { installed: boolean; reason: string | null; observed_at: string } | null
+}
+const supportServicingReasons: Record<string, string> = {
+  worker_lock_missing: 'Отсутствует блокировка прежнего процесса обслуживания OpenSSH.',
+  worker_lock_held: 'Блокировка процесса обслуживания OpenSSH ещё удерживается.',
+  worker_completion_missing: 'Отсутствует квитанция завершения обслуживания OpenSSH.',
+  servicing_host_not_settled: 'Текущее состояние обслуживания Windows или границы доступа OpenSSH требует проверки.',
+  servicing_boot_unverified: 'Не удалось подтвердить загрузку Windows после обслуживания OpenSSH.',
+  servicing_reboot_not_observed: 'После прерванного обслуживания OpenSSH более поздняя загрузка Windows не подтверждена.',
+  servicing_capabilities_unexpected: 'Состояние компонентов OpenSSH не допускает штатное восстановление.',
+}
 const labels: Record<string, string> = { recovering_client: 'Восстановление клиента обновления', recovering_source: 'Возврат исходной версии Core', recovery_required: 'Требуется восстановление', preparing_client: 'Подготовка клиента', restoring_core: 'Подготовка полного Setup', assigned: 'Назначено', downloading: 'Загрузка', verified: 'Проверено перед установкой', installing: 'Установка', verifying: 'Проверка после перезапуска', applied: 'Установлено и проверено', already_current: 'Уже установлено', blocked: 'Требуется разбор', failed: 'Ошибка', cancelled: 'Отменено', rolled_back: 'Выполнен откат' }
 const cancellable = ['preparing_client', 'restoring_core', 'assigned', 'downloading', 'verified']
 const active = [...cancellable, 'recovering_client', 'recovering_source', 'installing', 'verifying', 'recovery_required']
@@ -148,6 +161,10 @@ export function FullSetupPage({ canWrite, initialDevice = '', revision }: { canW
       {state?.client?.safe_code === 'local_native_outcome_unconfirmed' && <p role="status">
         Локальная установка Setup требует внимания. Результат MSI не подтверждён.
         {' '}Последнее наблюдение <time dateTime={state.client.last_seen_at}>{new Date(state.client.last_seen_at).toLocaleString('ru-RU')}</time>.
+      </p>}
+      {state?.support_setup?.installed === false && <p role="status">
+        {supportServicingReasons[state.support_setup.reason ?? ''] ?? 'Windows Setup сообщает, что для Support требуется восстановление OpenSSH.'}
+        {' '}Квитанция Setup от <time dateTime={state.support_setup.observed_at}>{new Date(state.support_setup.observed_at).toLocaleString('ru-RU')}</time>.
       </p>}
       {canWrite && <><label>Причина<input required maxLength={256} value={reason} onChange={e => { pinTarget(); setReason(e.target.value) }} /></label><div><button className="primary" disabled={busy || !state || !device || !release || !reason.trim() || state.data.some(j => active.includes(j.status))}>Обновить полным Setup</button></div></>}
     </form>

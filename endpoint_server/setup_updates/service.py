@@ -15,7 +15,7 @@ from endpoint_contracts.setup_updates import (
 )
 from endpoint_contracts.update_safety import validate_public_update_prose
 from endpoint_server.audit.service import append_audit_event
-from endpoint_server.db.models import Device, DeviceInstance, DeviceSession, UpdateTarget
+from endpoint_server.db.models import AuditEvent, Device, DeviceInstance, DeviceSession, UpdateTarget
 from endpoint_server.db.instance_order import latest_instance_order
 from endpoint_server.updates.agent_routes import _artifact_path
 
@@ -130,6 +130,44 @@ async def setup_platform_unsupported(session, device_id):
     platform = await session.scalar(select(DeviceInstance.platform).where(DeviceInstance.device_id == device_id)
         .order_by(*latest_instance_order()).limit(1))
     return platform is not None and platform != 'windows_amd64'
+
+
+_SUPPORT_INSTALL_RESULT = 'setup_updates.support_install_result'
+_SUPPORT_RESULT_MAX_AGE = timedelta(days=30)
+
+
+async def latest_support_install_result(session, device_id, *, now=None):
+    from endpoint_contracts.setup_updates import SetupSupportInstallResultV1
+
+    entry = await session.scalar(select(AuditEvent).where(
+        AuditEvent.action == _SUPPORT_INSTALL_RESULT, AuditEvent.object_kind == 'device',
+        AuditEvent.object_identifier == str(device_id),
+        AuditEvent.created_at >= now_utc(now) - _SUPPORT_RESULT_MAX_AGE,
+    ).order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc()).limit(1))
+    if entry is not None:
+        value = SetupSupportInstallResultV1.model_validate(entry.details)
+        if now_utc(now) - value.observed_at <= _SUPPORT_RESULT_MAX_AGE:
+            return value
+    return None
+
+
+async def record_support_install_result(session, device_id, result, *, request_id, now=None):
+    from endpoint_server.device_binding.service import consume_budget
+    from endpoint_server.installation_lifecycle.service import removed
+
+    now = now_utc(now)
+    if not -timedelta(minutes=5) <= now - result.observed_at <= _SUPPORT_RESULT_MAX_AGE:
+        raise SetupConflict('Support Setup result timestamp is outside its reporting window')
+    await lock_device(session, device_id)
+    if await setup_platform_unsupported(session, device_id) or await removed(session, device_id):
+        raise SetupConflict('Support Setup result is unavailable for this source')
+    previous = await latest_support_install_result(session, device_id, now=now)
+    if previous is not None and result.observed_at <= previous.observed_at:
+        return
+    await consume_budget(session, 'windows-setup-support:' + str(device_id), limit=12, window_seconds=3600, now=now)
+    await append_audit_event(session, actor_kind='agent', actor_identifier=str(device_id),
+        action=_SUPPORT_INSTALL_RESULT, object_kind='device', object_identifier=str(device_id),
+        request_id=request_id, details=result.model_dump(mode='json'), occurred_at=now)
 
 
 async def assign_setup(session, device_id, release_id, reason, *, actor, request_id, now=None, assignment_id=None,
