@@ -14,7 +14,10 @@ from .update_paths import WindowsUpdatePaths
 _TRAY_EXECUTABLE_NAME = "EndpointAgentTray.exe"
 _USER_SENSOR_EXECUTABLE_NAME = "EndpointUserSensor.exe"
 _BROWSER_BRIDGE_EXECUTABLE_NAME = "EndpointBrowserBridge.exe"
-_LEGACY_BRIDGE_MSI = "689e1d9dc0dcbd0e1943e98f27cfa88cc36fe99dbf9316e58e54d4292a1fc26f"
+LEGACY_BROWSER_UPGRADE_MSIS = {
+    "3.2.196": "fc20bc2a5492f5b2c64edd93f546d0591747d072c6a8edf92f4f85c0efe409ce",
+    "3.2.205": "689e1d9dc0dcbd0e1943e98f27cfa88cc36fe99dbf9316e58e54d4292a1fc26f",
+}
 BROWSER_PROCESS_NAMES = {"chrome": "chrome.exe", "yandex": "browser.exe"}
 BROWSER_VENDOR_SUFFIX = {
     "chrome": ("google", "chrome", "application", "chrome.exe"),
@@ -75,11 +78,14 @@ def read_process_images(names: frozenset[str]) -> list[tuple[str, str | None]]:
 
 
 def legacy_browser_upgrade_block(paths, foundation, target_version):
-    """Read any-session process identities for the exact affected source MSI."""
-    if (not foundation or foundation.get("package_sha256") != _LEGACY_BRIDGE_MSI
-            or foundation.get("version") != "3.2.205"):
+    """Read any-session process identities for a known affected source MSI."""
+    if not foundation:
         return None
-    if version_tuple(target_version) <= (3, 2, 205):
+    source_version = foundation.get("version")
+    expected = LEGACY_BROWSER_UPGRADE_MSIS.get(source_version)
+    if expected is None or foundation.get("package_sha256") != expected:
+        return None
+    if version_tuple(target_version) <= version_tuple(source_version):
         return None
     bridge_leaf = _BROWSER_BRIDGE_EXECUTABLE_NAME.casefold()
     bridge_path = ntpath.normcase(str(paths.install_root / _BROWSER_BRIDGE_EXECUTABLE_NAME))

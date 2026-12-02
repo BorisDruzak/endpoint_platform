@@ -2222,11 +2222,16 @@ def test_accepted_native_upgrade_attempts_support_before_core_health_check(monke
     ([{'name': 'browser.exe', 'exe': None}], 'LEGACY_BROWSER_STATE_UNKNOWN', 71),
 ])
 @pytest.mark.parametrize('mode', ['--quiet', '--preflight'])
-def test_legacy_browser_gate_at_setup_entry(tmp_path, monkeypatch, capsys, processes, detail, exit_code, mode):
+@pytest.mark.parametrize(('source_version', 'source_digest'), [
+    ('3.2.205', '689e1d9dc0dcbd0e1943e98f27cfa88cc36fe99dbf9316e58e54d4292a1fc26f'),
+    ('3.2.196', 'fc20bc2a5492f5b2c64edd93f546d0591747d072c6a8edf92f4f85c0efe409ce'),
+])
+def test_legacy_browser_gate_at_setup_entry(
+    tmp_path, monkeypatch, capsys, processes, detail, exit_code, mode, source_version, source_digest,
+):
     from pc_agent.platform.windows import companion_processes, fleet_preflight, installation_provenance, native_setup_observer
 
-    foundation = {'version': '3.2.205',
-                  'package_sha256': '689e1d9dc0dcbd0e1943e98f27cfa88cc36fe99dbf9316e58e54d4292a1fc26f'}
+    foundation = {'version': source_version, 'package_sha256': source_digest}
     _write_public_payload(tmp_path)
     monkeypatch.setattr(setup_entry.sys, 'frozen', True, raising=False)
     monkeypatch.setattr(setup_entry, '_data_root', lambda: tmp_path / 'data')
@@ -2236,7 +2241,7 @@ def test_legacy_browser_gate_at_setup_entry(tmp_path, monkeypatch, capsys, proce
         'endpoint_origin': 'https://endpoint.sosnadmin.local',
     })
     monkeypatch.setattr(setup_entry, '_classify_installation_state', lambda *_a, **_kw: 'valid')
-    monkeypatch.setattr(setup_entry, '_installed_msi_version', lambda: '3.2.205')
+    monkeypatch.setattr(setup_entry, '_installed_msi_version', lambda: source_version)
     monkeypatch.setattr(setup_entry, '_verify_embedded_msi', lambda *_: (None, None))
     monkeypatch.setattr(setup_entry, '_embedded_recovery_operation', lambda *_: None)
     monkeypatch.setattr(native_setup_observer, 'preflight_core_archive_observer', lambda *_: None)

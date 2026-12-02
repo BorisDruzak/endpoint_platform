@@ -1793,17 +1793,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             recovery_operation=recovery_operation,
             msi_path=resources / "EndpointAgent.msi",
         )
-        if (needs_msi and installed_version == "3.2.205" and not interrupted_setup
-                and recovery_operation is None and not args.recover_failed_core
+        if (needs_msi and installed_version and not interrupted_setup and recovery_operation is None
+                and not args.recover_failed_core
                 and _is_strictly_newer_version(config.installer_version, installed_version)):
-            from pc_agent.platform.windows.companion_processes import legacy_browser_upgrade_block
-            from pc_agent.platform.windows.installation_provenance import verified_foundation_release
+            from pc_agent.platform.windows.companion_processes import (
+                LEGACY_BROWSER_UPGRADE_MSIS, legacy_browser_upgrade_block,
+            )
 
-            blocked = legacy_browser_upgrade_block(paths, verified_foundation_release(paths), config.installer_version)
-            for exit_code, detail in _LEGACY_BROWSER_EXITS.items():
-                if blocked == detail:
-                    return _complete(args, data_root, status="PREFLIGHT_FAILED", code=exit_code,
-                                     stage="PREFLIGHT", detail=detail)
+            if installed_version in LEGACY_BROWSER_UPGRADE_MSIS:
+                from pc_agent.platform.windows.installation_provenance import verified_foundation_release
+
+                blocked = legacy_browser_upgrade_block(paths, verified_foundation_release(paths), config.installer_version)
+                for exit_code, detail in _LEGACY_BROWSER_EXITS.items():
+                    if blocked == detail:
+                        return _complete(args, data_root, status="PREFLIGHT_FAILED", code=exit_code,
+                                         stage="PREFLIGHT", detail=detail)
         if needs_msi:
             _require_setup_disk(resources / "EndpointAgent.msi")
     except UpdateInProgress:
