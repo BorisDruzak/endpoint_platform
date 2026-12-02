@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from endpoint_contracts.setup_updates import (
     ACTIVE_SETUP_PHASES, TERMINAL_SETUP_PHASES, PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS, QUALIFIED_SETUP_CLIENT_VERSIONS,
-    LEGACY_SETUP_CLIENT_VERSION, SetupReleaseManifestV1,
+    INTERRUPTED_SOURCE_RECOVERY_OBSERVER, LEGACY_SETUP_CLIENT_VERSION, SetupReleaseManifestV1,
     SetupClientHelloV1, SetupInterruptedSourceV1, SetupProgressV1, validate_setup_transition,
 )
 from endpoint_contracts.update_safety import validate_public_update_prose
@@ -304,8 +304,9 @@ async def require_restored_source(session, job, release, report, now):
     presence = await session.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == job.device_id))
     interrupted = isinstance(descriptor, SetupInterruptedSourceV1)
     if interrupted:
+        # A recovered source can receive the reporter after the failed assignment.
         if (job.source_client_version not in {'1.0.11', '1.0.13', *PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS} or presence is None
-                or presence.client_version != job.source_client_version):
+                or presence.client_version not in {job.source_client_version, INTERRUPTED_SOURCE_RECOVERY_OBSERVER}):
             raise SetupConflict('matching qualified source observer required')
     elif job.source_client_version not in {'1.0.7', '1.0.8'} or presence is None or presence.client_version != '1.0.8':
         raise SetupConflict('known native21 and fresh qualified source recovery required')

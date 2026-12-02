@@ -155,6 +155,15 @@ that exit code, only after proving the exact unchanged source ZIP/MSI and revisi
 an unchanged terminal native journal, no pending transaction, private-file
 continuity, services, restored user companions and a fresh180-second source-version
 observation. The server requires a qualified executor and fresh matching WSS.
+An interrupted native attempt can also close as **failed** after the signed
+source restoration writes a protected completion receipt. Observer 1.0.17
+checks the original assignment and launch marker, both staged journals, the
+archived transaction records, original selectors and native attempt, plus the
+exact original Setup and source binding. It repeats these checks after a
+fresh source soak and submits `native_interrupted_source_restored` through
+the authenticated agent channel. The local wrapper exit remains 21, and the
+native MSI result in the report remains unknown. Update the provider before
+installing this Observer on an older device with an existing recovery hold.
 Other nonzero or unknown outcomes remain held for native recovery.
 
 For the legacy observer1.0.3 hold on test120, authorized server maintenance calls

@@ -114,13 +114,28 @@ async def test_interrupted_source_closes_only_the_failed_attempt(db, source_rest
     await record_progress(db, r.job.device_id, r.job.id, raw, now=r.when + timedelta(hours=1))
 
 
+async def test_interrupted_source_accepts_current_observer_after_upgrade(db, source_restored):
+    r = source_restored
+    raw = interrupted_report(r)
+    r.job.source_client_version = '1.0.16'
+    r.presence.client_version = '1.0.17'
+    await db.flush()
+    await record_progress(db, r.job.device_id, r.job.id, raw, now=r.when)
+    assert r.job.status == 'failed' and r.job.safe_code == 'native_interrupted_source_restored'
+
+
 @pytest.mark.parametrize('fault', ['reported_exit', 'old_observer', 'old_wss', 'wrong_target',
-                                   'wrong_source', 'stale_activity', 'missing_receipt', 'unknown_hold'])
+                                   'wrong_source', 'stale_activity', 'missing_receipt', 'unknown_hold',
+                                   'unqualified_predecessor', 'observer_downgrade'])
 async def test_interrupted_source_keeps_recovery_ownership_without_matching_evidence(db, source_restored, fault):
     r = source_restored
     raw = interrupted_report(r)
     if fault == 'reported_exit': raw['proof']['exit_code'] = 21
     elif fault == 'old_observer': r.presence.client_version = '1.0.8'
+    elif fault == 'unqualified_predecessor':
+        r.job.source_client_version, r.presence.client_version = '1.0.7', '1.0.17'
+    elif fault == 'observer_downgrade':
+        r.job.source_client_version, r.presence.client_version = '1.0.17', '1.0.16'
     elif fault == 'old_wss': r.wss.created_at = r.job.started_at
     elif fault == 'wrong_target': raw['proof']['source_recovery']['target_setup_sha256'] = 'f' * 64
     elif fault == 'wrong_source': r.catalog.msi_sha256 = 'f' * 64
