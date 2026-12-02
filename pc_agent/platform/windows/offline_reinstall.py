@@ -298,7 +298,11 @@ def resume(event_id, activate, *, manual_proof=None):
             if authorize(paths, event_id, executable) is None:
                 folder.DeleteTask(name, 0)
                 return 0
-        if bounded_delivery() != 'delivered':
+        if manual_proof is None:
+            delivery = bounded_delivery()
+        else:
+            delivery = bounded_delivery(expected_installed_event=event_id)
+        if delivery != 'delivered':
             return 75
         with update_transaction(paths, timeout_ms=0):
             if _get_task(folder, event_id, executable, manual_proof) is None:

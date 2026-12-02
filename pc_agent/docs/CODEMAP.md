@@ -340,6 +340,8 @@ helper. The existing registration credential and SSH keys are reused.
 `offline_reinstall.py` also handles the first Support activation after a
 manual in-place Setup upgrade with a delayed ACK. Its protected task binds the
 accepted installation event, unchanged identity and exact cached Setup.
+The notification child reacquires the installer lock and checks that the same
+installed event is still current before opening a sender.
 After delivery it rechecks the signed Setup, installed Foundation and
 selected Core, then invokes only the normal staged Support helper.
 `support_access_legacy_recovery.py` handles explicit, signed Setup recovery of

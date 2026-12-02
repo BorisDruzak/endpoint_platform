@@ -262,7 +262,8 @@ def test_manual_support_resume_after_delayed_native_ack(monkeypatch, manual_upgr
     monkeypatch.setattr(setup.retry, '_get_task', lambda folder, event, image, binding:
                         (event, image, binding) == (setup.event, setup.cached, proof))
 
-    def deliver():
+    def deliver(*, expected_installed_event):
+        assert expected_installed_event == setup.event
         calls.append('send')
         if defect == 'pending':
             return 'pending'
@@ -297,6 +298,46 @@ def test_manual_support_resume_after_delayed_native_ack(monkeypatch, manual_upgr
         'uninstalled': ['retire'],
     }
     assert calls == expected.get(defect, ['send', 'retire'])
+
+
+@pytest.mark.parametrize('replacement', [None, 'removed', 'installed'])
+def test_manual_support_notification_rechecks_installation_after_handoff(monkeypatch, manual_upgrade, replacement):
+    from pc_agent.platform.windows import installation_notification as notification, update_transaction
+
+    setup = manual_upgrade
+    tasks, calls = [], []
+    monkeypatch.setattr(setup.retry, '_register', lambda *args: tasks.append(args))
+    setup.retry.schedule_manual_retry(setup.paths, setup.msi)
+    _, _, proof = tasks.pop()
+    monkeypatch.setattr(setup.retry.sys, 'executable', str(setup.cached))
+    monkeypatch.setattr(setup.retry, '_folder', lambda: SimpleNamespace(
+        DeleteTask=lambda *args: calls.append('retire')))
+    monkeypatch.setattr(setup.retry, '_get_task', lambda *args: True)
+    monkeypatch.setattr(update_transaction, 'update_transaction', lambda *args, **kwargs: nullcontext())
+    original = setup.facts[-1]
+
+    def deliver(device, send):
+        current = setup.facts[-1]
+        send(current['event'])
+        current['ack'] = {'event_id': current['event']['event_id']}
+        return 'delivered'
+
+    box = SimpleNamespace(_load=lambda: (None, {'facts': setup.facts}),
+                          pending=lambda _: True, deliver=deliver)
+    monkeypatch.setattr(notification, 'outbox_for', lambda _: box)
+    monkeypatch.setattr(notification, '_identity', lambda _: original['device_id'])
+    monkeypatch.setattr(notification, '_sender', lambda _: lambda event: calls.append(event['event_id']))
+
+    def run_child(command):
+        if replacement is not None:
+            setup.facts.append(dict(original, action=replacement, transaction_id=str(uuid4()),
+                                    event={'event_id': str(uuid4()), 'previous_event_id': setup.event}))
+        return 'delivered' if notification.notification_main(command[1:]) == 0 else 'pending'
+
+    monkeypatch.setattr(notification, '_run_notification_process', run_child)
+    assert setup.retry.resume(setup.event, lambda _: calls.append('activate') or True,
+                              manual_proof=proof) == 0
+    assert calls == ([setup.event, 'activate', 'retire'] if replacement is None else ['retire'])
 
 
 def test_manual_private_resume_never_enters_msi(monkeypatch):

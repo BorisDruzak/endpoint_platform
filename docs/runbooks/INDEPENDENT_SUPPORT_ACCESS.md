@@ -322,14 +322,15 @@ and records `EXISTING_SUPPORT_CHANGED` in the installer log.
 
 For an ordinary manual in-place upgrade with no existing Support service or
 configuration, a delayed native ACK can leave a protected retry task bound to
-that installation event and the exact cached signed Setup. The task waits for
-delivery of the event, then checks the accepted native update, installed
-Foundation and Core, unchanged private identity and signed Setup before the
-first Support activation. An active installer or recovery transaction defers
-this work. A newer native update, confirmed removal, or intervening Support
-installation ends the retry. This path starts only the normal MSI-owned
-Support helper. Check the installation event ACK and the separate Support
-receipt.
+that installation event and the exact cached signed Setup. Its notification
+process checks under the installer lock that this installation is still
+current before sending events. The task waits for delivery, then checks the
+accepted native update, installed Foundation and Core, unchanged private
+identity and signed Setup before the first Support activation. An active
+installer or recovery transaction defers this work. A newer native update,
+confirmed removal, or intervening Support installation ends the retry.
+This path starts only the normal MSI-owned Support helper. Check the
+installation event ACK and the separate Support receipt.
 
 The bundled input is the unchanged official Microsoft Win64 ZIP
 [10.4.0.0p1-Preview](https://github.com/PowerShell/Win32-OpenSSH/releases/tag/10.4.0.0p1-Preview),

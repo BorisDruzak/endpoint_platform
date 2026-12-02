@@ -490,6 +490,24 @@ def test_fresh_binding_and_retained_retry_deliver_before_support(outbox,monkeypa
     assert len(sent)==3
 
 
+def test_obsolete_manual_support_notification_leaves_removal_for_normal_delivery(outbox, monkeypatch, tmp_path):
+    from pc_agent.platform.windows.update_paths import WindowsUpdatePaths
+
+    m = notification_module()
+    paths = WindowsUpdatePaths(tmp_path / 'Agent', tmp_path / 'data/Agent/updates/pending.json')
+    installed = add(outbox, action='installed')
+    removed = add(outbox, TX2, 'removed')
+    monkeypatch.setattr(m, 'outbox_for', lambda _: outbox)
+    monkeypatch.setattr(m, '_identity', lambda _: DEVICE)
+    sent = []
+    monkeypatch.setattr(m, '_sender', lambda _: lambda event: sent.append(event['event_id']) or ack(event))
+
+    assert m.deliver_retained(paths, expected_installed_event=installed['event_id']) == 'not_applicable'
+    assert sent == []
+    assert m.deliver_retained(paths) == 'delivered'
+    assert sent == [installed['event_id'], removed['event_id']]
+
+
 def test_finish_does_not_treat_unsafe_existing_identity_as_new_enrollment(outbox,monkeypatch,tmp_path):
     m=module()
     from pc_agent.platform.windows.update_paths import WindowsUpdatePaths
@@ -591,7 +609,8 @@ sys.exit(0 if status=='delivered' else 75)
         finally: handle.Close()
 
 
-def test_source_notification_command_imports_checkout_from_unrelated_cwd(monkeypatch,tmp_path):
+@pytest.mark.parametrize('expected_event', [None, TX1])
+def test_source_notification_command_imports_checkout_from_unrelated_cwd(monkeypatch,tmp_path,expected_event):
     """Run the generated child code; stop at main before any production access."""
     import os
     import subprocess
@@ -615,12 +634,14 @@ sys.settrace(before_notification_main)
         observed.append(result)
         return 'delivered' if result.returncode==0 else 'pending'
     monkeypatch.setattr(m,'_run_notification_process',run_generated)
-    status=m.bounded_delivery()
+    status=m.bounded_delivery(expected_installed_event=expected_event)
     assert len(observed)==1
     assert observed[0].returncode==0,observed[0].stderr
     entered=json.loads(observed[0].stdout)
     assert Path(entered['module']).resolve()==Path(__file__).resolve().parents[3]/'pc_agent/platform/windows/installer_host_entry.py'
-    assert entered['argv']==['--installation-events-send']
+    expected_arguments = (['--installation-events-send'] if expected_event is None
+                          else ['--installation-events-send-manual-support', expected_event])
+    assert entered['argv'] == expected_arguments
     assert status=='delivered'
 
 

@@ -13,6 +13,7 @@ import re
 import ssl
 import sys
 import time
+from uuid import UUID
 
 from endpoint_contracts.runtime_payload import read_json
 from endpoint_contracts.installation_lifecycle import InstallationEventV1, InstallationEventAckV1
@@ -23,6 +24,7 @@ _ORIGIN = 'https://endpoint.sosnadmin.local'
 _RETRY_TASK = 'EndpointInstallationEventDelivery'
 _RETRY_MODE = '--installation-events-retry'
 _RETRY_SEND_MODE = '--installation-events-send-retry'
+_MANUAL_SUPPORT_SEND_MODE = '--installation-events-send-manual-support'
 _INSTALLATION_HOSTS = {
     _ORIGIN: 'endpoint.sosnadmin.local',
     'https://endpoint-staging.sosnadmin.local': 'endpoint-staging.sosnadmin.local',
@@ -81,14 +83,21 @@ def _sender(data_root):
         read_device_credential(data_root/'device-credential'), origin=origin)
 
 
-def deliver_retained(paths):
+def deliver_retained(paths, *, expected_installed_event=None):
     """Only local protected authority; failures never change native outcome."""
     try:
         box = outbox_for(paths)
-        if box._load() is None:
+        loaded = box._load()
+        if loaded is None:
             return 'not_applicable'
         data_root = paths.pending_path.parents[1]
         device = _identity(data_root)
+        if expected_installed_event is not None:
+            facts = loaded[1]['facts']
+            latest = facts[-1] if facts else None
+            if (latest is None or latest['action'] != 'installed' or latest['device_id'] != device
+                    or latest['event'] is None or latest['event']['event_id'] != expected_installed_event):
+                return 'not_applicable'
         if not box.pending(device):
             return 'delivered'
         return box.deliver(device, _sender(data_root))
@@ -164,11 +173,13 @@ def _run_notification_process(arguments, *, timeout_ms=20000):
     return status
 
 
-def bounded_delivery(*, retry_task=False):
+def bounded_delivery(*, retry_task=False, expected_installed_event=None):
     """Wait for a contained notification child."""
-    mode = _RETRY_SEND_MODE if retry_task else '--installation-events-send'
+    arguments = [_RETRY_SEND_MODE if retry_task else '--installation-events-send']
+    if expected_installed_event is not None:
+        arguments = [_MANUAL_SUPPORT_SEND_MODE, expected_installed_event]
     if getattr(sys, 'frozen', False):
-        command = [sys.executable, mode]
+        command = [sys.executable, *arguments]
     else:
         # NativeProcessJob uses the interpreter's directory as cwd. Source-only
         # runs therefore bind this checkout explicitly instead of ambient cwd.
@@ -176,7 +187,7 @@ def bounded_delivery(*, retry_task=False):
         command = [sys.executable, '-c',
             'import sys;sys.path.insert(0,'+repr(source_root)+');'
             'from pc_agent.platform.windows.installer_host_entry import main;'
-            'raise SystemExit(main('+repr([mode])+'))']
+            'raise SystemExit(main('+repr(arguments)+'))']
     try:
         return _run_notification_process(command)
     except Exception:
@@ -250,7 +261,7 @@ def _retire_retry_task(paths):
 
 
 def notification_main(argv=None):
-    """Fixed private modes accept no facts, paths, credential or native capability."""
+    """Private modes read protected facts and accept only an optional event ID."""
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments == ['--installation-events-deliver']:
         return 0 if bounded_delivery() == 'delivered' else 75
@@ -258,7 +269,15 @@ def notification_main(argv=None):
         if bounded_delivery(retry_task=True) != 'delivered':
             return 75
         return _finish_delivery_retry()
-    if arguments not in (['--installation-events-send'], [_RETRY_SEND_MODE]):
+    expected_installed_event = None
+    if arguments[:1] == [_MANUAL_SUPPORT_SEND_MODE]:
+        try:
+            if len(arguments) != 2 or str(UUID(arguments[1])) != arguments[1]:
+                return 75
+        except ValueError:
+            return 75
+        expected_installed_event = arguments[1]
+    elif arguments not in (['--installation-events-send'], [_RETRY_SEND_MODE]):
         return None
     from .update_paths import WindowsUpdatePaths
     from .update_transaction import update_transaction
@@ -267,7 +286,10 @@ def notification_main(argv=None):
         with update_transaction(paths, timeout_ms=0):
             if installer_fence.read_fence(paths) is not None:
                 return 75
-            result = deliver_retained(paths)
+            if expected_installed_event is None:
+                result = deliver_retained(paths)
+            else:
+                result = deliver_retained(paths, expected_installed_event=expected_installed_event)
             if result not in {'delivered', 'not_applicable'}:
                 return 75
             return 0
