@@ -64,6 +64,7 @@ async def get_module_capabilities(
         ),
     ],
     _: ServicePrincipal = Depends(require_service_scope(MODULES_READ_SCOPE)),
+    include_https_head: bool = False,
 ) -> ModuleCapabilityCatalogEnvelope:
     """Expose only versioned metadata from the server-owned closed registry."""
-    return ModuleCapabilityCatalogEnvelope(data=module_capability_catalog())
+    return ModuleCapabilityCatalogEnvelope(data=module_capability_catalog(include_https_head=include_https_head))

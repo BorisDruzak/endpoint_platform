@@ -1006,6 +1006,14 @@ paths:
           ServiceBearer: []
       parameters:
         -
+          name: "include_https_head"
+          in: "query"
+          required: false
+          schema:
+            type: "boolean"
+            default: false
+            title: "Include Https Head"
+        -
           name: "X-Correlation-ID"
           in: "header"
           required: true
@@ -3779,6 +3787,7 @@ components:
             - "filesystem.file_metadata"
             - "eventlog.query"
             - "eventlog.recent_errors"
+            - "https.head"
           title: "Capability"
           type: "string"
         parameters:
@@ -4912,6 +4921,7 @@ components:
                 - "filesystem.file_metadata"
                 - "eventlog.query"
                 - "eventlog.recent_errors"
+                - "https.head"
               type: "string"
             -
               enum:
@@ -7994,6 +8004,70 @@ components:
         - "collected_at"
       title: "FreeSpaceResultV1"
       type: "object"
+    ModuleOperationDetailV1__HttpsHeadResultV1:
+      additionalProperties: false
+      properties:
+        schema_version:
+          const: "https_head_result_v1"
+          title: "Schema Version"
+          type: "string"
+        target:
+          maxLength: 253
+          minLength: 1
+          title: "Target"
+          type: "string"
+        tls_verified:
+          title: "Tls Verified"
+          type: "boolean"
+        http_status:
+          anyOf:
+            -
+              maximum: 599
+              minimum: 200
+              type: "integer"
+            -
+              type: "null"
+          default: null
+          title: "Http Status"
+        status:
+          enum:
+            - "succeeded"
+            - "failed"
+          title: "Status"
+          type: "string"
+        error_code:
+          anyOf:
+            -
+              enum:
+                - "dns_not_found"
+                - "dns_failed"
+                - "https_address_disallowed"
+                - "tcp_timed_out"
+                - "tcp_unreachable"
+                - "tls_timed_out"
+                - "tls_certificate_invalid"
+                - "tls_failed"
+                - "http_timed_out"
+                - "http_invalid_response"
+                - "http_failed"
+              type: "string"
+            -
+              type: "null"
+          default: null
+          title: "Error Code"
+        collected_at:
+          format: "date-time"
+          title: "Collected At"
+          type: "string"
+          "$comment": "model-only UTC normalization: timezone-aware values are normalized to UTC."
+      required:
+        - "schema_version"
+        - "target"
+        - "tls_verified"
+        - "status"
+        - "collected_at"
+      title: "HttpsHeadResultV1"
+      type: "object"
     ModuleOperationDetailV1__ModuleOperationStepV1:
       additionalProperties: false
       properties:
@@ -8025,6 +8099,7 @@ components:
             - "filesystem.file_metadata"
             - "eventlog.query"
             - "eventlog.recent_errors"
+            - "https.head"
           title: "Capability"
           type: "string"
         status:
@@ -8062,6 +8137,7 @@ components:
                   filesystem_file_metadata_result_v1: "#/$defs/FileMetadataResultV1"
                   filesystem_free_space_result_v1: "#/$defs/FreeSpaceResultV1"
                   filesystem_path_exists_result_v1: "#/$defs/PathExistsResultV1"
+                  https_head_result_v1: "#/$defs/HttpsHeadResultV1"
                   network_ping_result_v1: "#/$defs/NetworkPingResultV1"
                   printer_list_result_v1: "#/$defs/PrinterListResultV1"
                   printer_queue_summary_result_v1: "#/$defs/PrinterQueueSummaryResultV1"
@@ -8084,6 +8160,8 @@ components:
                   "$ref": "#/components/schemas/ModuleOperationDetailV1__NetworkPingResultV1"
                 -
                   "$ref": "#/components/schemas/ModuleOperationDetailV1__TcpConnectResultV1"
+                -
+                  "$ref": "#/components/schemas/ModuleOperationDetailV1__HttpsHeadResultV1"
                 -
                   "$ref": "#/components/schemas/ModuleOperationDetailV1__RouteGetResultV1"
                 -
@@ -9467,6 +9545,7 @@ components:
             - "filesystem.file_metadata"
             - "eventlog.query"
             - "eventlog.recent_errors"
+            - "https.head"
           title: "Capability"
           type: "string"
         parameters:
@@ -9677,6 +9756,7 @@ components:
             - "filesystem.file_metadata"
             - "eventlog.query"
             - "eventlog.recent_errors"
+            - "https.head"
           title: "Capability"
           type: "string"
         display_name_ru:
@@ -10831,6 +10911,7 @@ components:
             - "filesystem.file_metadata"
             - "eventlog.query"
             - "eventlog.recent_errors"
+            - "https.head"
           title: "Capability"
         parameters:
           patternProperties:
@@ -11185,6 +11266,67 @@ components:
         - "name"
         - "status"
       title: "HealthServiceV1"
+    HttpsHeadResultV1:
+      properties:
+        schema_version:
+          type: "string"
+          const: "https_head_result_v1"
+          title: "Schema Version"
+        target:
+          type: "string"
+          maxLength: 253
+          minLength: 1
+          title: "Target"
+        tls_verified:
+          type: "boolean"
+          title: "Tls Verified"
+        http_status:
+          anyOf:
+            -
+              type: "integer"
+              maximum: 599.0
+              minimum: 200.0
+            -
+              type: "null"
+          title: "Http Status"
+        status:
+          type: "string"
+          enum:
+            - "succeeded"
+            - "failed"
+          title: "Status"
+        error_code:
+          anyOf:
+            -
+              type: "string"
+              enum:
+                - "dns_not_found"
+                - "dns_failed"
+                - "https_address_disallowed"
+                - "tcp_timed_out"
+                - "tcp_unreachable"
+                - "tls_timed_out"
+                - "tls_certificate_invalid"
+                - "tls_failed"
+                - "http_timed_out"
+                - "http_invalid_response"
+                - "http_failed"
+            -
+              type: "null"
+          title: "Error Code"
+        collected_at:
+          type: "string"
+          format: "date-time"
+          title: "Collected At"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "schema_version"
+        - "target"
+        - "tls_verified"
+        - "status"
+        - "collected_at"
+      title: "HttpsHeadResultV1"
     InstallationCleanup:
       properties:
         support:
@@ -12208,6 +12350,7 @@ components:
             - "filesystem.file_metadata"
             - "eventlog.query"
             - "eventlog.recent_errors"
+            - "https.head"
           title: "Capability"
         display_name_ru:
           type: "string"
@@ -12401,6 +12544,7 @@ components:
             - "filesystem.file_metadata"
             - "eventlog.query"
             - "eventlog.recent_errors"
+            - "https.head"
           title: "Capability"
         status:
           type: "string"
@@ -12434,6 +12578,8 @@ components:
                   "$ref": "#/components/schemas/NetworkPingResultV1"
                 -
                   "$ref": "#/components/schemas/TcpConnectResultV1"
+                -
+                  "$ref": "#/components/schemas/HttpsHeadResultV1"
                 -
                   "$ref": "#/components/schemas/RouteGetResultV1"
                 -
@@ -12480,6 +12626,7 @@ components:
                   filesystem_file_metadata_result_v1: "#/components/schemas/FileMetadataResultV1"
                   filesystem_free_space_result_v1: "#/components/schemas/FreeSpaceResultV1"
                   filesystem_path_exists_result_v1: "#/components/schemas/PathExistsResultV1"
+                  https_head_result_v1: "#/components/schemas/HttpsHeadResultV1"
                   network_ping_result_v1: "#/components/schemas/NetworkPingResultV1"
                   printer_list_result_v1: "#/components/schemas/PrinterListResultV1"
                   printer_queue_summary_result_v1: "#/components/schemas/PrinterQueueSummaryResultV1"

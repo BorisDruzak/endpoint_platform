@@ -21,6 +21,12 @@ uses the earlier of the command deadline and the capability budget. The maximum
 is 45 seconds for context, 10 for DNS, 25 for TCP, 35 for ping, and 12 for other
 read-only commands. Timeout and cancellation terminate the owned process tree.
 
+`primitives/network/https_probe.py` executes the fixed `https.head` step.
+It checks the configured hostname policy, resolves once and requires an
+explicitly allowed CIDR for private destinations. The socket connects to a
+validated IP and TLS verifies the configured hostname against OS trust. It
+reports the TLS stage and the HTTP status from `HEAD /`.
+
 Windows inventory-directed Setup and its provisioner use
 `core/device_fingerprint.collect_windows_inventory_fingerprint`. The original
 fingerprint schema is used after successful WMI reads. A failed WMI query gets

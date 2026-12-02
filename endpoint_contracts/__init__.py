@@ -72,6 +72,8 @@ def _load_models():
         NetworkAddressV1,
         NetworkPingParametersV1,
         NetworkPingResultV1,
+        HttpsHeadParametersV1,
+        HttpsHeadResultV1,
         TcpConnectParametersV1,
         TcpConnectResultV1,
     )
@@ -225,6 +227,8 @@ __all__ = [
     "PowerEventDispositionV1",
     "SecurityEventBatchEnvelopeV1",
     "ServerShutdownNoticeV1",
+    "HttpsHeadParametersV1",
+    "HttpsHeadResultV1",
     "TcpConnectParametersV1",
     "TcpConnectResultV1",
     "AdapterListParametersV1",

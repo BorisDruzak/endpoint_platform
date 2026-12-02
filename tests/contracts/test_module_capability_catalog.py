@@ -12,6 +12,18 @@ def test_parameter_descriptor_is_exported_from_the_public_contract_package() -> 
     assert EndpointCapabilityParameterDescriptorV1.__name__ == "EndpointCapabilityParameterDescriptorV1"
 
 
+def test_https_probe_adds_only_a_literal_hostname_and_fixed_timeout_to_opted_in_catalog():
+    from endpoint_contracts.capabilities import module_capability_catalog
+
+    baseline = module_capability_catalog()
+    catalog = module_capability_catalog(include_https_head=True)
+    probe, = [item for item in catalog.items if item.capability == "https.head"]
+    assert [item for item in catalog.items if item != probe] == baseline.items
+    assert [(item.name, item.allowed_sources) for item in probe.parameters] == [
+        ("target", ["literal"]), ("timeout_ms", ["literal"]),
+    ]
+
+
 @pytest.mark.parametrize(
     "override",
     [

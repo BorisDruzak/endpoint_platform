@@ -49,6 +49,16 @@ on errors as well as successes. No administrative sessions, credentials or
 authoring privileges are exposed. The JSON Schema and canonical OpenAPI are
 generated together by `tools/contracts/generate_contract_artifacts.py`.
 
+Service clients can request `GET /api/v1/module-capabilities?include_https_head=true`
+when they recognize the `https.head` step and result type. The step accepts a
+literal DNS hostname and a bounded literal timeout. The agent connects on
+port 443, verifies the certificate with its OS trust store and sends a fixed
+`HEAD /` request. It returns an HTTP status or a bounded DNS, TCP, TLS or
+HTTP error code. It reads a capped status line and never follows redirects.
+Migration `0059_https_head_steps` follows the Windows Setup profile
+migration on the production branch and permits persisted HTTPS steps.
+Published recipes and the negotiated runtime capability are required for use.
+
 The following executable IDs are implemented. `W` and `ALT` denote runtime
 implementations covered by platform tests; ALT live acceptance remains a
 separate deployment gate. Feature flags for all new groups start disabled.

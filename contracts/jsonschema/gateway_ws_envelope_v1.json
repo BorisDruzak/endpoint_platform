@@ -2788,6 +2788,42 @@
           "if": {
             "properties": {
               "capability": {
+                "const": "https.head"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "target": {
+                    "maxLength": 253,
+                    "minLength": 1,
+                    "pattern": "^(?![\\s\\S]*://)[\\s\\S]*$",
+                    "title": "Target",
+                    "type": "string"
+                  },
+                  "timeout_ms": {
+                    "maximum": 5000,
+                    "minimum": 100,
+                    "title": "Timeout Ms",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "target",
+                  "timeout_ms"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "capability": {
                 "const": "printer.cups.queue.configure"
               }
             }
@@ -2940,7 +2976,8 @@
                 "filesystem.path_exists",
                 "filesystem.file_metadata",
                 "eventlog.query",
-                "eventlog.recent_errors"
+                "eventlog.recent_errors",
+                "https.head"
               ],
               "type": "string"
             },
