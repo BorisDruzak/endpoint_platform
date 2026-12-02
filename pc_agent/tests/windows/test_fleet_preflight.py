@@ -786,6 +786,69 @@ def test_package_bound_disk_uses_shared_aggregate_plan(
     assert snapshot(tmp_path) == before
 
 
+@pytest.mark.parametrize("source_version", ["3.2.196", "3.2.205"])
+@pytest.mark.parametrize(
+    "process_state, eligibility",
+    [
+        ("active", "LEGACY_BROWSER_ACTIVE"),
+        ("unknown", "LEGACY_BROWSER_STATE_UNKNOWN"),
+        ("clear", "READY_FOR_SETUP_UPGRADE"),
+    ],
+)
+def test_legacy_browser_precedes_native_costing(
+    machine, monkeypatch, tmp_path, source_version, process_state, eligibility
+):
+    from pc_agent.platform.windows import companion_processes, setup_entry
+
+    module, paths, package, release, *_ = machine
+    package.version = release["version"] = source_version
+    package.sha256 = release["package_sha256"] = (
+        companion_processes.LEGACY_BROWSER_UPGRADE_MSIS[source_version]
+    )
+    (installer_fence.state_root(paths) / "foundation.json").write_text(
+        json.dumps({"schema_version": 1, "release": release})
+    )
+    canonical = tmp_path / "EndpointAgent.release.json"
+    canonical.write_text(json.dumps({"version": "3.2.295", "package_sha256": "d" * 64}))
+    target_msi = tmp_path / "EndpointAgent.msi"
+    monkeypatch.setattr(setup_entry, "_verify_embedded_msi", lambda _: (canonical, canonical))
+    monkeypatch.setattr(module, "_disk", _PRODUCTION_DISK)
+    monkeypatch.setattr(module.shutil, "disk_usage", lambda _: SimpleNamespace(free=10**10))
+    calls = []
+
+    def process_images(_):
+        calls.append("browser")
+        if process_state == "active":
+            bridge = paths.install_root / "EndpointBrowserBridge.exe"
+            return [(bridge.name.casefold(), str(bridge))]
+        if process_state == "unknown":
+            raise OSError("process inventory unavailable")
+        return []
+
+    def native_allocations(msi, actual_paths):
+        assert msi == target_msi and actual_paths == paths
+        calls.append("native")
+        return [(tmp_path, 4096)]
+
+    monkeypatch.setattr(companion_processes, "read_process_images", process_images)
+    monkeypatch.setattr(setup_entry, "_setup_disk_allocations", native_allocations)
+    before = snapshot(tmp_path)
+    result = module.collect_fleet_preflight(paths, "3.2.295", setup_package=target_msi)
+
+    assert result["eligibility"] == eligibility
+    if process_state == "clear":
+        assert calls == ["browser", "native"]
+        assert result["disk"]["sufficient"] is True
+    else:
+        assert calls == ["browser"]
+        assert result["disk"] == {
+            "sufficient": None,
+            "scope": "setup_allocation_unknown",
+            "free_bytes": 10**10,
+        }
+    assert snapshot(tmp_path) == before
+
+
 def test_canonical_current_skips_transition_costing(machine, monkeypatch, tmp_path):
     from pc_agent.platform.windows import setup_entry
 

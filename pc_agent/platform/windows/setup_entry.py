@@ -1698,6 +1698,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if result["eligibility"] == "READY_FOR_SETUP_UPGRADE":
                 from pc_agent.platform.windows.companion_processes import legacy_browser_upgrade_block
 
+                # Processes can appear while native allocation checks are running.
                 blocked = legacy_browser_upgrade_block(paths, result.get("foundation"), config["installer_version"])
                 if blocked:
                     result["eligibility"] = blocked
