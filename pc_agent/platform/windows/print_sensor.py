@@ -6,6 +6,8 @@ import ctypes
 import logging
 import threading
 from collections.abc import Callable
+from contextlib import contextmanager
+from time import monotonic
 
 from pc_agent.security.print_projection import PrintJobFacts, project_print_job
 
@@ -30,6 +32,10 @@ _WAIT_TIMEOUT = 0x102
 _WAIT_FAILED = 0xFFFFFFFF
 _MAX_NOTIFY_ITEMS = 256
 _MAX_STRING_BYTES = 512
+_RETRY_SECONDS = 10
+_SPOOLER_CHECK_SECONDS = 2
+_INITIAL_SUBSCRIPTION_WAIT_SECONDS = 2
+_ERROR_SERVICE_NOT_ACTIVE = 1062
 _LOG = logging.getLogger(__name__)
 
 
@@ -127,12 +133,40 @@ def _job_facts_from_info(address: int) -> list[PrintJobFacts]:
     ]
 
 
+@contextmanager
+def _spooler_status_reader():
+    import pywintypes
+    import win32service
+
+    manager = service = None
+    try:
+        manager = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_CONNECT)
+        service = win32service.OpenService(manager, "Spooler", win32service.SERVICE_QUERY_STATUS)
+
+        def running_pid() -> int:
+            status = win32service.QueryServiceStatusEx(service)
+            pid = status["ProcessId"]
+            if status["CurrentState"] != win32service.SERVICE_RUNNING or not pid:
+                raise ctypes.WinError(_ERROR_SERVICE_NOT_ACTIVE)
+            return pid
+
+        yield running_pid
+    except pywintypes.error as error:
+        raise ctypes.WinError(error.winerror) from error
+    finally:
+        if service is not None:
+            win32service.CloseServiceHandle(service)
+        if manager is not None:
+            win32service.CloseServiceHandle(manager)
+
+
 class PrintJobNotifications:
     """Subscribe to local server ADD_JOB changes on a dedicated worker."""
 
     def __init__(self, on_job: Callable[[PrintJobFacts], None]) -> None:
         self._on_job = on_job
         self._stop = threading.Event()
+        self._initial_attempt_done = threading.Event()
         self._thread: threading.Thread | None = None
         self._spooler: object | None = None
         self._kernel: object | None = None
@@ -151,12 +185,49 @@ class PrintJobNotifications:
         )
 
     def start(self) -> None:
-        if self.available:
+        if self._thread is not None:
             return
-        if self._notification.value:
-            raise RuntimeError("print notification must be stopped before restart")
         if not hasattr(ctypes, "WinDLL"):
             raise OSError("print notifications are available only on Windows")
+        self._stop.clear()
+        self._initial_attempt_done.clear()
+        self._thread = threading.Thread(target=self._run, name="EndpointWindowsPrint", daemon=True)
+        try:
+            self._thread.start()
+        except Exception:
+            self._thread = None
+            raise
+        # Give the first subscription a chance to satisfy offline policy restore.
+        self._initial_attempt_done.wait(_INITIAL_SUBSCRIPTION_WAIT_SECONDS)
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+            if self._thread.is_alive():
+                raise RuntimeError("print notification worker did not stop")
+            self._thread = None
+
+    def _run(self) -> None:
+        last_error = object()
+        while not self._stop.is_set():
+            try:
+                with _spooler_status_reader() as read_pid:
+                    initial_pid = read_pid()
+                    with self._subscribe():
+                        self._initial_attempt_done.set()
+                        self._consume(read_pid, initial_pid)
+            except OSError as error:
+                self.failed += 1
+                code = getattr(error, "winerror", None)
+                if code != last_error:
+                    _LOG.warning("print notification source is unavailable (Win32 error %s)", code)
+                last_error = code
+                self._initial_attempt_done.set()
+                self._stop.wait(_RETRY_SECONDS)
+
+    @contextmanager
+    def _subscribe(self):
         spooler = ctypes.WinDLL("Winspool.drv", use_last_error=True)
         kernel = ctypes.WinDLL("Kernel32", use_last_error=True)
         spooler.OpenPrinterW.argtypes = [
@@ -200,55 +271,41 @@ class PrintJobNotifications:
             self._notification = ctypes.c_void_p(raw)
             self._spooler = spooler
             self._kernel = kernel
-            self._stop.clear()
-            self._thread = threading.Thread(target=self._run, daemon=True)
-            self._thread.start()
-        except Exception:
+            yield
+        finally:
             if self._notification.value:
-                spooler.FindClosePrinterChangeNotification(self._notification)
+                notification = self._notification
                 self._notification = ctypes.c_void_p()
+                spooler.FindClosePrinterChangeNotification(notification)
             spooler.ClosePrinter(self._printer)
             self._printer = ctypes.c_void_p()
             self._spooler = None
             self._kernel = None
-            raise
 
-    def stop(self) -> None:
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=2)
-            if self._thread.is_alive():
-                raise RuntimeError("print notification worker did not stop")
-            self._thread = None
-        if self._notification.value:
-            assert self._spooler is not None
-            self._spooler.FindClosePrinterChangeNotification(self._notification)
-            self._spooler.ClosePrinter(self._printer)
-            self._notification = ctypes.c_void_p()
-            self._printer = ctypes.c_void_p()
-            self._spooler = None
-            self._kernel = None
-
-    def _run(self) -> None:
+    def _consume(self, read_pid: Callable[[], int], initial_pid: int) -> None:
         assert self._kernel is not None and self._spooler is not None
+        # A stale spooler notification can keep timing out silently after a restart.
+        next_check = monotonic()
         while not self._stop.is_set():
             state = self._kernel.WaitForSingleObject(self._notification, 250)
+            now = monotonic()
+            if now >= next_check:
+                if read_pid() != initial_pid:
+                    raise OSError("spooler process changed")
+                next_check = now + _SPOOLER_CHECK_SECONDS
             if state == _WAIT_TIMEOUT:
                 continue
             if state == _WAIT_FAILED:
-                self.failed += 1
-                return
+                raise ctypes.WinError(ctypes.get_last_error())
             if state != _WAIT_OBJECT_0:
-                self.failed += 1
-                return
+                raise OSError("unexpected print notification wait result")
             changes = ctypes.c_uint32()
             info = ctypes.c_void_p()
             try:
                 if not self._spooler.FindNextPrinterChangeNotification(
                     self._notification, ctypes.byref(changes), None, ctypes.byref(info),
                 ):
-                    self.failed += 1
-                    return
+                    raise ctypes.WinError(ctypes.get_last_error())
                 if not info.value:
                     continue
                 header = _PrinterNotifyInfo.from_address(info.value)
@@ -280,11 +337,12 @@ class PrintJobNotifications:
         )
         changes = ctypes.c_uint32()
         info = ctypes.c_void_p()
-        if not self._spooler.FindNextPrinterChangeNotification(
-            self._notification, ctypes.byref(changes),
-            ctypes.byref(options), ctypes.byref(info),
-        ):
-            self.failed += 1
-            self._stop.set()
-        if info.value:
-            self._spooler.FreePrinterNotifyInfo(info)
+        try:
+            if not self._spooler.FindNextPrinterChangeNotification(
+                self._notification, ctypes.byref(changes),
+                ctypes.byref(options), ctypes.byref(info),
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            if info.value:
+                self._spooler.FreePrinterNotifyInfo(info)
