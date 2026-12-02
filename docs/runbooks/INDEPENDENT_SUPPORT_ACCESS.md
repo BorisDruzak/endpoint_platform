@@ -287,6 +287,9 @@ its presence does not mean it is selected.
 
 `EndpointSupportAccess.exe --inspect-os` performs read-only validation and returns
 JSON. It installs no feature, registers no service and changes no access policy.
+An incomplete inbox OpenSSH profile reports `support_dependency_files_missing`
+with the names of the missing required files. Other failures of the trusted
+path, signature or integrity checks report `support_dependency_signature_invalid`.
 Use the signed candidate for an exact target preflight. A successful preflight on
 a host with both capabilities installed does not qualify missing-feature or
 reboot-required FoD installation on that host.

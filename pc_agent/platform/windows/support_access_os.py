@@ -393,6 +393,33 @@ def snapshot_unchanged(value):
         return False
 
 
+def missing_inbox_openssh_files() -> list[str]:
+    """Report only absent required leaves below the trusted Windows location."""
+    from .support_access_native import windows_root
+
+    try:
+        root = windows_root() / 'System32' / 'OpenSSH'
+        try:
+            assert_os_path(root)
+        except FileNotFoundError:
+            # Confirm the protected path inspection failed because this directory is absent.
+            try:
+                root.lstat()
+            except FileNotFoundError:
+                return list(ROLES.values())
+            return []
+        missing = []
+        for filename in ROLES.values():
+            try:
+                (root / filename).lstat()
+            except FileNotFoundError:
+                missing.append(filename)
+        return missing
+    except Exception:
+        # A reparse point, access failure or unknown Windows root proves no absence.
+        return []
+
+
 def signed_os_dependencies():
     from .support_access_native import windows_root
     root = windows_root()/'System32'/'OpenSSH'

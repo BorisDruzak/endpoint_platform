@@ -205,11 +205,16 @@ def install_from_enrollment():
 
 def main():
     if sys.argv[1:]==['--inspect-os']:
-        from pc_agent.platform.windows.support_access_os import signed_os_dependencies
+        from pc_agent.platform.windows.support_access_os import missing_inbox_openssh_files, signed_os_dependencies
         try:
             value=signed_os_dependencies()
         except Exception:
-            print(json.dumps({'valid':False,'error':'support_dependency_signature_invalid'}));return 1
+            missing = missing_inbox_openssh_files()
+            result = {'valid': False, 'error': 'support_dependency_signature_invalid'}
+            if missing:
+                result.update(error='support_dependency_files_missing', missing_files=missing)
+            print(json.dumps(result))
+            return 1
         print(json.dumps({'valid':True,'dependencies':value}));return 0
     if sys.argv[1:] == ['--install']:
         try:
