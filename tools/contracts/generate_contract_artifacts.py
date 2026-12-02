@@ -89,6 +89,7 @@ from endpoint_server.modules.catalog_routes import (  # noqa: E402
 from endpoint_server.modules.routes import router as modules_router  # noqa: E402
 from endpoint_server.modules.execution_routes import router as module_execution_router  # noqa: E402
 from endpoint_server.operations.routes import router as operations_router  # noqa: E402
+from endpoint_server.operations.cups_routes import router as cups_operations_router  # noqa: E402
 from endpoint_server.context.routes import router as context_router  # noqa: E402
 from endpoint_server.device_binding.routes import router as device_binding_router  # noqa: E402
 from endpoint_contracts.device_binding import (  # noqa: E402
@@ -101,6 +102,9 @@ from endpoint_server.updates.admin_routes import router as updates_admin_router 
 
 
 _SERVICE_OPERATION_PATHS = (
+    "/api/v1/devices/{device_id}/cups/queue-configurations",
+    "/api/v1/devices/{device_id}/cups/test-pages",
+    "/api/v1/cups-operations/{operation_id}",
     "/api/v1/devices/{device_id}/modules",
     "/api/v1/devices/{device_id}",
     "/api/v1/devices/{device_id}/capabilities",
@@ -800,6 +804,7 @@ def _service_operation_openapi() -> dict[str, object]:
     from endpoint_server.installation_lifecycle.routes import router as installation_router
     application.include_router(installation_router)
     application.include_router(operations_router)
+    application.include_router(cups_operations_router)
     application.include_router(modules_router)
     application.include_router(device_modules_router)
     application.include_router(module_capability_catalog_router)
