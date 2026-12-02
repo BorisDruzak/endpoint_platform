@@ -2725,10 +2725,41 @@ paths:
       responses:
         "200":
           description: "Successful Response"
+          headers:
+            X-Endpoint-Setup-Observer-Tls:
+              description: "Availability of the independent Setup Observer TLS diagnostic route"
+              schema:
+                type: "string"
+                enum:
+                  - "1"
           content:
             "application/json":
               schema:
                 "$ref": "#/components/schemas/SupportPolicy"
+      security:
+        -
+          SupportBearer: []
+  "/agent/v1/support-access/setup-observer-tls":
+    post:
+      tags:
+        - "agent-support-access"
+      summary: "Observer Tls"
+      operationId: "observer_tls_agent_v1_support_access_setup_observer_tls_post"
+      requestBody:
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/SetupObserverTlsDiagnosticV1"
+        required: true
+      responses:
+        "204":
+          description: "Successful Response"
+        "422":
+          description: "Validation Error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
       security:
         -
           SupportBearer: []
@@ -14198,6 +14229,31 @@ components:
       required:
         - "interactive_session_present"
       title: "SessionSectionsV1"
+    SetupObserverTlsDiagnosticV1:
+      properties:
+        client_version:
+          type: "string"
+          maxLength: 17
+          pattern: "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+          title: "Client Version"
+        safe_code:
+          type: "string"
+          enum:
+            - "default_os_tls_required"
+            - "endpoint_tls_trust_failed"
+            - "endpoint_tls_handshake_failed"
+          title: "Safe Code"
+        observed_at:
+          type: "string"
+          format: "date-time"
+          title: "Observed At"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "client_version"
+        - "safe_code"
+        - "observed_at"
+      title: "SetupObserverTlsDiagnosticV1"
     SoftwareFactV1:
       properties:
         name:

@@ -20,6 +20,8 @@ SupportServicingReason = Literal['worker_lock_missing', 'worker_lock_held', 'wor
     'servicing_host_not_settled', 'servicing_boot_unverified', 'servicing_reboot_not_observed',
     'servicing_capabilities_unexpected']
 SERVICING_PREREQUISITE_REASONS = frozenset(get_args(SupportServicingReason))
+SETUP_OBSERVER_TLS_HEADER = 'X-Endpoint-Setup-Observer-Tls'
+SetupObserverTlsCode = Literal['default_os_tls_required', 'endpoint_tls_trust_failed', 'endpoint_tls_handshake_failed']
 QUALIFIED_SETUP_CLIENT_VERSIONS = ('1.0.5', QUALIFIED_SETUP_CLIENT_VERSION, '1.0.7', '1.0.8', '1.0.11', '1.0.13', *PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS)
 LEGACY_SETUP_CLIENT_VERSION = '1.0.4'
 ACTIVE_SETUP_PHASES = ('assigned', 'downloading', 'verified', 'installing', 'verifying', 'recovery_required')
@@ -226,6 +228,12 @@ class SetupSupportInstallResultV1(ContractModelV1):
         if self.installed and self.reason is not None:
             raise ValueError('an installed result has no servicing hold')
         return self
+
+
+class SetupObserverTlsDiagnosticV1(ContractModelV1):
+    client_version: Annotated[WindowsVersion, Field(max_length=17)]
+    safe_code: SetupObserverTlsCode
+    observed_at: AwareDatetime
 
 
 class SetupAssignmentRequestV1(ContractModelV1):

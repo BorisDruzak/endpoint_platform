@@ -237,6 +237,20 @@ it('shows a Support servicing result separately from a ready Setup Observer', as
   expect(screen.getByText(/Core 3.2.295 .* клиент готов/)).toBeTruthy()
 })
 
+it('shows a verified TLS diagnostic received without a Setup hello', async () => {
+  fixtures()
+  const implementation = vi.mocked(request).getMockImplementation()!
+  const observed = '2026-12-02T12:42:07.251Z'
+  vi.mocked(request).mockImplementation((path, options) => path.endsWith('/devices/device')
+    ? Promise.resolve({ client: null, data: [],
+      observer_tls: { client_version: '1.0.17', safe_code: 'endpoint_tls_trust_failed', observed_at: observed } })
+    : implementation(path, options))
+  render(<FullSetupPage canWrite={false} initialDevice="device" revision={0} />)
+  const advisory = await screen.findByText(/Setup Observer не подтвердил сертификат сервера/)
+  expect(advisory.closest('[role="status"]')?.querySelector('time')?.dateTime).toBe(observed)
+  expect(screen.getByText('Обновления полным Setup ещё не назначены.')).toBeTruthy()
+})
+
 it.each([
   ['без хеша MSI', { source_msi_sha256: null }],
   ['без Core', { source_core_version: null }],

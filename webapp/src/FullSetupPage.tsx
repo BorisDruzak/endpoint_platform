@@ -35,6 +35,12 @@ type State = {
   client: Client | null
   data: Job[]
   support_setup?: { installed: boolean; reason: string | null; observed_at: string } | null
+  observer_tls?: { client_version: string; safe_code: string; observed_at: string } | null
+}
+const observerTlsReasons: Record<string, string> = {
+  default_os_tls_required: 'Setup Observer не смог включить штатную проверку TLS Windows.',
+  endpoint_tls_trust_failed: 'Setup Observer не подтвердил сертификат сервера.',
+  endpoint_tls_handshake_failed: 'Setup Observer не смог согласовать защищённое соединение с сервером.',
 }
 const supportServicingReasons: Record<string, string> = {
   worker_lock_missing: 'Отсутствует блокировка прежнего процесса обслуживания OpenSSH.',
@@ -161,6 +167,10 @@ export function FullSetupPage({ canWrite, initialDevice = '', revision }: { canW
       {state?.client?.safe_code === 'local_native_outcome_unconfirmed' && <p role="status">
         Локальная установка Setup требует внимания. Результат MSI не подтверждён.
         {' '}Последнее наблюдение <time dateTime={state.client.last_seen_at}>{new Date(state.client.last_seen_at).toLocaleString('ru-RU')}</time>.
+      </p>}
+      {state?.observer_tls && <p role="status">
+        {observerTlsReasons[state.observer_tls.safe_code] ?? 'Setup Observer сообщил об ошибке TLS.'}
+        {' '}Версия {state.observer_tls.client_version}. Наблюдение от <time dateTime={state.observer_tls.observed_at}>{new Date(state.observer_tls.observed_at).toLocaleString('ru-RU')}</time>.
       </p>}
       {state?.support_setup?.installed === false && <p role="status">
         {supportServicingReasons[state.support_setup.reason ?? ''] ?? 'Windows Setup сообщает, что для Support требуется восстановление OpenSSH.'}

@@ -480,6 +480,23 @@ def test_generated_openapi_has_only_resolvable_local_references(tmp_path: Path) 
         assert _resolve_json_pointer(openapi, reference) is not None
 
 
+def test_windows_support_tls_diagnostic_publishes_bearer_and_negotiation(tmp_path: Path) -> None:
+    openapi = yaml.safe_load(
+        render_artifacts(tmp_path)[Path("contracts/openapi/endpoint-platform-v1.yaml")]
+    )
+    base = "/agent/v1/support-access"
+    paths = openapi["paths"]
+    policy_headers = paths[base + "/policy"]["get"]["responses"]["200"]["headers"]
+    assert policy_headers["X-Endpoint-Setup-Observer-Tls"]["schema"]["enum"] == ["1"]
+    diagnostic = paths[base + "/setup-observer-tls"]["post"]
+    assert diagnostic["security"] == [{"SupportBearer": []}]
+    assert "204" in diagnostic["responses"]
+    schema_ref = diagnostic["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+    schema = _resolve_json_pointer(openapi, schema_ref)
+    assert schema["additionalProperties"] is False
+    assert set(schema["required"]) == {"client_version", "safe_code", "observed_at"}
+
+
 def test_public_browser_release_contract_matches_fixed_runtime_routes(tmp_path: Path) -> None:
     openapi = yaml.safe_load(
         render_artifacts(tmp_path)[Path("contracts/openapi/endpoint-platform-v1.yaml")]

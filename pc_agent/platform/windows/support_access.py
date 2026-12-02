@@ -267,20 +267,23 @@ class SupportHTTPClient:
             raise ValueError('invalid_support_credential')
         self._token = token
         self._bootstrap = bootstrap
+        self.observer_tls_supported = False
+        self._last_observer_diagnostic = None
 
     def request(self, suffix: str, body=None):
         import http.client
         import json
         import ssl
         registration = suffix in {'register', 'register-accepted-upgrade'}
-        if not registration and suffix not in {'policy', 'status', 'unregister'}:
+        if not registration and suffix not in {'policy', 'status', 'unregister', 'setup-observer-tls'}:
             raise ValueError('invalid_support_operation')
         if self._bootstrap != registration:
             raise ValueError('invalid_support_authority')
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_verify_locations(cafile=str(self.ca_file))
-        connection = http.client.HTTPSConnection(self.host, self.port, context=context, timeout=8)
+        timeout = 2 if suffix == 'setup-observer-tls' else 8
+        connection = http.client.HTTPSConnection(self.host, self.port, context=context, timeout=timeout)
         try:
             encoded = json.dumps(body).encode() if body is not None else None
             connection.request('POST' if encoded is not None else 'GET',
@@ -288,7 +291,7 @@ class SupportHTTPClient:
                 headers={'Authorization': 'Bearer '+self._token, 'Content-Type':'application/json'})
             response = connection.getresponse()
             raw = response.read(65537)
-            if suffix == 'unregister' and response.status == 204:
+            if suffix in {'unregister', 'setup-observer-tls'} and response.status == 204:
                 return {}
             if response.status != 200:
                 marker=None
@@ -304,6 +307,9 @@ class SupportHTTPClient:
             value = json.loads(raw)
             if not isinstance(value, dict):
                 raise ValueError('invalid_support_response')
+            if suffix == 'policy':
+                from endpoint_contracts.setup_updates import SETUP_OBSERVER_TLS_HEADER
+                self.observer_tls_supported = response.getheader(SETUP_OBSERVER_TLS_HEADER) == '1'
             return value
         finally:
             connection.close()
@@ -325,6 +331,20 @@ class SupportHTTPClient:
     def status(self, *, connected: bool, error: str | None):
         return self.request('status', dict(installed=True, tunnel_connected=connected,last_error_code=error,
             component_version=COMPONENT_VERSION))
+
+    def report_observer_tls(self, diagnostic):
+        from datetime import timedelta
+
+        if not self.observer_tls_supported or diagnostic is None:
+            return
+        previous = self._last_observer_diagnostic
+        if previous is not None:
+            elapsed = diagnostic.observed_at - previous.observed_at
+            unchanged = (diagnostic.safe_code, diagnostic.client_version) == (previous.safe_code, previous.client_version)
+            if elapsed <= timedelta(0) or (unchanged and elapsed < timedelta(minutes=10)):
+                return
+        self.request('setup-observer-tls', diagnostic.model_dump(mode='json'))
+        self._last_observer_diagnostic = diagnostic
 
 
 def install_support_access(data_root: Path, install_root: Path, *, origin: str,

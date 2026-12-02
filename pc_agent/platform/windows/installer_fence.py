@@ -119,7 +119,7 @@ def validate_fence(payload):
         raise ValueError("UPDATE_STATE_INVALID") from error
 
 
-def assert_state_security(path: Path, *, secret: bool = False) -> None:
+def assert_state_security(path: Path, *, secret: bool = False, allow_inherited: bool = False) -> None:
     reject_reparse_ancestors(path)
     if os.name != "nt":
         details = path.stat()
@@ -132,7 +132,8 @@ def assert_state_security(path: Path, *, secret: bool = False) -> None:
         win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION)
     dacl, owner = descriptor.GetSecurityDescriptorDacl(), descriptor.GetSecurityDescriptorOwner()
     if (owner is None or win32security.ConvertSidToStringSid(owner) not in _ADMINS
-        or dacl is None or not descriptor.GetSecurityDescriptorControl()[0] & win32security.SE_DACL_PROTECTED):
+        or dacl is None or (not allow_inherited
+                          and not descriptor.GetSecurityDescriptorControl()[0] & win32security.SE_DACL_PROTECTED)):
         raise ValueError("UPDATE_STATE_INVALID")
     seen = set()
     for index in range(dacl.GetAceCount()):

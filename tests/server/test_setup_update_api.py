@@ -41,6 +41,52 @@ async def boundary(db, state):
     return app, token
 
 
+async def test_independent_support_can_report_tls_failure_before_observer_hello(db, state):
+    from sqlalchemy import func, select
+    from endpoint_contracts.support_access import SupportRegistration
+    from endpoint_server.auth.admin_sessions import require_admin
+    from endpoint_server.db.models import AuditEvent
+    from endpoint_server.support_access.service import register, support_token
+    from tests.contracts.test_support_access import key
+    from tests.server.test_update_admin_api import _principal
+
+    app, core_token = await boundary(db, state)
+    app.dependency_overrides[require_admin] = lambda: _principal([])
+    device, *_ = state
+    credential = await db.scalar(select(DeviceCredential).where(DeviceCredential.device_id == device.id))
+    support = await register(db, device.id, credential.id, SupportRegistration(
+        tunnel_public_key=key(), host_public_key=key(2), component_version='1.1.14'))
+    token = support_token(support, app.state.settings.device_token_pepper)
+    await db.commit()
+    now = datetime.now(UTC)
+    diagnostic = {
+        'client_version': '1.0.17', 'safe_code': 'endpoint_tls_trust_failed',
+        'observed_at': (now - timedelta(seconds=2)).isoformat(),
+    }
+    agent_path = '/agent/v1/support-access'
+    path = agent_path + '/setup-observer-tls'
+    transport = httpx.ASGITransport(app=app, client=('127.0.0.1', 12345))
+    async with httpx.AsyncClient(transport=transport, base_url='https://endpoint.sosnadmin.local') as client:
+        auth = {'Authorization': 'Bearer ' + token}
+        assert (await client.get(agent_path+'/policy', headers=auth)).headers['X-Endpoint-Setup-Observer-Tls'] == '1'
+        assert (await client.post(path, headers={'Authorization': 'Bearer '+core_token}, json=diagnostic)).status_code == 401
+        assert (await client.post(path, headers=auth, json=dict(diagnostic, device_id=str(uuid4())))).status_code == 422
+        assert (await client.post(path, headers=auth, json=dict(diagnostic, safe_code='artifact_file_busy'))).status_code == 422
+        for _ in range(2):
+            assert (await client.post(path, headers=auth, json=diagnostic)).status_code == 204
+        summary = f'/api/admin/setup-updates/devices/{device.id}'
+        current = (await client.get(summary)).json()
+        assert current['observer_tls']['safe_code'] == 'endpoint_tls_trust_failed'
+        assert current['client']['client_version'] == '1.0.4'
+        assert current['data'] == []
+        assert await db.scalar(select(func.count()).select_from(AuditEvent).where(
+            AuditEvent.action == 'setup_updates.observer_tls')) == 1
+        await record_presence(db, device.id, dict(client_version='1.0.17', ready=True,
+                                                 foundation_version='3.2.156', core_version='3.2.156'), now=now)
+        await db.commit()
+        assert (await client.get(summary)).json()['observer_tls'] is None
+
+
 @pytest.mark.parametrize('condition', ['edition', 'build', 'expired', 'missing', 'stale', 'manual', 'started',
                                         'legacy_106', 'legacy_113', 'lost_start_ack_core_drift', 'digest',
                                         'manual_exact', 'manual_digest', 'manual_core'])

@@ -24,7 +24,7 @@ from .preparation import request_setup, cancel_preparation
 from .lab_source import issue_challenge, require_native_start, submit_witness
 from .service import (WINDOWS_PROFILE_QUALIFICATION_CHANGED, SetupConflict, register_release, assign_setup, cancel_assignment,
                       record_presence, record_progress, release_manifest, qualified_presence,
-                      latest_support_install_result, record_support_install_result)
+                      latest_observer_tls, latest_support_install_result, record_support_install_result)
 
 admin_router = APIRouter(prefix='/api/admin/setup-updates', tags=['admin-setup-updates'])
 agent_router = APIRouter(prefix='/agent/v1/setup-updates', tags=['agent-setup-updates'])
@@ -103,7 +103,9 @@ async def device_updates(device_id: UUID, request: Request,
             'client_version', 'foundation_version', 'core_version', 'ready', 'safe_code', 'last_seen_at',
             'windows_edition', 'windows_build')},
             'data': [assignment_data(row) for row in preps + list(jobs)],
-            'support_setup': await latest_support_install_result(session, device_id)}
+            'support_setup': await latest_support_install_result(session, device_id),
+            'observer_tls': await latest_observer_tls(session, device_id,
+                after=presence.last_seen_at if presence is not None else None)}
 
 
 @admin_router.post('/assignments', status_code=201)

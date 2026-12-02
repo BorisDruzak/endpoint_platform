@@ -848,6 +848,7 @@ def _service_operation_openapi() -> dict[str, object]:
                          "/api/v1/device-binding/challenges", "/api/v1/device-binding/challenges/redeem",
                          '/agent/v1/installation-events','/agent/v1/support-access/register',
                          '/agent/v1/support-access/register-accepted-upgrade','/agent/v1/support-access/policy',
+                         '/agent/v1/support-access/setup-observer-tls',
                          '/agent/v1/support-access/status','/agent/v1/support-access/unregister')
         },
         "components": generated["components"],

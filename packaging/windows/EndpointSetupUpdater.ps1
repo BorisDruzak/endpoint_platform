@@ -280,6 +280,27 @@ function Assert-FullSetupSource($p,$release){
  return $p.eligibility
 }
 
+function Initialize-ObserverTls {
+ if($null -ne [Net.ServicePointManager]::ServerCertificateValidationCallback){throw 'default_os_tls_required'}
+ $protocolName='SystemDefault'
+ $windows='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+ if((Get-ItemPropertyValue -LiteralPath $windows -Name CurrentBuild -ErrorAction SilentlyContinue) -ceq '14393' -and
+    (Get-ItemPropertyValue -LiteralPath $windows -Name EditionID -ErrorAction SilentlyContinue) -ceq 'EnterpriseS'){
+  $framework='HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full'
+  if((Get-ItemPropertyValue -LiteralPath $framework -Name Release -ErrorAction SilentlyContinue) -eq 394802){
+   # On this 1607/.NET 4.6.2 profile a SystemDefault HTTPS request fails with
+   # E_INVALIDARG. TLS 1.2 uses Schannel policy and standard certificate validation.
+   $protocolName='Tls12'
+  }
+ }
+ if(![Enum]::IsDefined([Net.SecurityProtocolType],$protocolName)){throw 'default_os_tls_required'}
+ $protocol=[Enum]::Parse([Net.SecurityProtocolType],$protocolName)
+ try{
+  if([Net.ServicePointManager]::SecurityProtocol -ne $protocol){
+   [Net.ServicePointManager]::SecurityProtocol=$protocol
+  }
+ }catch{throw 'default_os_tls_required'}
+}
 function Initialize-EndpointClient {
  foreach($name in @('device-credential','enrollment-identity.json','endpoint-ca.crt')){Assert-PrivateLeaf (Join-Path $script:AgentData $name)}
  $identity=Read-BoundedJson (Join-Path $script:AgentData 'enrollment-identity.json') 65536
@@ -292,7 +313,7 @@ function Initialize-EndpointClient {
   if($origin -cnotin @('https://endpoint.sosnadmin.local','https://endpoint-staging.sosnadmin.local')){throw 'endpoint_origin_differs'}
   $script:Origin=$origin
  }
- if([Net.ServicePointManager]::SecurityProtocol -ne [Net.SecurityProtocolType]::SystemDefault -or $null -ne [Net.ServicePointManager]::ServerCertificateValidationCallback){throw 'default_os_tls_required'}
+ Initialize-ObserverTls
  $raw=[IO.File]::ReadAllBytes((Join-Path $script:AgentData 'device-credential'))
  try{$script:Credential=[Text.Encoding]::ASCII.GetString($raw).TrimEnd([char[]]"`r`n");if($script:Credential -cnotmatch '^[A-Za-z0-9_-]{43}$'){throw 'device_credential_invalid'}}finally{[Array]::Clear($raw,0,$raw.Length)}
  Add-Type -AssemblyName System.Net.Http
@@ -1726,7 +1747,11 @@ function Get-PermanentFailureCode([string]$message){
 }
 function Get-LocalFailureCode([Exception]$error){
  for($cause=$error;$null -ne $cause;$cause=$cause.InnerException){
-  if($cause.Message -ceq 'artifact_file_busy'){return $cause.Message}
+  if($cause.Message -cin @('default_os_tls_required','artifact_file_busy')){return $cause.Message}
+  if($cause -is [Net.WebException]){
+   if($cause.Status -eq [Net.WebExceptionStatus]::TrustFailure){return 'endpoint_tls_trust_failed'}
+   if($cause.Status -eq [Net.WebExceptionStatus]::SecureChannelFailure){return 'endpoint_tls_handshake_failed'}
+  }
  }
  return 'client_run_failed'
 }

@@ -63,6 +63,101 @@ if([IO.File]::ReadAllText($file) -cne 'test payload'){throw 'protected cache was
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell5.1 TLS exception types')
+@pytest.mark.parametrize(('profile', 'expected'), [
+    ('modern', 'SystemDefault'),
+    ('legacy', 'Tls12'),
+    ('legacy_new_framework', 'SystemDefault'),
+    ('different_edition', 'SystemDefault'),
+    ('unknown_framework', 'SystemDefault'),
+    ('legacy_custom_validation', 'reject'),
+])
+def test_observer_selects_tls_without_overriding_certificate_validation(tmp_path, profile, expected):
+    harness = tmp_path / 'system-tls.ps1'
+    harness.write_text(r'''
+param($Script,$Profile,$Expected)
+$ErrorActionPreference='Stop'
+$tokens=$null;$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($Script,[ref]$tokens,[ref]$errors)
+foreach($function in $ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)){
+    Invoke-Expression $function.Extent.Text
+}
+function Get-ItemPropertyValue([string]$LiteralPath,[string]$Name,[string]$ErrorAction){
+    if($Name -ceq 'CurrentBuild'){
+        if($Profile -ceq 'modern'){return '26100'}
+        return '14393'
+    }
+    if($Name -ceq 'EditionID'){
+        if($Profile -ceq 'different_edition'){return 'EnterpriseSEval'}
+        return 'EnterpriseS'
+    }
+    if($Name -ceq 'Release'){
+        if($Profile -ceq 'legacy_new_framework'){return 528049}
+        if($Profile -ceq 'unknown_framework'){return $null}
+        return 394802
+    }
+    throw 'unexpected registry property'
+}
+[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls
+if($Expected -ceq 'reject'){
+    [Net.ServicePointManager]::ServerCertificateValidationCallback={ $false }
+    $failure=$null
+    try {Initialize-ObserverTls}catch{$failure=$_.Exception.Message}
+    if($failure -cne 'default_os_tls_required' -or
+       [Net.ServicePointManager]::SecurityProtocol -ne [Net.SecurityProtocolType]::Tls -or
+       $null -eq [Net.ServicePointManager]::ServerCertificateValidationCallback){throw 'custom validation was accepted or overwritten'}
+}else{
+    Initialize-ObserverTls
+    if([Net.ServicePointManager]::SecurityProtocol.ToString() -cne $Expected -or
+       $null -ne [Net.ServicePointManager]::ServerCertificateValidationCallback){throw 'unexpected Observer TLS policy'}
+}
+''', encoding='ascii')
+    result = subprocess.run(
+        ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(harness),
+         str(SCRIPT), profile, expected],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell5.1 TLS exception types')
+@pytest.mark.parametrize(('case', 'expected'), [
+    ('os_default', 'default_os_tls_required'),
+    ('trust', 'endpoint_tls_trust_failed'),
+    ('handshake', 'endpoint_tls_handshake_failed'),
+    ('dns', 'client_run_failed'),
+    ('unexpected', 'client_run_failed'),
+])
+def test_observer_records_bounded_tls_reason_without_assignment_failure(tmp_path, case, expected):
+    harness = tmp_path / 'tls-error.ps1'
+    harness.write_text(r'''
+param($Script,$Case,$Expected)
+$ErrorActionPreference='Stop';$tokens=$null;$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($Script,[ref]$tokens,[ref]$errors)
+if($errors.Count){throw 'source parse failed'}
+foreach($function in $ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)){
+    Invoke-Expression $function.Extent.Text
+}
+$exception=switch($Case){
+    'os_default' {[InvalidOperationException]::new('default_os_tls_required')}
+    'trust' {[Net.WebException]::new('diagnostic detail', [Net.WebExceptionStatus]::TrustFailure)}
+    'handshake' {[Net.WebException]::new('diagnostic detail', [Net.WebExceptionStatus]::SecureChannelFailure)}
+    'dns' {[Net.WebException]::new('diagnostic detail', [Net.WebExceptionStatus]::NameResolutionFailure)}
+    'unexpected' {[InvalidOperationException]::new('diagnostic detail')}
+}
+$wrapped=[InvalidOperationException]::new('request failed', $exception)
+$code=Get-LocalFailureCode $wrapped
+if($code -cne $Expected){throw "unexpected status: $code"}
+if(Get-PermanentFailureCode $code){throw 'reported an assignment failure for a local diagnostic'}
+''', encoding='ascii')
+    result = subprocess.run(
+        ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(harness),
+         str(SCRIPT), case, expected],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell5.1 audit correlation')
 def test_observer_reports_only_bounded_support_receipts_and_deduplicates(tmp_path):
     harness = tmp_path / 'support-report.ps1'
