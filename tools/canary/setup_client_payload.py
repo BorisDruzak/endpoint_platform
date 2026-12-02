@@ -8,10 +8,11 @@ from pathlib import Path
 import re
 
 
-# Observer 1.0.13 shipped with Setup 3.2.245. The installed version directory
-# is immutable, including the Authenticode signature and timestamp.
+# An installed Observer version is immutable, including its signature and timestamp.
+# The hashes below come from the signed Setup releases that shipped those bytes.
 _CANONICAL_SHIPPED_CLIENTS = {
-    '1.0.13': 'b504a8fb96ead642262494b53327c0c5a01da49a0285d9190c0364da72e399aa',
+    '1.0.13': 'b504a8fb96ead642262494b53327c0c5a01da49a0285d9190c0364da72e399aa',  # Setup 3.2.245
+    '1.0.17': '32ed8130d15a2f83cba03e2a6094de2fed3c9126f74e55acfd18c6b2f59ab2f3',  # Setup 3.2.295
 }
 
 

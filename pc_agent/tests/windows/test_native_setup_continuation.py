@@ -1425,12 +1425,13 @@ def test_native_companion_launch_uses_execution_proof(accepted_candidate_grant, 
     continuation.execute_native_continuation(client, paths)
     assert options == [{'allow_execution_metadata': True}]
 
-def test_native_helper_packaging_refuses_resigned_shipped_observer(tmp_path):
+@pytest.mark.parametrize('version', ['1.0.13', '1.0.17'])
+def test_native_helper_packaging_refuses_resigned_shipped_observer(tmp_path, version):
     from tools.canary.setup_client_payload import signed_setup_client_payload
 
     source = tmp_path/'packaging/windows/EndpointSetupUpdater.ps1'
     source.parent.mkdir(parents=True)
-    body = "$script:ClientVersion='1.0.13'\nsource"
+    body = f"$script:ClientVersion='{version}'\nsource"
     source.write_text(body, encoding='utf-8')
     signed = tmp_path/'EndpointSetupUpdater.ps1'
     signed.write_text(body + '\n# SIG # Begin signature block\n# replacement signature\n'
