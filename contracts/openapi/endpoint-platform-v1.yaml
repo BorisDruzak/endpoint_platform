@@ -2763,6 +2763,30 @@ paths:
       security:
         -
           SupportBearer: []
+  "/agent/v1/setup-updates/support-install-result":
+    post:
+      tags:
+        - "agent-setup-updates"
+      summary: "Support Install Result"
+      operationId: "support_install_result_agent_v1_setup_updates_support_install_result_post"
+      requestBody:
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/SetupSupportInstallResultV1"
+        required: true
+      responses:
+        "204":
+          description: "Successful Response"
+        "422":
+          description: "Validation Error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+      security:
+        -
+          AgentBearer: []
   "/agent/v1/support-access/status":
     post:
       tags:
@@ -14254,6 +14278,36 @@ components:
         - "safe_code"
         - "observed_at"
       title: "SetupObserverTlsDiagnosticV1"
+    SetupSupportInstallResultV1:
+      properties:
+        installed:
+          type: "boolean"
+          title: "Installed"
+        reason:
+          anyOf:
+            -
+              type: "string"
+              enum:
+                - "worker_lock_missing"
+                - "worker_lock_held"
+                - "worker_completion_missing"
+                - "servicing_host_not_settled"
+                - "servicing_boot_unverified"
+                - "servicing_reboot_not_observed"
+                - "servicing_capabilities_unexpected"
+            -
+              type: "null"
+          title: "Reason"
+        observed_at:
+          type: "string"
+          format: "date-time"
+          title: "Observed At"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "installed"
+        - "observed_at"
+      title: "SetupSupportInstallResultV1"
     SoftwareFactV1:
       properties:
         name:

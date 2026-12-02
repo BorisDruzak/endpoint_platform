@@ -351,6 +351,8 @@ under both locks and preserves the original receipt beside a recovery audit.
 The audit keeps CBS completion and the old helper result distinct. Setup
 Observer can relay the protected optional Support result through its existing
 authenticated origin, independently of native setup progress.
+The [Endpoint Platform v1 contract](../../contracts/openapi/endpoint-platform-v1.yaml)
+publishes `POST /agent/v1/setup-updates/support-install-result` with device bearer authentication.
 `setup_observer_tls_status.py` reads the protected Observer status for the
 independent Support service. Only an allowlisted TLS authentication reason,
 version and time enter the negotiated HTTPS request. Full Setup diagnostics

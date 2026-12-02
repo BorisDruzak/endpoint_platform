@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
+from fastapi.openapi.utils import get_openapi
+from fastapi.routing import APIRoute
 from pydantic import BaseModel
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -812,7 +814,16 @@ def _service_operation_openapi() -> dict[str, object]:
     application.include_router(context_router)
     application.include_router(device_binding_router)
     application.include_router(browser_sensor_public_router)
-    generated = application.openapi()
+    from endpoint_server.setup_updates.routes import agent_router as setup_agent_router, support_install_result
+
+    support_result_route, = (
+        route for route in setup_agent_router.routes
+        if isinstance(route, APIRoute) and route.endpoint is support_install_result
+    )
+    generated = get_openapi(
+        title=application.title, version=application.version,
+        routes=[*application.routes, support_result_route],
+    )
     # Admin sessions are authenticated from Request by the shared dependency,
     # so explicitly publish the same cookie/CSRF boundary as other Console APIs.
     generated['components'].setdefault('securitySchemes',{})['LinuxSupportAdminCookie']={
@@ -848,7 +859,7 @@ def _service_operation_openapi() -> dict[str, object]:
                          "/api/v1/device-binding/challenges", "/api/v1/device-binding/challenges/redeem",
                          '/agent/v1/installation-events','/agent/v1/support-access/register',
                          '/agent/v1/support-access/register-accepted-upgrade','/agent/v1/support-access/policy',
-                         '/agent/v1/support-access/setup-observer-tls',
+                         '/agent/v1/support-access/setup-observer-tls', support_result_route.path,
                          '/agent/v1/support-access/status','/agent/v1/support-access/unregister')
         },
         "components": generated["components"],

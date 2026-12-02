@@ -497,6 +497,20 @@ def test_windows_support_tls_diagnostic_publishes_bearer_and_negotiation(tmp_pat
     assert set(schema["required"]) == {"client_version", "safe_code", "observed_at"}
 
 
+def test_windows_support_install_result_publishes_device_bearer_and_schema(tmp_path: Path) -> None:
+    openapi = yaml.safe_load(
+        render_artifacts(tmp_path)[Path("contracts/openapi/endpoint-platform-v1.yaml")]
+    )
+    diagnostic = openapi["paths"]["/agent/v1/setup-updates/support-install-result"]["post"]
+    assert diagnostic["security"] == [{"AgentBearer": []}]
+    assert "204" in diagnostic["responses"]
+    schema_ref = diagnostic["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+    schema = _resolve_json_pointer(openapi, schema_ref)
+    assert schema["additionalProperties"] is False
+    assert set(schema["required"]) == {"installed", "observed_at"}
+    assert set(schema["properties"]) == {"installed", "observed_at", "reason"}
+
+
 def test_public_browser_release_contract_matches_fixed_runtime_routes(tmp_path: Path) -> None:
     openapi = yaml.safe_load(
         render_artifacts(tmp_path)[Path("contracts/openapi/endpoint-platform-v1.yaml")]
