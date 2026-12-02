@@ -2824,6 +2824,39 @@
           "if": {
             "properties": {
               "capability": {
+                "const": "peripheral.summary"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "audio",
+                      "camera",
+                      "display",
+                      "imaging",
+                      "usb"
+                    ],
+                    "title": "Kind",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "capability": {
                 "const": "printer.cups.queue.configure"
               }
             }
@@ -2977,7 +3010,8 @@
                 "filesystem.file_metadata",
                 "eventlog.query",
                 "eventlog.recent_errors",
-                "https.head"
+                "https.head",
+                "peripheral.summary"
               ],
               "type": "string"
             },

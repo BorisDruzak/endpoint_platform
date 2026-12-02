@@ -59,6 +59,17 @@ Migration `0059_https_head_steps` follows the Windows Setup profile
 migration on the production branch and permits persisted HTTPS steps.
 Published recipes and the negotiated runtime capability are required for use.
 
+`peripheral.summary` accepts a literal class of local devices. Windows reports
+present PnP devices and the count with configuration errors when available.
+Linux reports enumerated ALSA, V4L2, DRM or USB entries for the selected class.
+The imaging class covers Windows Image devices or Linux USB still-image
+interfaces. The result contains counts and the source. It cannot establish
+application permissions, signal quality or operation of a specific scanner.
+The catalog exposes the descriptor with `include_peripheral_summary=true`.
+Execution requires an announced capability and
+`ENDPOINT_PERIPHERAL_PRIMITIVES_ENABLED=true`. Migration
+`0060_peripheral_summary_steps` extends the existing step constraint.
+
 The following executable IDs are implemented. `W` and `ALT` denote runtime
 implementations covered by platform tests; ALT live acceptance remains a
 separate deployment gate. Feature flags for all new groups start disabled.

@@ -411,7 +411,8 @@
             "filesystem.file_metadata",
             "eventlog.query",
             "eventlog.recent_errors",
-            "https.head"
+            "https.head",
+            "peripheral.summary"
           ],
           "type": "string"
         },

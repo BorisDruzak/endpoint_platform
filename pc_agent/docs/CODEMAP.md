@@ -27,6 +27,10 @@ explicitly allowed CIDR for private destinations. The socket connects to a
 validated IP and TLS verifies the configured hostname against OS trust. It
 reports the TLS stage and the HTTP status from `HEAD /`.
 
+`primitives/peripheral.py` projects local PnP or sysfs inventory as device
+counts. Windows can also report the number of devices with configuration
+errors. The probe reads inventory only and returns no device identifiers.
+
 Windows inventory-directed Setup and its provisioner use
 `core/device_fingerprint.collect_windows_inventory_fingerprint`. The original
 fingerprint schema is used after successful WMI reads. A failed WMI query gets

@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import Field, StrictBool, StrictInt, StrictStr, model_validator
 
 from .base import ContractModelV1
+from .peripheral_primitives import PeripheralKindV1, PeripheralSummaryParametersV1, PeripheralSummaryResultV1
 from .network_primitives import (
     DnsResolveParametersV1,
     DnsResolveResultV1,
@@ -93,6 +94,7 @@ ModuleCapabilityNameV1 = Literal[
     "eventlog.query",
     "eventlog.recent_errors",
     "https.head",
+    "peripheral.summary",
 ]
 ModuleCapabilityPlatformV1 = Literal["linux_amd64", "windows_amd64"]
 ModuleCapabilityCategoryV1 = Literal["network", "system", "process", "service", "printer", "software", "eventlog", "filesystem"]
@@ -103,6 +105,7 @@ ModuleCapabilityFeatureFlagV1 = Literal[
     "endpoint_system_primitives_enabled",
     "endpoint_process_primitives_enabled",
     "endpoint_printer_primitives_enabled",
+    "endpoint_peripheral_primitives_enabled",
     "endpoint_software_primitives_enabled",
     "endpoint_filesystem_primitives_enabled",
     "endpoint_eventlog_primitives_enabled",
@@ -638,15 +641,31 @@ MODULE_CAPABILITY_REGISTRY: Mapping[ModuleCapabilityNameV1, ModuleCapabilityDesc
             _parameter("timeout_ms", "integer", ("literal",), minimum=100, maximum=5000),
         ),
     ),
+    "peripheral.summary": _descriptor(
+        capability="peripheral.summary",
+        display_name_ru="Наличие периферийных устройств",
+        category="system",
+        parameter_schema_version="peripheral_summary_parameters_v1",
+        result_schema_version="peripheral_summary_result_v1",
+        minimum_agent_version="3.2.205",
+        feature_flag="endpoint_peripheral_primitives_enabled",
+        policy="none",
+        parameter_model=PeripheralSummaryParametersV1,
+        result_model=PeripheralSummaryResultV1,
+        parameters=(_parameter("kind", "enum", ("literal",), enum_values=get_args(PeripheralKindV1)),),
+    ),
 }
 
 
-def module_capability_catalog(*, include_https_head: bool = False) -> ModuleCapabilityCatalogV1:
+def module_capability_catalog(
+    *, include_https_head: bool = False, include_peripheral_summary: bool = False,
+) -> ModuleCapabilityCatalogV1:
     """Return fixed public descriptors in stable authoring order."""
     return ModuleCapabilityCatalogV1(
         schema_version="endpoint_module_capability_catalog_v1",
         items=[entry.metadata for capability, entry in MODULE_CAPABILITY_REGISTRY.items()
-               if include_https_head or capability != "https.head"],
+               if (include_https_head or capability != "https.head")
+               and (include_peripheral_summary or capability != "peripheral.summary")],
     )
 
 

@@ -12,6 +12,18 @@ def test_parameter_descriptor_is_exported_from_the_public_contract_package() -> 
     assert EndpointCapabilityParameterDescriptorV1.__name__ == "EndpointCapabilityParameterDescriptorV1"
 
 
+def test_peripheral_summary_adds_only_a_literal_device_class_to_opted_in_catalog():
+    from endpoint_contracts.capabilities import module_capability_catalog
+
+    baseline = module_capability_catalog()
+    catalog = module_capability_catalog(include_peripheral_summary=True)
+    probe, = [item for item in catalog.items if item.capability == "peripheral.summary"]
+    assert [item for item in catalog.items if item != probe] == baseline.items
+    parameter, = probe.parameters
+    assert (parameter.name, parameter.allowed_sources) == ("kind", ["literal"])
+    assert parameter.enum_values == ["audio", "camera", "display", "imaging", "usb"]
+
+
 def test_https_probe_adds_only_a_literal_hostname_and_fixed_timeout_to_opted_in_catalog():
     from endpoint_contracts.capabilities import module_capability_catalog
 

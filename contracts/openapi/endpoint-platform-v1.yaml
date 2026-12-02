@@ -1014,6 +1014,14 @@ paths:
             default: false
             title: "Include Https Head"
         -
+          name: "include_peripheral_summary"
+          in: "query"
+          required: false
+          schema:
+            type: "boolean"
+            default: false
+            title: "Include Peripheral Summary"
+        -
           name: "X-Correlation-ID"
           in: "header"
           required: true
@@ -3788,6 +3796,7 @@ components:
             - "eventlog.query"
             - "eventlog.recent_errors"
             - "https.head"
+            - "peripheral.summary"
           title: "Capability"
           type: "string"
         parameters:
@@ -4922,6 +4931,7 @@ components:
                 - "eventlog.query"
                 - "eventlog.recent_errors"
                 - "https.head"
+                - "peripheral.summary"
               type: "string"
             -
               enum:
@@ -8100,6 +8110,7 @@ components:
             - "eventlog.query"
             - "eventlog.recent_errors"
             - "https.head"
+            - "peripheral.summary"
           title: "Capability"
           type: "string"
         status:
@@ -8139,6 +8150,7 @@ components:
                   filesystem_path_exists_result_v1: "#/$defs/PathExistsResultV1"
                   https_head_result_v1: "#/$defs/HttpsHeadResultV1"
                   network_ping_result_v1: "#/$defs/NetworkPingResultV1"
+                  peripheral_summary_result_v1: "#/$defs/PeripheralSummaryResultV1"
                   printer_list_result_v1: "#/$defs/PrinterListResultV1"
                   printer_queue_summary_result_v1: "#/$defs/PrinterQueueSummaryResultV1"
                   printer_status_result_v1: "#/$defs/PrinterStatusResultV1"
@@ -8162,6 +8174,8 @@ components:
                   "$ref": "#/components/schemas/ModuleOperationDetailV1__TcpConnectResultV1"
                 -
                   "$ref": "#/components/schemas/ModuleOperationDetailV1__HttpsHeadResultV1"
+                -
+                  "$ref": "#/components/schemas/ModuleOperationDetailV1__PeripheralSummaryResultV1"
                 -
                   "$ref": "#/components/schemas/ModuleOperationDetailV1__RouteGetResultV1"
                 -
@@ -8385,6 +8399,82 @@ components:
         - "status"
         - "collected_at"
       title: "PathExistsResultV1"
+      type: "object"
+    ModuleOperationDetailV1__PeripheralSummaryResultV1:
+      additionalProperties: false
+      properties:
+        schema_version:
+          const: "peripheral_summary_result_v1"
+          title: "Schema Version"
+          type: "string"
+        kind:
+          enum:
+            - "audio"
+            - "camera"
+            - "display"
+            - "imaging"
+            - "usb"
+          title: "Kind"
+          type: "string"
+        status:
+          enum:
+            - "succeeded"
+            - "failed"
+          title: "Status"
+          type: "string"
+        source:
+          anyOf:
+            -
+              enum:
+                - "windows_pnp"
+                - "linux_sysfs"
+              type: "string"
+            -
+              type: "null"
+          default: null
+          title: "Source"
+        detected_count:
+          anyOf:
+            -
+              maximum: 4096
+              minimum: 0
+              type: "integer"
+            -
+              type: "null"
+          default: null
+          title: "Detected Count"
+        problem_count:
+          anyOf:
+            -
+              maximum: 4096
+              minimum: 0
+              type: "integer"
+            -
+              type: "null"
+          default: null
+          title: "Problem Count"
+        error_code:
+          anyOf:
+            -
+              enum:
+                - "peripheral_inventory_failed"
+                - "peripheral_inventory_unavailable"
+              type: "string"
+            -
+              type: "null"
+          default: null
+          title: "Error Code"
+        collected_at:
+          format: "date-time"
+          title: "Collected At"
+          type: "string"
+          "$comment": "model-only UTC normalization: timezone-aware values are normalized to UTC."
+      required:
+        - "schema_version"
+        - "kind"
+        - "status"
+        - "collected_at"
+      title: "PeripheralSummaryResultV1"
       type: "object"
     ModuleOperationDetailV1__PrinterFactV1:
       additionalProperties: false
@@ -9546,6 +9636,7 @@ components:
             - "eventlog.query"
             - "eventlog.recent_errors"
             - "https.head"
+            - "peripheral.summary"
           title: "Capability"
           type: "string"
         parameters:
@@ -9757,6 +9848,7 @@ components:
             - "eventlog.query"
             - "eventlog.recent_errors"
             - "https.head"
+            - "peripheral.summary"
           title: "Capability"
           type: "string"
         display_name_ru:
@@ -9819,6 +9911,7 @@ components:
             - "endpoint_system_primitives_enabled"
             - "endpoint_process_primitives_enabled"
             - "endpoint_printer_primitives_enabled"
+            - "endpoint_peripheral_primitives_enabled"
             - "endpoint_software_primitives_enabled"
             - "endpoint_filesystem_primitives_enabled"
             - "endpoint_eventlog_primitives_enabled"
@@ -10912,6 +11005,7 @@ components:
             - "eventlog.query"
             - "eventlog.recent_errors"
             - "https.head"
+            - "peripheral.summary"
           title: "Capability"
         parameters:
           patternProperties:
@@ -12351,6 +12445,7 @@ components:
             - "eventlog.query"
             - "eventlog.recent_errors"
             - "https.head"
+            - "peripheral.summary"
           title: "Capability"
         display_name_ru:
           type: "string"
@@ -12413,6 +12508,7 @@ components:
             - "endpoint_system_primitives_enabled"
             - "endpoint_process_primitives_enabled"
             - "endpoint_printer_primitives_enabled"
+            - "endpoint_peripheral_primitives_enabled"
             - "endpoint_software_primitives_enabled"
             - "endpoint_filesystem_primitives_enabled"
             - "endpoint_eventlog_primitives_enabled"
@@ -12545,6 +12641,7 @@ components:
             - "eventlog.query"
             - "eventlog.recent_errors"
             - "https.head"
+            - "peripheral.summary"
           title: "Capability"
         status:
           type: "string"
@@ -12580,6 +12677,8 @@ components:
                   "$ref": "#/components/schemas/TcpConnectResultV1"
                 -
                   "$ref": "#/components/schemas/HttpsHeadResultV1"
+                -
+                  "$ref": "#/components/schemas/PeripheralSummaryResultV1"
                 -
                   "$ref": "#/components/schemas/RouteGetResultV1"
                 -
@@ -12628,6 +12727,7 @@ components:
                   filesystem_path_exists_result_v1: "#/components/schemas/PathExistsResultV1"
                   https_head_result_v1: "#/components/schemas/HttpsHeadResultV1"
                   network_ping_result_v1: "#/components/schemas/NetworkPingResultV1"
+                  peripheral_summary_result_v1: "#/components/schemas/PeripheralSummaryResultV1"
                   printer_list_result_v1: "#/components/schemas/PrinterListResultV1"
                   printer_queue_summary_result_v1: "#/components/schemas/PrinterQueueSummaryResultV1"
                   printer_status_result_v1: "#/components/schemas/PrinterStatusResultV1"
@@ -13085,6 +13185,77 @@ components:
       required:
         - "state"
       title: "PendingInventoryInstallationReceipt"
+    PeripheralSummaryResultV1:
+      properties:
+        schema_version:
+          type: "string"
+          const: "peripheral_summary_result_v1"
+          title: "Schema Version"
+        kind:
+          type: "string"
+          enum:
+            - "audio"
+            - "camera"
+            - "display"
+            - "imaging"
+            - "usb"
+          title: "Kind"
+        status:
+          type: "string"
+          enum:
+            - "succeeded"
+            - "failed"
+          title: "Status"
+        source:
+          anyOf:
+            -
+              type: "string"
+              enum:
+                - "windows_pnp"
+                - "linux_sysfs"
+            -
+              type: "null"
+          title: "Source"
+        detected_count:
+          anyOf:
+            -
+              type: "integer"
+              maximum: 4096.0
+              minimum: 0.0
+            -
+              type: "null"
+          title: "Detected Count"
+        problem_count:
+          anyOf:
+            -
+              type: "integer"
+              maximum: 4096.0
+              minimum: 0.0
+            -
+              type: "null"
+          title: "Problem Count"
+        error_code:
+          anyOf:
+            -
+              type: "string"
+              enum:
+                - "peripheral_inventory_failed"
+                - "peripheral_inventory_unavailable"
+            -
+              type: "null"
+          title: "Error Code"
+        collected_at:
+          type: "string"
+          format: "date-time"
+          title: "Collected At"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "schema_version"
+        - "kind"
+        - "status"
+        - "collected_at"
+      title: "PeripheralSummaryResultV1"
     PreEnrollmentRequestStatusV1:
       properties:
         schema_version:

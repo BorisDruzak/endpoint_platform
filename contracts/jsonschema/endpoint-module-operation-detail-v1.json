@@ -596,7 +596,8 @@
             "filesystem.file_metadata",
             "eventlog.query",
             "eventlog.recent_errors",
-            "https.head"
+            "https.head",
+            "peripheral.summary"
           ],
           "title": "Capability",
           "type": "string"
@@ -630,6 +631,7 @@
                   "filesystem_path_exists_result_v1": "#/$defs/PathExistsResultV1",
                   "https_head_result_v1": "#/$defs/HttpsHeadResultV1",
                   "network_ping_result_v1": "#/$defs/NetworkPingResultV1",
+                  "peripheral_summary_result_v1": "#/$defs/PeripheralSummaryResultV1",
                   "printer_list_result_v1": "#/$defs/PrinterListResultV1",
                   "printer_queue_summary_result_v1": "#/$defs/PrinterQueueSummaryResultV1",
                   "printer_status_result_v1": "#/$defs/PrinterStatusResultV1",
@@ -658,6 +660,9 @@
                 },
                 {
                   "$ref": "#/$defs/HttpsHeadResultV1"
+                },
+                {
+                  "$ref": "#/$defs/PeripheralSummaryResultV1"
                 },
                 {
                   "$ref": "#/$defs/RouteGetResultV1"
@@ -981,6 +986,109 @@
         "collected_at"
       ],
       "title": "PathExistsResultV1",
+      "type": "object"
+    },
+    "PeripheralSummaryResultV1": {
+      "additionalProperties": false,
+      "properties": {
+        "collected_at": {
+          "$comment": "model-only UTC normalization: timezone-aware values are normalized to UTC.",
+          "format": "date-time",
+          "title": "Collected At",
+          "type": "string"
+        },
+        "detected_count": {
+          "anyOf": [
+            {
+              "maximum": 4096,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detected Count"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "enum": [
+                "peripheral_inventory_failed",
+                "peripheral_inventory_unavailable"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Code"
+        },
+        "kind": {
+          "enum": [
+            "audio",
+            "camera",
+            "display",
+            "imaging",
+            "usb"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "problem_count": {
+          "anyOf": [
+            {
+              "maximum": 4096,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Problem Count"
+        },
+        "schema_version": {
+          "const": "peripheral_summary_result_v1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "enum": [
+                "windows_pnp",
+                "linux_sysfs"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "status": {
+          "enum": [
+            "succeeded",
+            "failed"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "kind",
+        "status",
+        "collected_at"
+      ],
+      "title": "PeripheralSummaryResultV1",
       "type": "object"
     },
     "PrinterFactV1": {

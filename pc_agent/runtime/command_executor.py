@@ -52,6 +52,7 @@ BUILTIN_ENDPOINT_CAPABILITIES = {
     "network.ping": _execute_network_capability,
     "tcp.connect": _execute_network_capability,
     "https.head": _execute_network_capability,
+    "peripheral.summary": _execute_read_only_capability,
     "route.get": _execute_read_only_capability,
     "adapter.list": _execute_read_only_capability,
     "system.service_status": _execute_read_only_capability,
