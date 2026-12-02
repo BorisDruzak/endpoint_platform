@@ -2264,8 +2264,11 @@ def test_native_upgrade_arms_manual_support_retry_only_after_accepted_native_set
     assert setup_entry.main(['--quiet']) == (0 if core_ready else setup_entry.EXIT_SERVICE_FAILED)
     expected = ['native-accepted', 'ack-pending', 'core-health']
     if core_ready:
-        expected.extend(['console-check', ('manual-retry', tmp_path / 'EndpointAgent.msi')])
+        expected.append('console-check')
+    expected.append(('manual-retry', tmp_path / 'EndpointAgent.msi'))
     assert events == expected
+    result = json.loads((tmp_path / 'diagnostics' / 'install-result.json').read_text())
+    assert result['status'] == ('UPDATED' if core_ready else 'SERVICE_FAILED')
 
 
 @pytest.mark.parametrize(('processes', 'detail', 'exit_code'), [

@@ -332,8 +332,10 @@ accepted native update, installed Foundation and Core, unchanged private
 identity and signed Setup before the first Support activation. An active
 installer or recovery transaction defers this work. A newer native update,
 confirmed removal, or intervening Support installation ends the retry.
-This path starts only the normal MSI-owned Support helper. Check the
-installation event ACK and the separate Support receipt.
+Setup can schedule this retry after native acceptance even when Core fails to
+start. It still reports `SERVICE_NOT_RUNNING` for Core. The retry starts only
+the normal MSI-owned Support helper. Check the installation event ACK and the
+separate Support receipt.
 
 The bundled input is the unchanged official Microsoft Win64 ZIP
 [10.4.0.0p1-Preview](https://github.com/PowerShell/Win32-OpenSSH/releases/tag/10.4.0.0p1-Preview),

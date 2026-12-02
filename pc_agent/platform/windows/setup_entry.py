@@ -1917,7 +1917,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                     detail="MSI_INSTALL_FAILED",
                 )
             support_pending = _install_support_after_native(data_root)
-            if not _wait_for_agent_service_running():
+            core_running = _wait_for_agent_service_running()
+            if support_pending and not args.recover_failed_core and recovery_operation is None:
+                from pc_agent.platform.windows.offline_reinstall import schedule_manual_retry
+                from pc_agent.platform.windows.support_upgrade_ack import _log_preparation, arm
+
+                if core_running:
+                    arm(paths, msi_path)
+                try:
+                    schedule_manual_retry(paths, msi_path)
+                except Exception:
+                    _log_preparation(paths, 'UNAVAILABLE', 'MANUAL_ACK_RETRY')
+            if not core_running:
                 return _complete(
                     args,
                     data_root,
@@ -1926,15 +1937,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                     stage="SERVICE",
                     detail="SERVICE_NOT_RUNNING",
                 )
-            if support_pending and not args.recover_failed_core and recovery_operation is None:
-                from pc_agent.platform.windows.offline_reinstall import schedule_manual_retry
-                from pc_agent.platform.windows.support_upgrade_ack import _log_preparation, arm
-
-                arm(paths, msi_path)
-                try:
-                    schedule_manual_retry(paths, msi_path)
-                except Exception:
-                    _log_preparation(paths, 'UNAVAILABLE', 'MANUAL_ACK_RETRY')
             detail = _service_ready_detail()
             return _complete(
                 args,
