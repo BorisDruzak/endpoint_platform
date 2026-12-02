@@ -213,7 +213,7 @@ def main():
             print(json.dumps({'installed': False, 'error': error.public_code}))
             return 1
         except Exception as error:
-            from pc_agent.platform.windows.support_access_os import MissingServicingWorkerLock
+            from pc_agent.platform.windows.support_access_os import ServicingRecoveryRequired
 
             known = set(getattr(support_access, "RESTORED_ACTIVATION_CODES", ())) | {'support_dependency_install_failed','support_dependency_reboot_required',
                      'support_process_identity_unavailable','support_process_exit_timeout',
@@ -227,8 +227,8 @@ def main():
             known.add('support_dependency_recovery_required')
             code = str(error) if str(error) in known else 'support_install_failed'
             failure = {'installed': False, 'error': code}
-            if isinstance(error, MissingServicingWorkerLock):
-                failure['prerequisite_reason'] = 'worker_lock_missing'
+            if isinstance(error, ServicingRecoveryRequired):
+                failure['prerequisite_reason'] = error.reason
             print(json.dumps(failure))
             return 1
         print(json.dumps(result))

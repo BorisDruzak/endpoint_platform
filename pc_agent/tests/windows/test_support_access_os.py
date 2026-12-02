@@ -530,16 +530,18 @@ def test_operation_proof_requires_matching_exact_request_and_baseline(durable_fi
     assert ops.completed_operation(ops._metadata)==proof['result']
 
 
-@pytest.mark.parametrize('condition', ['empty_operation', 'missing_completion', 'missing_root', 'untrusted_root'])
+@pytest.mark.parametrize('condition', ['empty_operation', 'missing_completion', 'missing_root', 'untrusted_root',
+                                       'held_lock'])
 def test_install_reports_missing_worker_lock_only_in_verified_operation(durable_files, monkeypatch, capsys, condition):
     import sys
+    import win32con, win32file
     from pc_agent.platform.windows import support_access_native, support_access_service
 
     ops, folder, _ = durable_files
     previous = dict(ops._metadata)
     if condition == 'missing_completion':
         (folder / 'completion.json').unlink()
-    else:
+    elif condition != 'held_lock':
         for leaf in ('worker.lock', 'baseline.json', 'completion.json'):
             (folder / leaf).unlink()
         if condition == 'missing_root':
@@ -554,11 +556,21 @@ def test_install_reports_missing_worker_lock_only_in_verified_operation(durable_
     monkeypatch.setattr(support_access_service, 'install_from_enrollment', lambda: module().ensure_inbox_openssh(ops))
     monkeypatch.setattr(sys, 'argv', ['EndpointSupportAccess', '--install'])
 
-    assert support_access_service.main() == 1
+    lock = None
+    if condition == 'held_lock':
+        lock = win32file.CreateFile(str(folder / 'worker.lock'), win32con.GENERIC_READ, 0, None,
+                                    win32con.OPEN_EXISTING, 0, None)
+    try:
+        assert support_access_service.main() == 1
+    finally:
+        if lock is not None:
+            lock.Close()
     result = json.loads(capsys.readouterr().out)
     expected = {'installed': False, 'error': 'support_dependency_recovery_required'}
-    if condition == 'empty_operation':
-        expected['prerequisite_reason'] = 'worker_lock_missing'
+    reason = {'empty_operation': 'worker_lock_missing',
+              'missing_completion': 'worker_completion_missing', 'held_lock': 'worker_lock_held'}.get(condition)
+    if reason:
+        expected['prerequisite_reason'] = reason
     assert result == expected
     assert ops._metadata == previous
 
@@ -811,8 +823,19 @@ def test_native_setup_bundle_recovery_preserves_servicing_evidence(durable_files
         assert not support_access.uninstall_support_access(_ops=RemovalOps())['installed']
         assert calls == ['stop', 'remove-runtime', 'remove-payload']
     else:
-        with pytest.raises(ValueError, match='support_dependency_recovery_required'):
+        with pytest.raises(ValueError, match='support_dependency_recovery_required') as error:
             ops.dependencies()
+        if history == 'missing_lock':
+            assert error.value.reason == {
+                'busy': 'servicing_host_not_settled',
+                'boundary_changed': 'servicing_host_not_settled',
+                'server_pending': 'servicing_capabilities_unexpected',
+                'same_boot': 'servicing_reboot_not_observed',
+                'untrusted_evidence': 'worker_lock_missing',
+                'boot_unknown': 'servicing_boot_unverified',
+            }[condition]
+            if condition in {'busy', 'same_boot', 'boot_unknown'}:
+                assert calls == ['idle']
         assert 'bundle' not in calls
     assert {path: path.read_bytes() for path in [fod.path, *folder.iterdir()]} == evidence
 

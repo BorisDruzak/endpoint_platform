@@ -1,7 +1,7 @@
 """Full Windows Setup delivery is distinct from the historical Core archive API."""
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from uuid import UUID
 
 from pydantic import Field, StringConstraints, model_validator, field_validator
@@ -16,6 +16,10 @@ QUALIFIED_SETUP_CLIENT_VERSION = '1.0.6'
 INTERRUPTED_SOURCE_RECOVERY_OBSERVER = '1.0.17'
 PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS = ('1.0.14', '1.0.15', '1.0.16', INTERRUPTED_SOURCE_RECOVERY_OBSERVER)
 LEGACY_BROWSER_BLOCK_CODES = ('setup_legacy_browser_active', 'setup_legacy_browser_state_unknown')
+SupportServicingReason = Literal['worker_lock_missing', 'worker_lock_held', 'worker_completion_missing',
+    'servicing_host_not_settled', 'servicing_boot_unverified', 'servicing_reboot_not_observed',
+    'servicing_capabilities_unexpected']
+SERVICING_PREREQUISITE_REASONS = frozenset(get_args(SupportServicingReason))
 QUALIFIED_SETUP_CLIENT_VERSIONS = ('1.0.5', QUALIFIED_SETUP_CLIENT_VERSION, '1.0.7', '1.0.8', '1.0.11', '1.0.13', *PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS)
 LEGACY_SETUP_CLIENT_VERSION = '1.0.4'
 ACTIVE_SETUP_PHASES = ('assigned', 'downloading', 'verified', 'installing', 'verifying', 'recovery_required')

@@ -156,8 +156,10 @@ def safe_support_error_code(value) -> str:
 
 
 def safe_support_prerequisite_reason(value, *, installed, error_code) -> str | None:
+    from endpoint_contracts.setup_updates import SERVICING_PREREQUISITE_REASONS
+
     if (installed is False and error_code == 'support_dependency_recovery_required'
-            and isinstance(value, str) and value == 'worker_lock_missing'):
+            and isinstance(value, str) and value in SERVICING_PREREQUISITE_REASONS):
         return value
     return None
 
