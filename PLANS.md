@@ -56,6 +56,29 @@ check. The exact licensed EnterpriseS 14393.9612 source remains unavailable
 in the existing Lab inventory. The Microsoft updates for that build are saved
 with verified signatures for use once the matching OS source is available.
 
+The release planner selects Full Setup, including Core, Foundation, Support
+and Observer, plus Gateway and Console. The provider changes add no database
+migration. Keep the published Observer 1.0.17 bytes and its recovery admission
+for existing installations. Assign a new Observer version during candidate
+qualification.
+
+VM536 and VM537 proved the signed 3.2.205 to 3.2.295 native transition and
+delayed delivery of its real installation event. On VM484 the Windows Task
+Scheduler retried the new manual Support task under SYSTEM and retired it
+after a simulated ACK. The obsolete task retired without delivery. The
+signed successor still needs an end-to-end first Support activation and strict
+SSH after a real delayed ACK. Keep the existing paired guests for that trial.
+
+The local Windows CI workflow includes the 50 Windows-only Setup Observer
+journal tests for file sharing, security denials, TLS and native outcome
+reconciliation. The previous Windows gate selection passed 3,705 tests with
+five skips. All 50 Observer tests passed in the supplemental packaging run.
+Separate runs covered the three opt-in tests with the original Microsoft
+OpenSSH archive and the Tk binding-dialog test. The provider and contract
+suite passed 676 tests. The Console passed 157 tests and built successfully.
+Exact EnterpriseS 14393.9612 and an active Kaspersky Lab profile remain
+required for the release checks documented in the error journal.
+
 ## Agent release engineering (2026-11-25)
 
 Current scope: Windows and ALT. See the
