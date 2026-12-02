@@ -2240,6 +2240,34 @@ def test_accepted_native_upgrade_attempts_support_before_core_health_check(monke
     assert result['status'] == 'unavailable'
 
 
+@pytest.mark.parametrize('core_ready', [True, False])
+def test_native_upgrade_arms_manual_support_retry_only_after_accepted_native_setup(
+        monkeypatch, tmp_path, core_ready):
+    from pc_agent.platform.windows import installation_notification, offline_reinstall, support_upgrade_ack
+
+    _write_public_payload(tmp_path)
+    monkeypatch.setattr(setup_entry, '_data_root', lambda: tmp_path / 'data')
+    monkeypatch.setattr(setup_entry, '_resource_root', lambda: tmp_path)
+    monkeypatch.setattr(setup_entry, '_classify_installation_state', lambda *_a, **_kw: 'valid')
+    monkeypatch.setattr(setup_entry, '_installed_msi_version', lambda: '1.0.0')
+    monkeypatch.setattr(setup_entry, '_msi_reconciliation_required', lambda _: True)
+    events = []
+    monkeypatch.setattr(setup_entry, '_install_embedded_msi', lambda _: events.append('native-accepted') or 0)
+    monkeypatch.setattr(installation_notification, 'sync_enrolled_installation',
+                        lambda _: events.append('ack-pending') or 'pending')
+    monkeypatch.setattr(setup_entry, '_activate_enrolled_support', lambda _: pytest.fail('Support before ACK'))
+    monkeypatch.setattr(setup_entry, '_wait_for_agent_service_running', lambda: events.append('core-health') or core_ready)
+    monkeypatch.setattr(support_upgrade_ack, 'arm', lambda *_: events.append('console-check'))
+    monkeypatch.setattr(offline_reinstall, 'schedule_manual_retry',
+                        lambda _, msi: events.append(('manual-retry', msi)))
+
+    assert setup_entry.main(['--quiet']) == (0 if core_ready else setup_entry.EXIT_SERVICE_FAILED)
+    expected = ['native-accepted', 'ack-pending', 'core-health']
+    if core_ready:
+        expected.extend(['console-check', ('manual-retry', tmp_path / 'EndpointAgent.msi')])
+    assert events == expected
+
+
 @pytest.mark.parametrize(('processes', 'detail', 'exit_code'), [
     ([{'name': 'chrome.exe', 'exe': r'C:\Program Files\Google\Chrome\Application\chrome.exe'}],
      'LEGACY_BROWSER_ACTIVE', 70),

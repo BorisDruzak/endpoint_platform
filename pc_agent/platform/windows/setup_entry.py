@@ -1659,6 +1659,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if len(arguments) == 2 and arguments[0] == '--resume-offline-reinstall':
         from pc_agent.platform.windows.offline_reinstall import resume
         return resume(arguments[1], _activate_enrolled_support)
+    if len(arguments) == 3 and arguments[0] == '--resume-manual-support':
+        from pc_agent.platform.windows.offline_reinstall import resume
+        return resume(arguments[1], _activate_enrolled_support, manual_proof=arguments[2])
     args = _parser().parse_args(arguments)
     if args.inspect_legacy_openssh or args.reconcile_legacy_openssh:
         return _run_legacy_openssh_recovery(check_only=args.inspect_legacy_openssh)
@@ -1923,9 +1926,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                     detail="SERVICE_NOT_RUNNING",
                 )
             if support_pending and not args.recover_failed_core and recovery_operation is None:
-                from pc_agent.platform.windows.support_upgrade_ack import arm
+                from pc_agent.platform.windows.offline_reinstall import schedule_manual_retry
+                from pc_agent.platform.windows.support_upgrade_ack import _log_preparation, arm
 
                 arm(paths, msi_path)
+                try:
+                    schedule_manual_retry(paths, msi_path)
+                except Exception:
+                    _log_preparation(paths, 'UNAVAILABLE', 'MANUAL_ACK_RETRY')
             detail = _service_ready_detail()
             return _complete(
                 args,
