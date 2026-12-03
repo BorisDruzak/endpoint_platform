@@ -405,8 +405,13 @@ async def qualification_evidence(db, fleet, *, bridge='3.2.163', source_foundati
     return job, health
 
 
-async def test_exact_completed_163_chain_and_fresh_user_sensor_qualifies_without_enabling_policy(db, fleet):
+@pytest.mark.parametrize('target_observer', ['1.0.14', '1.0.17', '1.0.18'])
+async def test_exact_completed_163_chain_and_fresh_user_sensor_qualifies_without_enabling_policy(db, fleet, target_observer):
+    from endpoint_server.setup_updates.models import SetupClientPresence
+
     job, _ = await qualification_evidence(db, fleet)
+    presence = await db.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == job.device_id))
+    presence.client_version = target_observer
     fleet[2].enabled = False
     result = await qualify_release(db, fleet[1].id, job.id, actor='test-admin', request_id='qualify', now=NOW)
     assert result.evidence_assignment_id == job.id and result.sha256 == fleet[1].sha256

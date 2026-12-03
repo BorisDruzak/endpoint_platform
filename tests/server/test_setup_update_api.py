@@ -265,17 +265,21 @@ async def test_local_native_advisory_is_visible_without_an_assignment(db, state)
         assert (await client.get('/agent/v1/setup-updates/recommendation', headers=auth)).status_code == 204
 
 
-async def test_observer_1_0_16_reports_exact_setup_290_hello(db, state):
+@pytest.mark.parametrize(('client_version', 'version', 'msi_sha256'), [
+    ('1.0.16', '3.2.290', 'cc572d641f64b67b2aa320aa5eafca2bd2554c8b48a669809cf445ee72002400'),
+    ('1.0.17', '3.2.295', '57d92ae423f3d139f425495bc984070f6b395701e7ee523ce0bee80ead852d74'),
+    ('1.0.18', '3.2.297', 'd6cd9c78bc843bef4063cb2e0d3fc23744461b94b85846dc1268e003fbf42842'),
+])
+async def test_observer_reports_exact_signed_setup_hello(db, state, client_version, version, msi_sha256):
     from sqlalchemy import select
     from endpoint_server.setup_updates.models import SetupClientPresence
 
     app, token = await boundary(db, state)
     device, *_ = state
-    # VM549's accepted 3.2.290 hello, with the independently verified signed MSI digest.
     hello = {
-        "client_version": "1.0.16", "ready": True, "safe_code": None,
-        "foundation_version": "3.2.290", "core_version": "3.2.290",
-        "foundation_msi_sha256": "cc572d641f64b67b2aa320aa5eafca2bd2554c8b48a669809cf445ee72002400",
+        "client_version": client_version, "ready": True, "safe_code": None,
+        "foundation_version": version, "core_version": version,
+        "foundation_msi_sha256": msi_sha256,
         "windows_edition": "Professional", "windows_build": "19045.6456",
     }
     async with httpx.AsyncClient(
@@ -286,6 +290,6 @@ async def test_observer_1_0_16_reports_exact_setup_290_hello(db, state):
             "/agent/v1/setup-updates/hello", json=hello, headers={"Authorization": f"Bearer {token}"},
         )
     assert response.status_code == 200, response.text
-    assert response.json() == {"device_id": str(device.id), "client_version": "1.0.16"}
+    assert response.json() == {"device_id": str(device.id), "client_version": client_version}
     stored = await db.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == device.id))
     assert {field: getattr(stored, field) for field in hello} == hello

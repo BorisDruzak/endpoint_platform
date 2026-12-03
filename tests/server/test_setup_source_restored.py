@@ -103,9 +103,11 @@ def interrupted_report(r):
     return raw
 
 
-async def test_interrupted_source_closes_only_the_failed_attempt(db, source_restored):
+@pytest.mark.parametrize('reporting_observer', ['1.0.11', '1.0.17', '1.0.18'])
+async def test_interrupted_source_closes_only_the_failed_attempt(db, source_restored, reporting_observer):
     r = source_restored
     raw = interrupted_report(r)
+    r.presence.client_version = reporting_observer
     await db.flush()
     await record_progress(db, r.job.device_id, r.job.id, raw, now=r.when)
     assert r.job.status == 'failed' and r.job.finished_at == r.when
