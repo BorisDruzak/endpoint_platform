@@ -327,7 +327,7 @@ def reserve_core_owner(paths, selector_bytes) -> CoreOwner:
     return owner
 
 def record_core_stopped(paths, owner) -> None:
-    """Publish only the launcher's independently verified termination."""
+    """Publish that the exact reservation has no remaining Core process tree."""
     with core_shutdown_gate(paths):
         if (
             owner.boot_id is None or _native_boot_id() != owner.boot_id or _read_owner(paths) != owner

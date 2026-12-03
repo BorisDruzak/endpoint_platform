@@ -104,6 +104,10 @@ terminates the Job, allowing five seconds to confirm that it is empty before
 returning SCM status or scheduling an update. The Core allows five seconds
 for cancellation before exiting itself. The updater requires confirmed SCM
 stop before selector publication or restart after a failed stop.
+If the native process creation call returns `ERROR_FILE_NOT_FOUND`, the host
+settles only that launch reservation and returns the original startup error.
+Earlier unresolved ownership and failures after a process was created still
+require their own shutdown evidence.
 
 Gateway WSS EOF/abnormal closure (including aiohttp CLOSED/CLOSING sentinels)
 uses the existing retry lifecycle instead of ending the Windows service. A

@@ -151,14 +151,20 @@ class ChildProcessCoordinator:
             with self._lock:
                 if self._stop_deadline is not None:
                     return 0
-                from pc_agent.platform.windows.core_process import WindowsCoreProcess
+                from pc_agent.platform.windows.core_process import CoreImageNotFound, WindowsCoreProcess
 
                 with core_shutdown_gate(self._paths):
                     if _read_state(self._paths.current_path, 4096, return_bytes=True) != selector:
                         continue
                     owner = reserve_core_owner(self._paths, selector)
-                process = self._process = WindowsCoreProcess(command)
-                break
+                try:
+                    process = self._process = WindowsCoreProcess(command)
+                except CoreImageNotFound as rejection:
+                    launch_error = rejection.error
+                else:
+                    break
+            self._record_core_stopped(owner)
+            raise launch_error
         else:
             raise ValueError("current selector changed before Core reservation")
         try:
@@ -166,11 +172,7 @@ class ChildProcessCoordinator:
             # Descendants that remain after a normal Core exit also belong to
             # this instance. They must exit before SCM or the updater can proceed.
             if self._stop_owned_tree(process):
-                try:
-                    record_core_stopped(self._paths, owner)
-                except (OSError, ValueError, UpdateInProgress):
-                    # An unavailable receipt cannot authorize a later selector mutation.
-                    pass
+                self._record_core_stopped(owner)
         finally:
             with self._lock:
                 self._process = None
@@ -178,6 +180,13 @@ class ChildProcessCoordinator:
         if exit_code == EXIT_UPDATE_PENDING:
             trigger_pending_updater()
         return exit_code
+
+    def _record_core_stopped(self, owner) -> None:
+        try:
+            record_core_stopped(self._paths, owner)
+        except (OSError, ValueError, UpdateInProgress):
+            # An unavailable receipt cannot authorize a later selector mutation.
+            pass
 
     def _wait_for_core(self, process) -> int:
         while True:

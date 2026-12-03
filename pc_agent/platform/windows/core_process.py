@@ -277,6 +277,15 @@ class _JobExitEvidence:
         except (OSError, ValueError, Win32Error):
             return False
 
+
+class CoreImageNotFound(Exception):
+    """The process creation call reported that its image could not be found."""
+
+    def __init__(self, error: FileNotFoundError) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
 class WindowsCoreProcess:
     def __init__(self, command: list[str]) -> None:
         resources = ExitStack()
@@ -312,11 +321,18 @@ class WindowsCoreProcess:
                     owned.callback(notifications.close)
                 for handle in (input_handle, output_handle):
                     os.set_handle_inheritable(handle, True)
-                process, thread, pid, _tid = _winapi.CreateProcess(
-                    command[0], subprocess.list2cmdline(command), None, None, True,
-                    _EXTENDED_STARTUPINFO_PRESENT | win32process.CREATE_SUSPENDED
-                    | subprocess.CREATE_NO_WINDOW, None, str(Path(command[0]).parent), startup,
-                )
+                command_line = subprocess.list2cmdline(command)
+                directory = str(Path(command[0]).parent)
+                try:
+                    process, thread, pid, _tid = _winapi.CreateProcess(
+                        command[0], command_line, None, None, True,
+                        _EXTENDED_STARTUPINFO_PRESENT | win32process.CREATE_SUSPENDED
+                        | subprocess.CREATE_NO_WINDOW, None, directory, startup,
+                    )
+                except FileNotFoundError as error:
+                    if getattr(error, "winerror", None) == 2:  # ERROR_FILE_NOT_FOUND
+                        raise CoreImageNotFound(error) from error
+                    raise
                 resources.callback(_winapi.CloseHandle, thread)
                 owned.callback(_winapi.CloseHandle, process)
                 try:
