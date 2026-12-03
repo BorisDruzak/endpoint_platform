@@ -40,7 +40,8 @@ registration. Core and updater readiness markers are independent of this gate.
 Before RPM runs, verified retained packages and the frozen Setup executor are
 written to temporary siblings under the installation lock. Setup verifies the
 written digest, flushes the file, atomically publishes its digest-named copy
-and flushes the directory. Existing copies receive a fresh digest check.
+and flushes the directory. Setup checks the digest and identity of existing
+copies in place using the same protected-file checks.
 The native owner binds the recorded RPM verification proofs to the retained
 copies and checks the shared source before invoking RPM.
 A failed write leaves the final name available for retry. Existing conflicting

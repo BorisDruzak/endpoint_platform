@@ -17,7 +17,8 @@ from pc_agent.platform.linux.installation_lifecycle import (
 from pc_agent.platform.linux.installation_durability import NativeDurability
 from pc_agent.platform.linux.support_access_native import _sync_directory
 from tools.release.linux_native_verifier import (
-    NativeRPMVerifier, snapshot, run, ENV, LEGACY_SOURCE, LEGACY_MANIFEST, LEGACY_RPMS, PUBLISHER)
+    NativeRPMVerifier, snapshot, verified_input_digest, run, ENV, LEGACY_SOURCE, LEGACY_MANIFEST,
+    LEGACY_RPMS, PUBLISHER)
 from pc_agent.platform.linux.installation_configuration import (
     configuration_file, STAGING_DROPIN, STAGING_ENVIRONMENT, STAGING_BYTES)
 from pc_agent.version import AGENT_VERSION
@@ -765,9 +766,8 @@ class RPMBackend:
 def _retain_verified_copy(source, destination, digest, *, mode, conflict):
     """Publish a durable, digest-named copy while holding the installation lock."""
     if os.path.lexists(destination):
-        with snapshot(destination) as (_, existing):
-            if existing != digest:
-                raise InstallationPending(conflict)
+        if verified_input_digest(destination) != digest:
+            raise InstallationPending(conflict)
     else:
         temporary = destination.parent / ('.retain-' + uuid4().hex)
         fd = os.open(temporary, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)

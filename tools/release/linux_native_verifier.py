@@ -95,8 +95,7 @@ def _identity(info):
 
 
 @contextmanager
-def snapshot(path, *, max_bytes=MAX_RPM):
-    """Retain verified execution bytes; reject replaced/changed source nodes."""
+def _checked_input(path, max_bytes):
     path = Path(path).absolute()
     for parent in path.parents:
         info = parent.lstat()
@@ -108,6 +107,29 @@ def snapshot(path, *, max_bytes=MAX_RPM):
         if (not stat.S_ISREG(before.st_mode) or before.st_uid != 0 or before.st_mode & 0o022
                 or before.st_nlink != 1 or not 0 < before.st_size <= max_bytes):
             raise VerificationError('unsafe_native_input')
+
+        def require_unchanged():
+            if _identity(before) != _identity(os.fstat(fd)) or _identity(before) != _identity(path.lstat()):
+                raise VerificationError('native_input_changed')
+
+        yield fd, require_unchanged
+    finally:
+        os.close(fd)
+
+
+def verified_input_digest(path, *, max_bytes=MAX_RPM):
+    """Hash a protected existing file without allocating a verification copy."""
+    with _checked_input(path, max_bytes) as (fd, require_unchanged):
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        require_unchanged()
+        return digest
+
+
+@contextmanager
+def snapshot(path, *, max_bytes=MAX_RPM):
+    """Retain verified execution bytes; reject replaced/changed source nodes."""
+    with _checked_input(path, max_bytes) as (fd, require_unchanged):
         with tempfile.TemporaryDirectory(prefix='endpoint-native-verified-') as directory:
             target = Path(directory) / 'input.rpm'
             digest = hashlib.sha256()
@@ -118,13 +140,9 @@ def snapshot(path, *, max_bytes=MAX_RPM):
                 stream.flush()
                 os.fsync(stream.fileno())
             target.chmod(0o400)
-            if _identity(before) != _identity(os.fstat(fd)) or _identity(before) != _identity(path.lstat()):
-                raise VerificationError('native_input_changed')
+            require_unchanged()
             yield target, digest.hexdigest()
-            if _identity(before) != _identity(os.fstat(fd)) or _identity(before) != _identity(path.lstat()):
-                raise VerificationError('native_input_changed')
-    finally:
-        os.close(fd)
+            require_unchanged()
 
 
 def read_cpio(stream):
