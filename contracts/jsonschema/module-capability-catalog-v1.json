@@ -134,7 +134,9 @@
             "filesystem.path_exists",
             "filesystem.file_metadata",
             "eventlog.query",
-            "eventlog.recent_errors"
+            "eventlog.recent_errors",
+            "https.head",
+            "peripheral.summary"
           ],
           "title": "Capability",
           "type": "string"
@@ -177,6 +179,7 @@
             "endpoint_system_primitives_enabled",
             "endpoint_process_primitives_enabled",
             "endpoint_printer_primitives_enabled",
+            "endpoint_peripheral_primitives_enabled",
             "endpoint_software_primitives_enabled",
             "endpoint_filesystem_primitives_enabled",
             "endpoint_eventlog_primitives_enabled"

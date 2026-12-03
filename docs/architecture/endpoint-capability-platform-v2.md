@@ -49,6 +49,27 @@ on errors as well as successes. No administrative sessions, credentials or
 authoring privileges are exposed. The JSON Schema and canonical OpenAPI are
 generated together by `tools/contracts/generate_contract_artifacts.py`.
 
+Service clients can request `GET /api/v1/module-capabilities?include_https_head=true`
+when they recognize the `https.head` step and result type. The step accepts a
+literal DNS hostname and a bounded literal timeout. The agent connects on
+port 443, verifies the certificate with its OS trust store and sends a fixed
+`HEAD /` request. It returns an HTTP status or a bounded DNS, TCP, TLS or
+HTTP error code. It reads a capped status line and never follows redirects.
+Migration `0059_https_head_steps` follows the Windows Setup profile
+migration on the production branch and permits persisted HTTPS steps.
+Published recipes and the negotiated runtime capability are required for use.
+
+`peripheral.summary` accepts a literal class of local devices. Windows reports
+present PnP devices and the count with configuration errors when available.
+Linux reports enumerated ALSA, V4L2, DRM or USB entries for the selected class.
+The imaging class covers Windows Image devices or Linux USB still-image
+interfaces. The result contains counts and the source. It cannot establish
+application permissions, signal quality or operation of a specific scanner.
+The catalog exposes the descriptor with `include_peripheral_summary=true`.
+Execution requires an announced capability and
+`ENDPOINT_PERIPHERAL_PRIMITIVES_ENABLED=true`. Migration
+`0060_peripheral_summary_steps` extends the existing step constraint.
+
 The following executable IDs are implemented. `W` and `ALT` denote runtime
 implementations covered by platform tests; ALT live acceptance remains a
 separate deployment gate. Feature flags for all new groups start disabled.

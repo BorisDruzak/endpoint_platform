@@ -153,7 +153,9 @@ def test_migration_history_has_exactly_one_head() -> None:
         _alembic_config("postgresql+asyncpg://unused@127.0.0.1/unused")
     )
 
-    assert script.get_heads() == ["0058_setup_windows_profile"]
+    assert script.get_heads() == ["0060_peripheral_summary_steps"]
+    assert script.get_revision("0060_peripheral_summary_steps").down_revision == "0059_https_head_steps"
+    assert script.get_revision("0059_https_head_steps").down_revision == "0058_setup_windows_profile"
     assert script.get_revision("0058_setup_windows_profile").down_revision == "0057_stability_cups_merge"
     merged = script.get_revision("0057_stability_cups_merge")
     assert merged.is_merge_point
@@ -189,9 +191,9 @@ def test_stability_cups_merge_preserves_existing_rows(empty_database_url: str, s
                     now(), '{{"job_id": 11}}');
         """))
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "0057_stability_cups_merge")
     revisions = "SELECT version_num FROM alembic_version"
-    assert [row["version_num"] for row in asyncio.run(_fetch(plain_url, revisions))] == ["0058_setup_windows_profile"]
+    assert [row["version_num"] for row in asyncio.run(_fetch(plain_url, revisions))] == ["0057_stability_cups_merge"]
     assert asyncio.run(_fetch(plain_url, "SELECT id FROM devices"))[0]["id"] == device_id
     index_query = "SELECT to_regclass('ix_context_collections_device_profile_requested') AS history_index"
     assert asyncio.run(_fetch(plain_url, index_query))[0]["history_index"] is not None
@@ -203,8 +205,18 @@ def test_stability_cups_merge_preserves_existing_rows(empty_database_url: str, s
         "0056_context_collection_history", "0040_cups_operations",
     }
     command.upgrade(config, "head")
-    assert [row["version_num"] for row in asyncio.run(_fetch(plain_url, revisions))] == ["0058_setup_windows_profile"]
+    assert [row["version_num"] for row in asyncio.run(_fetch(plain_url, revisions))] == ["0060_peripheral_summary_steps"]
     assert asyncio.run(_fetch(plain_url, "SELECT action_result->>'job_id' AS job_id FROM endpoint_operations")) == results
+
+
+def test_https_head_step_migration_offline_sql():
+    output = io.StringIO()
+    config = _alembic_config("postgresql+asyncpg://unused@127.0.0.1/unused")
+    config.output_buffer = output
+    command.upgrade(config, "0058_setup_windows_profile:0059_https_head_steps", sql=True)
+    sql = output.getvalue()
+    assert "DROP CONSTRAINT ck_endpoint_operation_steps_capability" in sql
+    assert "'tcp.connect'" in sql and "'https.head'" in sql
 
 
 def test_periodic_context_profile_migration_preserves_unknown_and_empty(empty_database_url: str):
@@ -259,7 +271,7 @@ def test_command_delivery_index_round_trip_preserves_rows(empty_database_url: st
         (second_delivery, command_id, "acknowledged"),
     ]
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "0055_command_delivery_lookup")
     indexes = asyncio.run(_fetch(plain_url, index_query))
     assert [tuple(row) for row in indexes] == [(True, False, 1, "command_id")]
     assert [tuple(row) for row in asyncio.run(_fetch(plain_url, row_query))] == expected_rows
@@ -304,7 +316,7 @@ def test_context_collection_history_index_round_trip_preserves_rows(empty_databa
     """
     assert not asyncio.run(_fetch(plain_url, index_query))
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "0056_context_collection_history")
     index, = asyncio.run(_fetch(plain_url, index_query))
     assert (index["indisvalid"], index["indisunique"], index["indnkeyatts"]) == (True, False, 4)
     assert index["definition"].endswith("(device_id, profile, requested_at DESC, id DESC)")
@@ -710,7 +722,7 @@ def test_capability_platform_v2_migration_matches_canonical_registry() -> None:
     rendered = " ".join(output.getvalue().split())
     assert "DROP CONSTRAINT ck_endpoint_operation_steps_capability" in rendered
     new_check = rendered.split("ADD CONSTRAINT ck_endpoint_operation_steps_capability CHECK ", 1)[1].split(";", 1)[0]
-    assert set(re.findall(r"'([^']+)'", new_check)) == set(MODULE_CAPABILITY_REGISTRY)
+    assert set(re.findall(r"'([^']+)'", new_check)) == set(MODULE_CAPABILITY_REGISTRY) - {"https.head", "peripheral.summary"}
 
 
 def test_module_operation_expected_step_count_migration_is_bounded() -> None:

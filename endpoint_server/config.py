@@ -182,6 +182,7 @@ class Settings:
     endpoint_system_primitives_enabled: bool = False
     endpoint_process_primitives_enabled: bool = False
     endpoint_printer_primitives_enabled: bool = False
+    endpoint_peripheral_primitives_enabled: bool = False
     endpoint_software_primitives_enabled: bool = False
     endpoint_filesystem_primitives_enabled: bool = False
     endpoint_eventlog_primitives_enabled: bool = False
@@ -334,6 +335,9 @@ class Settings:
             "ENDPOINT_PRINTER_PRIMITIVES_ENABLED",
             values.get("ENDPOINT_PRINTER_PRIMITIVES_ENABLED", ""),
         )
+        endpoint_peripheral_primitives_enabled = _parse_optional_boolean(
+            "ENDPOINT_PERIPHERAL_PRIMITIVES_ENABLED", values.get("ENDPOINT_PERIPHERAL_PRIMITIVES_ENABLED", ""),
+        )
         endpoint_software_primitives_enabled = _parse_optional_boolean(
             "ENDPOINT_SOFTWARE_PRIMITIVES_ENABLED",
             values.get("ENDPOINT_SOFTWARE_PRIMITIVES_ENABLED", ""),
@@ -415,6 +419,7 @@ class Settings:
             endpoint_system_primitives_enabled=endpoint_system_primitives_enabled,
             endpoint_process_primitives_enabled=endpoint_process_primitives_enabled,
             endpoint_printer_primitives_enabled=endpoint_printer_primitives_enabled,
+            endpoint_peripheral_primitives_enabled=endpoint_peripheral_primitives_enabled,
             endpoint_software_primitives_enabled=endpoint_software_primitives_enabled,
             endpoint_filesystem_primitives_enabled=endpoint_filesystem_primitives_enabled,
             endpoint_eventlog_primitives_enabled=endpoint_eventlog_primitives_enabled,

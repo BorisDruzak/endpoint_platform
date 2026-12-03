@@ -488,6 +488,88 @@
       "title": "FreeSpaceResultV1",
       "type": "object"
     },
+    "HttpsHeadResultV1": {
+      "additionalProperties": false,
+      "properties": {
+        "collected_at": {
+          "$comment": "model-only UTC normalization: timezone-aware values are normalized to UTC.",
+          "format": "date-time",
+          "title": "Collected At",
+          "type": "string"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "enum": [
+                "dns_not_found",
+                "dns_failed",
+                "https_address_disallowed",
+                "tcp_timed_out",
+                "tcp_unreachable",
+                "tls_timed_out",
+                "tls_certificate_invalid",
+                "tls_failed",
+                "http_timed_out",
+                "http_invalid_response",
+                "http_failed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Code"
+        },
+        "http_status": {
+          "anyOf": [
+            {
+              "maximum": 599,
+              "minimum": 200,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Http Status"
+        },
+        "schema_version": {
+          "const": "https_head_result_v1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "succeeded",
+            "failed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "target": {
+          "maxLength": 253,
+          "minLength": 1,
+          "title": "Target",
+          "type": "string"
+        },
+        "tls_verified": {
+          "title": "Tls Verified",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "schema_version",
+        "target",
+        "tls_verified",
+        "status",
+        "collected_at"
+      ],
+      "title": "HttpsHeadResultV1",
+      "type": "object"
+    },
     "ModuleOperationStepV1": {
       "additionalProperties": false,
       "properties": {
@@ -513,7 +595,9 @@
             "filesystem.path_exists",
             "filesystem.file_metadata",
             "eventlog.query",
-            "eventlog.recent_errors"
+            "eventlog.recent_errors",
+            "https.head",
+            "peripheral.summary"
           ],
           "title": "Capability",
           "type": "string"
@@ -545,7 +629,9 @@
                   "filesystem_file_metadata_result_v1": "#/$defs/FileMetadataResultV1",
                   "filesystem_free_space_result_v1": "#/$defs/FreeSpaceResultV1",
                   "filesystem_path_exists_result_v1": "#/$defs/PathExistsResultV1",
+                  "https_head_result_v1": "#/$defs/HttpsHeadResultV1",
                   "network_ping_result_v1": "#/$defs/NetworkPingResultV1",
+                  "peripheral_summary_result_v1": "#/$defs/PeripheralSummaryResultV1",
                   "printer_list_result_v1": "#/$defs/PrinterListResultV1",
                   "printer_queue_summary_result_v1": "#/$defs/PrinterQueueSummaryResultV1",
                   "printer_status_result_v1": "#/$defs/PrinterStatusResultV1",
@@ -571,6 +657,12 @@
                 },
                 {
                   "$ref": "#/$defs/TcpConnectResultV1"
+                },
+                {
+                  "$ref": "#/$defs/HttpsHeadResultV1"
+                },
+                {
+                  "$ref": "#/$defs/PeripheralSummaryResultV1"
                 },
                 {
                   "$ref": "#/$defs/RouteGetResultV1"
@@ -894,6 +986,109 @@
         "collected_at"
       ],
       "title": "PathExistsResultV1",
+      "type": "object"
+    },
+    "PeripheralSummaryResultV1": {
+      "additionalProperties": false,
+      "properties": {
+        "collected_at": {
+          "$comment": "model-only UTC normalization: timezone-aware values are normalized to UTC.",
+          "format": "date-time",
+          "title": "Collected At",
+          "type": "string"
+        },
+        "detected_count": {
+          "anyOf": [
+            {
+              "maximum": 4096,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detected Count"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "enum": [
+                "peripheral_inventory_failed",
+                "peripheral_inventory_unavailable"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Code"
+        },
+        "kind": {
+          "enum": [
+            "audio",
+            "camera",
+            "display",
+            "imaging",
+            "usb"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "problem_count": {
+          "anyOf": [
+            {
+              "maximum": 4096,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Problem Count"
+        },
+        "schema_version": {
+          "const": "peripheral_summary_result_v1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "enum": [
+                "windows_pnp",
+                "linux_sysfs"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "status": {
+          "enum": [
+            "succeeded",
+            "failed"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "kind",
+        "status",
+        "collected_at"
+      ],
+      "title": "PeripheralSummaryResultV1",
       "type": "object"
     },
     "PrinterFactV1": {

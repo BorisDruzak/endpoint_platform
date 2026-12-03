@@ -170,7 +170,8 @@ def project_available_capabilities(
     if connection is None:
         return projected
     for capability in compatible_module_capabilities(settings, connection):
-        projected.append(_availability(MODULE_CAPABILITY_REGISTRY[capability]))
+        if capability not in {"https.head", "peripheral.summary"}:
+            projected.append(_availability(MODULE_CAPABILITY_REGISTRY[capability]))
     return projected
 
 

@@ -36,7 +36,7 @@ def test_executable_registry_matches_runtime_and_model_check() -> None:
 
 
 def test_latest_migration_installs_every_executable_capability() -> None:
-    migration = importlib.import_module("endpoint_server.db.migrations.versions.0028_capability_platform_v2")
+    migration = importlib.import_module("endpoint_server.db.migrations.versions.0060_peripheral_summary_steps")
     assert set(migration.CAPABILITY_NAMES) == set(MODULE_CAPABILITY_REGISTRY)
 
 

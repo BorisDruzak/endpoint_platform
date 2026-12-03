@@ -410,7 +410,9 @@
             "filesystem.path_exists",
             "filesystem.file_metadata",
             "eventlog.query",
-            "eventlog.recent_errors"
+            "eventlog.recent_errors",
+            "https.head",
+            "peripheral.summary"
           ],
           "type": "string"
         },

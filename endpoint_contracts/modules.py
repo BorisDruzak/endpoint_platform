@@ -10,8 +10,10 @@ from pydantic import Field, StrictInt, StrictStr, model_validator
 
 from .base import ContractModelV1
 from .capabilities import ModuleCapabilityNameV1
+from .peripheral_primitives import PeripheralSummaryResultV1
 from .network_primitives import (
     DnsResolveResultV1,
+    HttpsHeadResultV1,
     NetworkPingResultV1,
     TcpConnectResultV1,
 )
@@ -251,6 +253,8 @@ ModuleStepSafeResultV1 = Annotated[
     DnsResolveResultV1
     | NetworkPingResultV1
     | TcpConnectResultV1
+    | HttpsHeadResultV1
+    | PeripheralSummaryResultV1
     | RouteGetResultV1
     | AdapterListResultV1
     | ServiceStatusResultV1
