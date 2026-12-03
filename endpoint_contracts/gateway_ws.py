@@ -18,10 +18,11 @@ from .activity import ActivityObservationV1
 from .browser_status import BrowserStatusReportV1
 from .capabilities import (
     MODULE_CAPABILITY_REGISTRY,
+    gateway_parameter_schema,
     module_capability_gateway_parameter_schema,
     validate_module_capability_parameters,
 )
-from .commands import AgentCommandAckV1, AgentCommandV1, AgentResultV1
+from .commands import AGENT_DIAGNOSTIC_PARAMETERS, AgentCommandAckV1, AgentCommandV1, AgentResultV1
 from .cups_actions import CUPS_ACTION_PARAMETERS
 from .endpoint_policy import EndpointPolicyV1, policy_digest
 from .security_events import AgentSecurityEventBatchV1, SecurityEventAckV1
@@ -212,6 +213,13 @@ def _gateway_command_schema_extra(schema: dict[str, object]) -> None:
         }
         for capability, parameters in CUPS_ACTION_PARAMETERS.items()
     )
+    schema["allOf"].extend(
+        {
+            "if": {"properties": {"capability": {"const": capability}}},
+            "then": {"required": ["parameters"], "properties": {"parameters": gateway_parameter_schema(parameters)}},
+        }
+        for capability, (_, parameters) in AGENT_DIAGNOSTIC_PARAMETERS.items()
+    )
 
 
 class GatewayCommandV1(AgentCommandV1):
@@ -234,7 +242,7 @@ class GatewayCommandV1(AgentCommandV1):
         if self.capability in MODULE_CAPABILITY_REGISTRY:
             validate_module_capability_parameters(self.capability, self.parameters)
             return self
-        if self.capability in CUPS_ACTION_PARAMETERS:
+        if self.capability in CUPS_ACTION_PARAMETERS or self.capability in AGENT_DIAGNOSTIC_PARAMETERS:
             return self
         unexpected = set(self.parameters) - allowed_keys[self.capability]
         if unexpected:

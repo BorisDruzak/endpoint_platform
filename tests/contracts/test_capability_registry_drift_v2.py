@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import get_args
 
 from endpoint_contracts.capabilities import MODULE_CAPABILITY_REGISTRY, ModuleCapabilityNameV1
+from endpoint_contracts.commands import AGENT_DIAGNOSTIC_PARAMETERS
 from endpoint_contracts.modules import ModuleStepSafeResultV1
 from endpoint_server.db.models.operations import MODULE_OPERATION_STEP_CAPABILITIES, _MODULE_STEP_CAPABILITY_CHECK
 from endpoint_server.gateway.ws_routes import _SUPPORTED_CAPABILITIES
@@ -25,14 +26,19 @@ def test_executable_registry_matches_runtime_and_model_check() -> None:
     assert catalog <= _SUPPORTED_CAPABILITIES
     assert catalog <= set(BUILTIN_ENDPOINT_CAPABILITIES)
     command_bindings = {**_NETWORK_COMMANDS, **_READ_ONLY_COMMANDS}
-    assert catalog == set(command_bindings)
+    assert catalog | set(AGENT_DIAGNOSTIC_PARAMETERS) == set(command_bindings)
     for capability, (_, parameter_type, _) in command_bindings.items():
-        assert parameter_type is MODULE_CAPABILITY_REGISTRY[capability].parameter_model
+        if capability in MODULE_CAPABILITY_REGISTRY:
+            assert parameter_type is MODULE_CAPABILITY_REGISTRY[capability].parameter_model
+        else:
+            assert parameter_type is AGENT_DIAGNOSTIC_PARAMETERS[capability][1]
     for platform in ("linux_amd64", "windows_amd64"):
         advertised = set(compatibility_agent_hello(platform=platform).capabilities)
         expected = {name for name, descriptor in MODULE_CAPABILITY_REGISTRY.items() if platform in descriptor.metadata.platforms}
         assert expected <= advertised
         assert not (catalog - expected) & advertised
+        diagnostics = set(AGENT_DIAGNOSTIC_PARAMETERS) if platform == "windows_amd64" else set()
+        assert advertised & set(AGENT_DIAGNOSTIC_PARAMETERS) == diagnostics
 
 
 def test_latest_migration_installs_every_executable_capability() -> None:

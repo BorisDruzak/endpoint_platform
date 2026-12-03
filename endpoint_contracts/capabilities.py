@@ -653,7 +653,11 @@ def validate_module_capability_parameters(
 def module_capability_gateway_parameter_schema(capability: str) -> dict[str, object]:
     """Build the static WSS parameter schema from one closed DTO binding."""
     descriptor = module_capability_descriptor(capability)
-    parameter_schema = descriptor.parameter_model.model_json_schema()
+    return gateway_parameter_schema(descriptor.parameter_model)
+
+
+def gateway_parameter_schema(parameter_model: type[ContractModelV1]) -> dict[str, object]:
+    parameter_schema = parameter_model.model_json_schema()
     properties = deepcopy(parameter_schema.get("properties", {}))
     properties.pop("schema_version", None)
     for name, property_schema in properties.items():

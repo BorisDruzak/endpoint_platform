@@ -60,3 +60,19 @@ def test_compatibility_hello_reports_only_fixed_read_only_capabilities() -> None
 
     assert {"route.get", "adapter.list", "system.service_status"} <= set(capabilities)
     assert not any("shell" in capability or "exec" in capability for capability in capabilities)
+
+
+@pytest.mark.parametrize(
+    ("capability", "parameters", "unexpected"),
+    [
+        ("https.head", {"target": "helpdesk.example.test", "timeout_ms": 1000}, {"port": 8443}),
+        ("peripheral.summary", {"kind": "display"}, {"command": "query"}),
+    ],
+)
+def test_windows_diagnostics_use_fixed_gateway_parameters(capability, parameters, unexpected) -> None:
+    command = GatewayCommandV1.model_validate(_gateway_command(capability, parameters))
+    assert command.parameters == parameters
+    assert capability in compatibility_agent_hello(platform="windows_amd64").capabilities
+    assert capability not in compatibility_agent_hello(platform="linux_amd64").capabilities
+    with pytest.raises(ValidationError):
+        GatewayCommandV1.model_validate(_gateway_command(capability, parameters | unexpected))

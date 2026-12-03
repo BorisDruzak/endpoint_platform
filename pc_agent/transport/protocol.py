@@ -9,6 +9,7 @@ from endpoint_contracts import (
     GatewayInboundV1,
 )
 from endpoint_contracts.capabilities import MODULE_CAPABILITY_REGISTRY
+from endpoint_contracts.commands import AGENT_DIAGNOSTIC_PARAMETERS
 
 
 def compatibility_agent_hello(platform: str = "linux_amd64") -> AgentHelloV1:
@@ -34,6 +35,7 @@ def compatibility_agent_hello(platform: str = "linux_amd64") -> AgentHelloV1:
                 name for name, descriptor in MODULE_CAPABILITY_REGISTRY.items()
                 if platform in descriptor.metadata.platforms
             ),
+            *(AGENT_DIAGNOSTIC_PARAMETERS if platform == "windows_amd64" else ()),
         ],
         last_result_sequence=0,
         last_policy_revision=0,

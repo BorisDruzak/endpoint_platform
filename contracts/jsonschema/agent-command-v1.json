@@ -420,6 +420,13 @@
             "printer.cups.testpage.submit"
           ],
           "type": "string"
+        },
+        {
+          "enum": [
+            "https.head",
+            "peripheral.summary"
+          ],
+          "type": "string"
         }
       ],
       "title": "Capability"

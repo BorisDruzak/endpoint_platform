@@ -2899,6 +2899,81 @@
               "parameters"
             ]
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "capability": {
+                "const": "https.head"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "target": {
+                    "maxLength": 253,
+                    "minLength": 1,
+                    "pattern": "^(?![\\s\\S]*://)[\\s\\S]*$",
+                    "title": "Target",
+                    "type": "string"
+                  },
+                  "timeout_ms": {
+                    "maximum": 5000,
+                    "minimum": 100,
+                    "title": "Timeout Ms",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "target",
+                  "timeout_ms"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "parameters"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "capability": {
+                "const": "peripheral.summary"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "audio",
+                      "camera",
+                      "display",
+                      "imaging",
+                      "usb"
+                    ],
+                    "title": "Kind",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "parameters"
+            ]
+          }
         }
       ],
       "description": "Existing neutral command contract narrowed for the WSS control channel.",
@@ -2948,6 +3023,13 @@
               "enum": [
                 "printer.cups.queue.configure",
                 "printer.cups.testpage.submit"
+              ],
+              "type": "string"
+            },
+            {
+              "enum": [
+                "https.head",
+                "peripheral.summary"
               ],
               "type": "string"
             }

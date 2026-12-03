@@ -44,6 +44,8 @@ from pc_agent.primitives.service_printer.handlers import (
 from pc_agent.primitives.software.handlers import software_find, software_list
 from pc_agent.primitives.filesystem.handlers import file_metadata, free_space, path_exists
 from pc_agent.primitives.eventlog.handlers import event_query, recent_errors
+from pc_agent.primitives.peripheral import peripheral_summary
+from endpoint_contracts.peripheral_primitives import PeripheralSummaryParametersV1
 
 
 _READ_ONLY_COMMANDS: dict[str, tuple[str, type[Any], Callable[[Any], Any]]] = {
@@ -65,6 +67,7 @@ _READ_ONLY_COMMANDS: dict[str, tuple[str, type[Any], Callable[[Any], Any]]] = {
     "filesystem.file_metadata": ("filesystem_file_metadata_parameters_v1", FileMetadataParametersV1, file_metadata),
     "eventlog.query": ("eventlog_query_parameters_v1", EventQueryParametersV1, event_query),
     "eventlog.recent_errors": ("eventlog_recent_errors_parameters_v1", RecentErrorsParametersV1, recent_errors),
+    "peripheral.summary": ("peripheral_summary_parameters_v1", PeripheralSummaryParametersV1, peripheral_summary),
 }
 
 
