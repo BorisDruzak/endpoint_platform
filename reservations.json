@@ -1733,6 +1733,13 @@
     },
     {
       "after": "3.2.293",
+      "alt_unsigned_build": {
+        "build_receipt_sha256": "dcbd78c0799bfecd849bcb16bd78b3b6c03e27cc61d545c1cc3643d1076de8a3",
+        "build_revision": "bf4ec68804007d4b7bd045868495d269585893c8",
+        "recorded_at": "2026-12-03T04:28:04.337560+00:00",
+        "request_id": "074da187-f2da-4d70-b85d-0a40c2840843",
+        "version": "3.2.296"
+      },
       "bound_at": "2026-12-03T04:23:32.601986+00:00",
       "build_revision": "bf4ec68804007d4b7bd045868495d269585893c8",
       "inventories": {
