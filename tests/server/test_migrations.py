@@ -271,7 +271,7 @@ def test_command_delivery_index_round_trip_preserves_rows(empty_database_url: st
         (second_delivery, command_id, "acknowledged"),
     ]
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "0055_command_delivery_lookup")
     indexes = asyncio.run(_fetch(plain_url, index_query))
     assert [tuple(row) for row in indexes] == [(True, False, 1, "command_id")]
     assert [tuple(row) for row in asyncio.run(_fetch(plain_url, row_query))] == expected_rows
@@ -316,7 +316,7 @@ def test_context_collection_history_index_round_trip_preserves_rows(empty_databa
     """
     assert not asyncio.run(_fetch(plain_url, index_query))
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "0056_context_collection_history")
     index, = asyncio.run(_fetch(plain_url, index_query))
     assert (index["indisvalid"], index["indisunique"], index["indnkeyatts"]) == (True, False, 4)
     assert index["definition"].endswith("(device_id, profile, requested_at DESC, id DESC)")
