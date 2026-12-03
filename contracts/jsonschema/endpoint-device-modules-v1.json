@@ -64,6 +64,7 @@
             "dns.resolve",
             "network.ping",
             "tcp.connect",
+            "network.service_path",
             "route.get",
             "adapter.list",
             "system.service_status",
@@ -75,6 +76,7 @@
             "printer.list",
             "printer.status",
             "printer.queue.summary",
+            "printer.queue.inspect",
             "software.list",
             "software.find",
             "filesystem.free_space",
@@ -83,7 +85,9 @@
             "eventlog.query",
             "eventlog.recent_errors",
             "https.head",
-            "peripheral.summary"
+            "peripheral.summary",
+            "eventlog.metadata",
+            "system.resource_series"
           ],
           "title": "Capability",
           "type": "string"

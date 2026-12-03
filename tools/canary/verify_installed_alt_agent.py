@@ -207,8 +207,9 @@ def collect_preflight(
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--expected-endpoint-origin", required=True)
-    parser.add_argument("--expected-source-revision", required=True)
+    parser.add_argument("--expected-endpoint-origin")
+    parser.add_argument("--expected-source-revision")
+    parser.add_argument("--offline-report", action="store_true", help="collect local diagnostic facts without a Gateway check")
     parser.add_argument("--service-unit", default="endpoint-agent.service")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--install-root", type=Path, default=Path("/opt/endpoint-agent"))
@@ -218,8 +219,17 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
     try:
+        if args.offline_report:
+            from pc_agent.runtime.diagnostic_preflight import LocalDiagnosticPreflight, collect_preflight as offline_report
+
+            payload = offline_report(args.data_root, args.install_root).model_dump(mode="json")
+            write_secure_json(args.output, payload, allowed_keys=frozenset(LocalDiagnosticPreflight.model_fields))
+            return 0
+        if not args.expected_endpoint_origin or not args.expected_source_revision:
+            parser.error("--expected-endpoint-origin and --expected-source-revision are required for online verification")
         payload = collect_preflight(
             expected_endpoint_origin=args.expected_endpoint_origin,
             expected_source_revision=args.expected_source_revision,

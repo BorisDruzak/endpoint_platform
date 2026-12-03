@@ -67,6 +67,7 @@ from endpoint_server.operations.service import (
     expire_operation_if_due,
 )
 from endpoint_server.modules.recipe_engine import (
+    RecipeCommandPlanItem,
     RecipeExecutionError,
     build_recipe_command_plan,
 )
@@ -162,6 +163,25 @@ def _command_payload(
         deadline_at=deadline_at,
         correlation=correlation,
     )
+
+
+def _planned_module_step(
+    module_version: ModuleVersion, operation: EndpointOperation, step: ModuleOperationStep,
+) -> RecipeCommandPlanItem:
+    if not isinstance(operation.module_inputs, dict):
+        raise CommandStateRejected("module recipe inputs are unavailable")
+    try:
+        recipe = EndpointRecipeModuleSpecV1.model_validate(module_version.recipe)
+        plan = build_recipe_command_plan(recipe, operation.module_inputs)
+    except (RecipeExecutionError, ValueError) as error:
+        raise CommandStateRejected("module recipe plan is unavailable") from error
+    plan_item = next(
+        (item for item in plan if item.sequence == step.sequence and item.step_id == step.recipe_step_key),
+        None,
+    )
+    if plan_item is None or plan_item.capability != step.capability:
+        raise CommandStateRejected("module step plan is unavailable")
+    return plan_item
 
 
 def _module_step_payload(
@@ -309,6 +329,7 @@ async def _next_pending_module_command(
             step.command_id = command.id
             step.status = "delivered"
             operation.status = "delivered"
+            step.delivery_transition_at = operation.delivery_transition_at = now
             session.add(
                 CommandDelivery(
                     id=uuid4(),
@@ -330,22 +351,7 @@ async def _next_pending_module_command(
                 **operation.parameters,
                 "execution_platform": agent_platform,
             }
-        try:
-            recipe = EndpointRecipeModuleSpecV1.model_validate(module_version.recipe)
-            plan = build_recipe_command_plan(recipe, operation.module_inputs)
-        except (RecipeExecutionError, ValueError) as error:
-            raise CommandStateRejected("module recipe plan is unavailable") from error
-        plan_item = next(
-            (
-                item
-                for item in plan
-                if item.sequence == step.sequence
-                and item.step_id == step.recipe_step_key
-            ),
-            None,
-        )
-        if plan_item is None or plan_item.capability != step.capability:
-            raise CommandStateRejected("module step plan is unavailable")
+        plan_item = _planned_module_step(module_version, operation, step)
         return _module_step_payload(
             command,
             operation,
@@ -369,7 +375,8 @@ def result_payload_digest(result: AgentResultV1) -> str:
         update={"completed_at": result.completed_at.astimezone(UTC)}
     )
     payload = json.dumps(
-        normalized.model_dump(mode="json"),
+        # A replay can pass through a Gateway that does not negotiate timing.
+        normalized.model_dump(mode="json", exclude={"collection_elapsed_ms"}),
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
@@ -441,7 +448,16 @@ def _safe_module_step_result(
             raise CommandStateRejected("module step result is unavailable") from error
         if accepted.status != "failed":
             raise CommandStateRejected("failed module result is inconsistent")
-        return None, accepted.error_code or "module_step_failed"
+        # These diagnostics carry closed stage observations even on failure.
+        safe_result = (
+            accepted.model_dump(mode="json")
+            if step.capability in {
+                "process.find", "network.service_path", "eventlog.metadata", "printer.queue.inspect",
+                "system.resource_series",
+            }
+            else None
+        )
+        return safe_result, accepted.error_code or "module_step_failed"
     if result.result_items:
         raise CommandStateRejected("terminal module step must not contain raw results")
     return None, "module_step_failed"
@@ -569,6 +585,13 @@ async def _record_module_step_result(
     ):
         raise CommandStateRejected("module result timing is unavailable")
     safe_result, error_code = _safe_module_step_result(step, result)
+    if step.capability == "network.service_path" and safe_result is not None:
+        version = await session.get(ModuleVersion, operation.module_version_id)
+        if version is None:
+            raise CommandStateRejected("module version is unavailable for result")
+        expected = _planned_module_step(version, operation, step).parameters["destination_key"]
+        if safe_result["destination_key"] != expected:
+            raise CommandStateRejected("service path destination does not match the delivered step")
     stored = CommandResult(
         id=uuid4(),
         command_id=command.id,
@@ -584,6 +607,7 @@ async def _record_module_step_result(
     delivery.status = result.status
     step.status = result.status
     step.safe_result_json = safe_result
+    step.collection_elapsed_ms = result.collection_elapsed_ms
     step.error_code = error_code
     step.completed_at = accepted_at
     if result.status == "succeeded":
@@ -605,8 +629,9 @@ async def _record_module_step_result(
             await _append_module_terminal_audit(
                 session, operation, step, occurred_at=accepted_at
             )
-        else:
+        elif operation.status != "running":
             operation.status = "running"
+            operation.delivery_transition_at = accepted_at
     else:
         operation.status = result.status
         operation.completed_at = accepted_at
@@ -1291,17 +1316,22 @@ class CommandService:
                         raise CommandStateRejected(
                             "module acknowledgement is unavailable"
                         )
+                    transitioned_at = datetime.now(UTC)
                     if (
                         command.status != "running"
                         or acknowledgement.status == "running"
                     ):
                         command.status = acknowledgement.status
                         delivery.status = acknowledgement.status
+                        if step.status != acknowledgement.status:
+                            step.delivery_transition_at = transitioned_at
                         step.status = acknowledgement.status
                     if (
                         module_operation.status != "running"
                         or acknowledgement.status == "running"
                     ):
+                        if module_operation.status != acknowledgement.status:
+                            module_operation.delivery_transition_at = transitioned_at
                         module_operation.status = acknowledgement.status
                     if delivery.acknowledged_at is None:
                         delivery.acknowledged_at = acknowledgement.acknowledged_at

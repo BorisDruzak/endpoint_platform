@@ -47,6 +47,24 @@ def test_runtime_settings_rejects_invalid_network_probe_allowlist_before_start(
         settings.validate()
 
 
+def test_invalid_optional_service_catalog_disables_only_service_path(tmp_path, caplog) -> None:
+    settings = _settings(
+        tmp_path, network_probe_allowed_cidrs=("10.20.0.0/16",),
+        network_probe_allowed_suffixes=(".example.test",),
+        network_probe_service_destinations='{"app":{"invalid":"private-value"}}',
+    )
+
+    settings.validate()
+    executor = RuntimeApplication(settings).dependencies.create_executor()
+    policy = executor._network_probe_policy
+
+    policy.require_allowed("api.example.test")
+    policy.require_allowed("10.20.1.10")
+    assert not policy.service_path_configured
+    assert "network_service_path_catalog_invalid" in caplog.text
+    assert "private-value" not in caplog.text
+
+
 def test_default_runtime_executor_uses_settings_network_probe_policy(
     tmp_path: Path,
 ) -> None:

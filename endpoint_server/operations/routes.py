@@ -28,7 +28,9 @@ from endpoint_contracts import (
     EndpointOperationCreateV1,
     EndpointOperationV1,
 )
+from endpoint_contracts.diagnostics import EndpointDiagnosticPresenceV1, EndpointDiagnosticSessionV1
 from endpoint_server.auth.scopes import (
+    CONTEXT_READ_SCOPE,
     DEVICES_READ_SCOPE,
     OPERATIONS_CANCEL_SCOPE,
     OPERATIONS_CREATE_SCOPE,
@@ -42,6 +44,7 @@ from endpoint_server.context.policy import OPERATION_RESULT_TTL
 from endpoint_server.http.correlation import CORRELATION_ID_PATTERN
 
 from .capabilities import project_available_capabilities
+from .diagnostics import project_diagnostic_session, project_presence
 from .projection import project_diagnostic_result, project_operation
 from .service import (
     OperationConflict,
@@ -106,6 +109,18 @@ class DeviceSummaryEnvelope(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     data: EndpointDeviceSummaryV1
+
+
+class DeviceDiagnosticPresenceEnvelope(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    data: EndpointDiagnosticPresenceV1
+
+
+class DeviceDiagnosticSessionEnvelope(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    data: EndpointDiagnosticSessionV1
 
 
 class OperationResponseData(BaseModel):
@@ -240,6 +255,65 @@ async def read_endpoint_device(
             last_seen_at=last_seen_at,
         )
     )
+
+
+@router.get(
+    "/devices/{device_id}/diagnostic-presence",
+    response_model=DeviceDiagnosticPresenceEnvelope,
+    dependencies=[Security(service_bearer, scopes=[DEVICES_READ_SCOPE])],
+    responses={
+        200: {"headers": _CORRELATION_RESPONSE_HEADERS},
+        404: {"description": "Active device not found", "headers": _CORRELATION_RESPONSE_HEADERS},
+        **_COMMON_ERROR_RESPONSES,
+    },
+    openapi_extra={"x-required-scopes": [DEVICES_READ_SCOPE]},
+)
+async def read_device_diagnostic_presence(
+    device_id: UUID,
+    request: Request,
+    response: Response,
+    correlation_id: Annotated[
+        str, Header(alias="X-Correlation-ID", min_length=1, max_length=128, pattern=CORRELATION_ID_PATTERN),
+    ],
+    _: Annotated[ServicePrincipal, Depends(require_service_scope(DEVICES_READ_SCOPE))],
+) -> DeviceDiagnosticPresenceEnvelope:
+    """Return contact history and capabilities only for a current Gateway session."""
+    async with request.app.state.session_provider() as session:
+        data = await project_presence(session, request.app.state.gateway_connection_registry, device_id)
+    if data is None:
+        raise _api_error(status.HTTP_404_NOT_FOUND, "endpoint_operation_device_not_found")
+    _echo_correlation(response, correlation_id)
+    return DeviceDiagnosticPresenceEnvelope(data=data)
+
+
+@router.get(
+    "/devices/{device_id}/diagnostic-session",
+    response_model=DeviceDiagnosticSessionEnvelope,
+    dependencies=[Security(service_bearer, scopes=[DEVICES_READ_SCOPE, CONTEXT_READ_SCOPE])],
+    responses={
+        200: {"headers": _CORRELATION_RESPONSE_HEADERS},
+        404: {"description": "Active device not found", "headers": _CORRELATION_RESPONSE_HEADERS},
+        **_COMMON_ERROR_RESPONSES,
+    },
+    openapi_extra={"x-required-scopes": [DEVICES_READ_SCOPE, CONTEXT_READ_SCOPE]},
+)
+async def read_device_diagnostic_session(
+    device_id: UUID,
+    request: Request,
+    response: Response,
+    correlation_id: Annotated[
+        str, Header(alias="X-Correlation-ID", min_length=1, max_length=128, pattern=CORRELATION_ID_PATTERN),
+    ],
+    _: Annotated[ServicePrincipal, Depends(require_service_scope(DEVICES_READ_SCOPE))],
+    __: Annotated[ServicePrincipal, Depends(require_service_scope(CONTEXT_READ_SCOPE))],
+) -> DeviceDiagnosticSessionEnvelope:
+    """Return bounded service, interactive-session and Browser Sensor observations."""
+    async with request.app.state.session_provider() as session:
+        data = await project_diagnostic_session(session, request.app.state.gateway_connection_registry, device_id)
+    if data is None:
+        raise _api_error(status.HTTP_404_NOT_FOUND, "endpoint_operation_device_not_found")
+    _echo_correlation(response, correlation_id)
+    return DeviceDiagnosticSessionEnvelope(data=data)
 
 
 @router.get(

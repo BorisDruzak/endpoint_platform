@@ -23,14 +23,17 @@ from sqlalchemy.ext.asyncio import (
 
 from endpoint_server.auth.scopes import ServicePrincipal
 from endpoint_server.config import Settings
-from endpoint_server.context.models import ContextCollection, ContextSnapshot
+from endpoint_server.context.models import ContextCollection, ContextCurrent, ContextSnapshot
+from endpoint_server.policy.models import BrowserStatusCurrent
 from endpoint_server.gateway.connection_registry import GatewayConnection
 from endpoint_server.db.models import (
     AuditEvent,
     Command,
+    CommandDelivery,
     CommandResult,
     Device,
     DeviceInstance,
+    DeviceSession,
     EndpointOperation,
     ModuleDefinition,
     ModuleLiveTest,
@@ -120,6 +123,7 @@ def _settings(
     *,
     enabled: bool,
     network_primitives_enabled: bool = False,
+    network_service_path_enabled: bool = False,
     module_platform_enabled: bool = False,
     module_execution_enabled: bool = False,
 ) -> Settings:
@@ -134,6 +138,7 @@ def _settings(
         artifact_root=Path("artifacts"),
         endpoint_operations_api_enabled=enabled,
         endpoint_network_primitives_enabled=network_primitives_enabled,
+        endpoint_network_service_path_enabled=network_service_path_enabled,
         endpoint_network_probe_allowed_cidrs=(
             (ipaddress.ip_network("10.20.0.0/16"),)
             if network_primitives_enabled
@@ -176,11 +181,15 @@ async def route_fixture(
         ServiceClient.__table__,
         Device.metadata.tables["installation_states"], Device.__table__,
         DeviceInstance.__table__,
+        DeviceSession.__table__,
         Command.__table__,
+        CommandDelivery.__table__,
         CommandResult.__table__,
         AuditEvent.__table__,
         ContextCollection.__table__,
         ContextSnapshot.__table__,
+        ContextCurrent.__table__,
+        BrowserStatusCurrent.__table__,
         EndpointOperation.__table__,
         OperationEvidence.__table__,
         ModuleDefinition.__table__,
@@ -227,6 +236,10 @@ async def route_fixture(
             client=owner,
             credential=_credential(owner, ["devices.read"]),
         ),
+        "diagnostic-session-reader": ServicePrincipal(
+            client=owner,
+            credential=_credential(owner, ["devices.read", "context.read"]),
+        ),
         "creator-old": ServicePrincipal(
             client=owner,
             credential=_credential(owner, ["operations.create"]),
@@ -262,6 +275,10 @@ async def route_fixture(
         "module-reader": ServicePrincipal(
             client=owner,
             credential=_credential(owner, ["module_operations.read"]),
+        ),
+        "foreign-module-reader": ServicePrincipal(
+            client=foreign,
+            credential=_credential(foreign, ["module_operations.read"]),
         ),
         "foreign-reader": ServicePrincipal(
             client=foreign,
@@ -564,6 +581,53 @@ async def test_capabilities_requires_devices_read_and_exposes_only_safe_availabi
 
 
 @pytest.mark.asyncio
+async def test_diagnostic_presence_distinguishes_current_stale_and_unobserved(route_fixture: RouteFixture) -> None:
+    app = create_app(_settings(enabled=True), route_fixture.session_provider)
+    device_id = route_fixture.device.id
+    path = f"/api/v1/devices/{device_id}/diagnostic-presence"
+    now = datetime.now(UTC)
+    instance = DeviceInstance(
+        id=uuid4(), device_id=device_id, instance_identifier="internal-instance",
+        agent_version="3.2.205", last_seen_at=now,
+    )
+    live = DeviceSession(
+        id=uuid4(), device_id=device_id, device_instance_id=instance.id,
+        session_identifier="internal-session", last_seen_at=now, expires_at=now + timedelta(hours=1),
+        source_address="192.0.2.5",
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://endpoint.sosnadmin.local",
+    ) as client:
+        denied = await client.get(path, headers=_authorization("creator-old"))
+        assert denied.status_code == 403 and denied.headers["X-Correlation-ID"] == "test-correlation-id"
+        initial = await client.get(path, headers=_authorization("devices-reader"))
+        assert initial.status_code == 200
+        assert initial.json()["data"]["state"] == "unknown"
+        async with route_fixture.session_provider() as session:
+            session.add(instance)
+            await session.flush()
+            session.add(live)
+            await session.commit()
+        await app.state.gateway_connection_registry.register(GatewayConnection(
+            device_id=device_id, session_id=live.id, websocket=object(), agent_version="3.2.205",
+            platform="linux_amd64", effective_capabilities=frozenset({"process.find"}),
+        ))
+        current = await client.get(path, headers=_authorization("devices-reader"))
+        async with route_fixture.session_provider() as session:
+            persisted = await session.get(DeviceSession, live.id)
+            persisted.last_seen_at = now - timedelta(minutes=10)
+            await session.commit()
+        stale = await client.get(path, headers=_authorization("devices-reader"))
+
+    assert current.json()["data"]["state"] == "current"
+    assert current.json()["data"]["agent_version"] == "3.2.205"
+    assert current.json()["data"]["effective_capabilities"] == ["process.find"]
+    assert "internal-session" not in current.text and "192.0.2.5" not in current.text
+    assert stale.json()["data"]["state"] == "stale"
+    assert stale.json()["data"]["effective_capabilities"] == []
+
+
+@pytest.mark.asyncio
 async def test_capabilities_project_active_typed_network_primitive_without_connection_internals(
     route_fixture: RouteFixture,
 ) -> None:
@@ -603,6 +667,85 @@ async def test_capabilities_project_active_typed_network_primitive_without_conne
 
 
 @pytest.mark.asyncio
+async def test_diagnostic_session_keeps_service_and_user_observations_independent(route_fixture: RouteFixture) -> None:
+    app = create_app(_settings(enabled=True), route_fixture.session_provider)
+    device_id = route_fixture.device.id
+    now = datetime.now(UTC)
+    path = f"/api/v1/devices/{device_id}/diagnostic-session"
+    headers = _authorization("diagnostic-session-reader")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://endpoint.sosnadmin.local",
+    ) as client:
+        assert (await client.get(path, headers=_authorization("devices-reader"))).status_code == 403
+        initial = await client.get(path, headers=headers)
+        assert initial.status_code == 200 and initial.json()["data"]["interactive"]["state"] == "unknown"
+        observation_id, policy_id = uuid4(), uuid4()
+        async with route_fixture.session_provider() as session:
+            collection = ContextCollection(
+                id=uuid4(), device_id=device_id, profile="session_v1", requested_by="scheduler",
+                idempotency_key="test-session", status="completed", requested_at=now,
+            )
+            session.add(collection)
+            await session.flush()
+            projection = {
+                "schema_version": "device_context_v1", "profile": "session_v1", "collected_at": now.isoformat(),
+                "sections": {"interactive_session_present": True, "current_user_login": "private-user"},
+                "warnings": [],
+            }
+            snapshot = ContextSnapshot(
+                id=uuid4(), collection_id=collection.id, device_id=device_id, profile="session_v1",
+                collected_at=now, normalized_projection=projection,
+            )
+            session.add(snapshot)
+            await session.flush()
+            current = ContextCurrent(
+                id=uuid4(), device_id=device_id, profile="session_v1", snapshot_id=snapshot.id,
+                updated_at=now, last_observed_at=now, last_projection=projection,
+            )
+            session.add(current)
+            for family in ("chrome", "yandex"):
+                session.add(BrowserStatusCurrent(
+                    device_id=device_id, browser_family=family, observation_id=observation_id, policy_id=policy_id,
+                    policy_version=1, observed_at=now, received_at=now, browser_state="DETECTED",
+                    running_state="RUNNING", policy_owner="ENDPOINT", installation_policy_state="APPLIED",
+                    native_host_state="READY", extension_version="1.0", extension_install_type="ADMIN",
+                    extension_last_seen_at=now, last_running_at=now,
+                ))
+            await session.commit()
+        fresh = await client.get(path, headers=headers)
+        async with route_fixture.session_provider() as session:
+            recorded = await session.get(ContextCurrent, current.id)
+            recorded.last_projection = {
+                **projection, "sections": {"interactive_session_present": False, "current_user_login": None},
+            }
+            rows = (
+                await session.scalars(select(BrowserStatusCurrent).where(BrowserStatusCurrent.device_id == device_id))
+            ).all()
+            for row in rows:
+                row.observed_at = row.extension_last_seen_at = row.last_running_at = now - timedelta(minutes=5)
+            await session.commit()
+        no_login = await client.get(path, headers=headers)
+        async with route_fixture.session_provider() as session:
+            recorded = await session.get(ContextCurrent, current.id)
+            recorded.last_projection = {
+                **recorded.last_projection, "collected_at": (now - timedelta(minutes=30)).isoformat(),
+            }
+            await session.commit()
+        aged = await client.get(path, headers=headers)
+
+    data = fresh.json()["data"]
+    assert data["service_presence"]["state"] == "unknown"
+    assert data["interactive"]["state"] == "present"
+    assert {item["state"] for item in data["browsers"]} == {"active"}
+    assert "private-user" not in fresh.text
+    assert no_login.json()["data"]["interactive"]["state"] == "absent"
+    assert {item["state"] for item in no_login.json()["data"]["browsers"]} == {"unknown"}
+    assert {item["reason"] for item in no_login.json()["data"]["browsers"]} == {"stale"}
+    assert aged.json()["data"]["interactive"]["state"] == "unknown"
+    assert aged.json()["data"]["interactive"]["reason"] == "stale"
+
+
+@pytest.mark.asyncio
 async def test_default_false_module_platform_flag_registers_no_module_routes(
     route_fixture: RouteFixture,
 ) -> None:
@@ -620,8 +763,9 @@ async def test_default_false_module_platform_flag_registers_no_module_routes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("service_path_enabled", [False, True])
 async def test_module_capability_catalog_is_flagged_scoped_and_closed(
-    route_fixture: RouteFixture,
+    route_fixture: RouteFixture, service_path_enabled: bool,
 ) -> None:
     disabled = create_app(
         _settings(enabled=True, module_platform_enabled=False),
@@ -630,7 +774,9 @@ async def test_module_capability_catalog_is_flagged_scoped_and_closed(
     assert "/api/v1/module-capabilities" not in disabled.openapi()["paths"]
 
     app = create_app(
-        _settings(enabled=True, module_platform_enabled=True),
+        _settings(
+            enabled=True, module_platform_enabled=True, network_service_path_enabled=service_path_enabled,
+        ),
         route_fixture.session_provider,
     )
     async with httpx.AsyncClient(
@@ -669,7 +815,8 @@ async def test_module_capability_catalog_is_flagged_scoped_and_closed(
         "adapter.list",
         "system.service_status",
     ]
-    assert len(payload["items"]) == 21
+    assert len(payload["items"]) == 21 + service_path_enabled
+    assert ("network.service_path" in {item["capability"] for item in payload["items"]}) is service_path_enabled
     assert payload["items"][6]["capability"] == "system.resource_snapshot"
     assert payload["items"][4]["parameters"] == []
     assert payload["items"][5]["parameters"] == [
@@ -1163,7 +1310,9 @@ async def test_module_operation_execution_route_is_flagged_scoped_and_idempotent
             path, json=body, headers={**headers, **_authorization("modules-writer")}
         )
         created = await client.post(path, json=body, headers=headers)
-        replay = await client.post(path, json=body, headers=headers)
+        replay = await client.post(
+            path, json=body, headers={**headers, "X-Correlation-ID": "module-operation-retry"}
+        )
         read = await client.get(
             f"/api/v1/module-operations/{created.json()['data']['operation_id']}",
             headers={
@@ -1171,11 +1320,31 @@ async def test_module_operation_execution_route_is_flagged_scoped_and_idempotent
                 "X-Correlation-ID": "module-operation-read-1",
             },
         )
+        delivery_path = f"/api/v1/module-operations/{created.json()['data']['operation_id']}/delivery"
+        delivery = await client.get(delivery_path, headers=_authorization("module-reader"))
+        foreign_delivery = await client.get(delivery_path, headers=_authorization("foreign-module-reader"))
+        terminal_at = datetime.now(UTC)
+        command_id = uuid4()
+        async with route_fixture.session_provider() as session:
+            operation = await session.get(EndpointOperation, UUID(created.json()["data"]["operation_id"]))
+            step = await session.scalar(select(ModuleOperationStep).where(ModuleOperationStep.operation_id == operation.id))
+            session.add(Command(
+                id=command_id, device_id=operation.device_id, command_identifier="trace-command",
+                command_kind="dns.resolve", status="failed", created_at=terminal_at - timedelta(seconds=1),
+            ))
+            await session.flush()
+            step.command_id = command_id
+            step.status = operation.status = "failed"
+            step.completed_at = operation.completed_at = terminal_at
+            step.error_code = operation.error_code = "dns_timed_out"
+            await session.commit()
+        terminal_delivery = await client.get(delivery_path, headers=_authorization("module-reader"))
 
     assert forbidden.status_code == 403
     assert created.status_code == 201
     assert replay.status_code == 200
     assert created.headers["X-Correlation-ID"] == "module-operation-1"
+    assert replay.headers["X-Correlation-ID"] == "module-operation-retry"
     assert created.json()["data"] == {
         "schema_version": "endpoint_module_operation_v1",
         "operation_id": created.json()["data"]["operation_id"],
@@ -1203,6 +1372,24 @@ async def test_module_operation_execution_route_is_flagged_scoped_and_idempotent
     assert not {"recipe", "inputs", "idempotency_key", "command_id"}.intersection(
         json.dumps(read.json())
     )
+    assert delivery.status_code == 200 and foreign_delivery.status_code == 404
+    assert foreign_delivery.headers["X-Correlation-ID"] == "test-correlation-id"
+    trace = delivery.json()["data"]
+    assert trace["operation_id"] == created.json()["data"]["operation_id"]
+    assert trace["state"] == "queued" and trace["reason"] is None
+    assert trace["steps"][0]["step_id"] == "dns"
+    assert trace["steps"][0]["command_id"] is None
+    assert trace["steps"][0]["execution"] == "pending"
+    assert trace["steps"][0]["evidence_state"] == "unavailable"
+    assert trace["last_transition_at"] == created.json()["data"]["created_at"]
+    assert "10.20.1.10" not in delivery.text
+    finalized = terminal_delivery.json()["data"]
+    assert finalized["operation_id"] == replay.json()["data"]["operation_id"]
+    assert finalized["state"] == "failed" and finalized["reason"] == "dns_timed_out"
+    assert finalized["steps"][0]["command_id"] == str(command_id)
+    assert finalized["steps"][0]["gateway_elapsed_ms"] == 1000
+    assert finalized["steps"][0]["observation"] is None
+    assert datetime.fromisoformat(finalized["last_transition_at"]) == terminal_at
 
 
 @pytest.mark.asyncio

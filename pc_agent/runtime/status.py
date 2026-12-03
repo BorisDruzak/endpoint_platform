@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from enum import Enum
 
-from pc_agent.transport.base import GatewayProtocolIncompatible
+from pc_agent.transport.base import (
+    GatewayCredentialRejected,
+    GatewayProtocolIncompatible,
+    GatewayRetryableError,
+    GatewayTerminalError,
+)
 
 
 class ControlState(str, Enum):
@@ -34,6 +40,7 @@ class RuntimeStatus:
     reconnect_attempts: int = 0
     last_error: str | None = None
     control_state: ControlState = ControlState.RETRYING
+    gateway_failure_sink: Callable[[BaseException], None] | None = field(default=None, repr=False, compare=False)
 
     def transition(
         self, phase: RuntimePhase, *, error: BaseException | None = None
@@ -44,6 +51,10 @@ class RuntimeStatus:
             self.control_state = ControlState.CONNECTED
         elif phase in {RuntimePhase.CREDENTIAL_REJECTED, RuntimePhase.FAILED}:
             self.control_state = ControlState.TERMINAL_LOCAL
+        if self.gateway_failure_sink is not None and isinstance(
+            error, (GatewayCredentialRejected, GatewayRetryableError, GatewayTerminalError),
+        ):
+            self.gateway_failure_sink(error)
 
     def record_reconnect(self, error: BaseException) -> None:
         self.reconnect_attempts += 1

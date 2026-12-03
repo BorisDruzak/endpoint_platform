@@ -262,7 +262,10 @@ async def console_module_capabilities(
     _: Annotated[AdminPrincipal, Depends(require_admin)],
 ) -> dict[str, object]:
     _require_platform(request)
-    catalog = module_capability_catalog().model_dump(mode="json")
+    catalog = module_capability_catalog(
+        include_service_path=request.app.state.settings.endpoint_network_service_path_enabled,
+        include_diagnostic_extensions=request.app.state.settings.endpoint_diagnostic_extensions_enabled,
+    ).model_dump(mode="json")
     category_labels = {
         "network": "Сеть", "system": "Система", "process": "Процессы",
         "service": "Службы", "printer": "Печать", "software": "ПО",

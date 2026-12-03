@@ -10,7 +10,7 @@ import re
 import ssl
 import stat
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -28,6 +28,7 @@ from pc_agent.enrollment_identity import (
     ENROLLMENT_IDENTITY_FILENAME,
     read_enrollment_device_id,
 )
+from pc_agent.primitives.network.destinations import parse_service_destinations
 from pc_agent.primitives.network.policy import AgentNetworkProbePolicy
 from pc_agent.policy.cache import AppliedPolicyCache
 from pc_agent.policy.runtime import PolicyApplicator, PolicyRuntime
@@ -52,6 +53,7 @@ from pc_agent.transport.websocket import (
 from pc_agent.version import AGENT_VERSION
 
 from .command_executor import CommandExecutor
+from .diagnostic_preflight import LocalDiagnosticEvidence
 from .lifecycle import (
     CredentialRejected,
     RuntimeDependencies,
@@ -80,6 +82,7 @@ class RuntimeSettings:
     migration_http_pull_fallback: bool = False
     network_probe_allowed_cidrs: tuple[str, ...] = ()
     network_probe_allowed_suffixes: tuple[str, ...] = ()
+    network_probe_service_destinations: str | None = None
     launcher_version: str | None = None
     package_managed_updates: bool = False
     fallback_endpoint_origin: str | None = None
@@ -125,16 +128,26 @@ class RuntimeSettings:
                 isinstance(value, str) for value in values
             ):
                 raise ValueError(f"{name} must be a tuple of strings")
-        self.network_probe_policy()
+        self.network_probe_policy(report_invalid_catalog=True)
         if not self.ca_file.is_file():
             raise ValueError("Endpoint CA file is missing")
 
-    def network_probe_policy(self) -> AgentNetworkProbePolicy:
+    def network_probe_policy(self, *, report_invalid_catalog: bool = False) -> AgentNetworkProbePolicy:
         """Build the local fail-closed allowlist for typed network commands."""
-        return AgentNetworkProbePolicy.from_values(
+        policy = AgentNetworkProbePolicy.from_values(
             allowed_cidrs=self.network_probe_allowed_cidrs,
             allowed_suffixes=self.network_probe_allowed_suffixes,
+            service_ca_file=self.ca_file,
         )
+        if self.network_probe_service_destinations is None:
+            return policy
+        try:
+            destinations = parse_service_destinations(self.network_probe_service_destinations)
+        except ValueError:
+            if report_invalid_catalog:
+                logger.warning("network_service_path_catalog_invalid")
+            return policy
+        return replace(policy, service_destinations=destinations)
 
 
 class RuntimeApplication:
@@ -145,7 +158,8 @@ class RuntimeApplication:
     ) -> None:
         self.settings = settings
         self.dependencies = dependencies or _default_dependencies(settings)
-        self.status = RuntimeStatus()
+        evidence = _strict_wss_diagnostic_evidence(settings)
+        self.status = RuntimeStatus(gateway_failure_sink=evidence.record_gateway_failure if evidence else None)
 
     async def run(self) -> int:
         return await RuntimeLifecycle(
@@ -159,6 +173,12 @@ async def run_runtime(settings: RuntimeSettings) -> int:
     except ValueError:
         return 1
     return await RuntimeApplication(settings).run()
+
+
+def _strict_wss_diagnostic_evidence(settings: RuntimeSettings | None) -> LocalDiagnosticEvidence | None:
+    if settings is not None and settings.transport_mode == "gateway_wss" and not settings.migration_http_pull_fallback:
+        return LocalDiagnosticEvidence(settings.data_root)
+    return None
 
 
 def _default_dependencies(
@@ -176,7 +196,11 @@ def _default_dependencies(
     async def after_handshake(actual_settings):
         await _startup_proof_hook(actual_settings)
 
+    diagnostic_evidence = _strict_wss_diagnostic_evidence(settings)
+
     async def after_gateway_hello(hello):
+        if diagnostic_evidence is not None:
+            await asyncio.to_thread(diagnostic_evidence.record_gateway_ready)
         if staged_writer is not None:
             staged_writer.record_handshake(hello)
 
@@ -731,15 +755,19 @@ def _create_tray_status_writer(settings: object):
 
 
 def _create_completion_sink(settings: object):
-    """Persist the bounded marker only for the Windows service runtime."""
-    if os.name != "nt" or not isinstance(settings, RuntimeSettings):
+    """Keep a redacted diagnostic marker alongside existing Windows canary proofs."""
+    if not isinstance(settings, RuntimeSettings):
         return None
+    diagnostic_evidence = LocalDiagnosticEvidence(settings.data_root)
+    if os.name != "nt":
+        return diagnostic_evidence.record_completion
     from pc_agent.platform.windows.completion_proof import WindowsCompletionProofWriter
 
     writer = WindowsCompletionProofWriter(settings.data_root)
     canary_status_writer = _create_canary_status_writer(settings)
 
     def append(marker: dict[str, object]) -> None:
+        diagnostic_evidence.record_completion(marker)
         writer.append_marker(marker)
         if canary_status_writer is not None:
             canary_status_writer.with_completion(str(marker["command_id"]))
@@ -805,7 +833,13 @@ def _load_hello(settings: object) -> AgentHelloV1:
         features.append("endpoint.policy-readiness.v1")
         if features:
             values["protocol_features"] = features
-    return compatibility_agent_hello(platform=platform).model_copy(update=values)
+    hello = compatibility_agent_hello(
+        platform=platform,
+        service_path_configured=(
+            settings.transport_mode == "gateway_wss" and settings.network_probe_policy().service_path_configured
+        ),
+    )
+    return hello.model_copy(update=values)
 
 
 def _policy_protocol_features(

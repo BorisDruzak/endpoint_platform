@@ -79,7 +79,9 @@ item cap. Parameter/result schema versions start at `v1` per capability.
 
 | Capability | Category | Windows | ALT | Risk | Policy | Inputs | Output |
 | --- | --- | :---: | :---: | --- | --- | --- | --- |
+| `network.service_path` | network | W | ALT | safe_read | local destination key and network allowlists | `destination_key` | DNS, route, TCP, TLS and HTTP stages |
 | `system.resource_snapshot` | system | W | ALT | safe_read | none | none | uptime, CPU, memory, system volume free |
+| `system.resource_series` | system | W | ALT | safe_read | none | none | three snapshots about one second apart, with per-sample timestamps and availability |
 | `process.list` | process | W | ALT | controlled_read | process_metadata | none | ≤32 PID/name/state/CPU/RSS records |
 | `process.find` | process | W | ALT | safe_read | process_metadata | bounded exact name | presence, count, ≤20 summaries |
 | `service.list` | service | W | ALT | controlled_read | service_catalog | none | ≤3 fixed logical service facts |
@@ -87,13 +89,15 @@ item cap. Parameter/result schema versions start at `v1` per capability.
 | `printer.list` | printer | W | ALT | controlled_read | local_printers | none | ≤16 installed printer facts |
 | `printer.status` | printer | W | ALT | safe_read | local_printers | bounded installed printer name | existence and flags |
 | `printer.queue.summary` | printer | W | — | controlled_read | local_printers | none | aggregate job counters and oldest age |
+| `printer.queue.inspect` | printer | W | ALT | controlled_read | local_printers | exact local queue name | state, waiting and held counts, oldest job age |
 | `software.list` | software | W | ALT | controlled_read | machine_software | none | ≤32 machine-installed products |
-| `software.find` | software | W | ALT | safe_read | machine_software | bounded exact/subname text | presence, ≤20 matches |
+| `software.find` | software | W | ALT | safe_read | machine_software | exact inventory name, case-insensitive | presence, ≤20 matches |
 | `filesystem.free_space` | filesystem | W | ALT | safe_read | local_volumes | none | system volume key/type/bytes |
 | `filesystem.path_exists` | filesystem | W | ALT | controlled_read | logical_paths | enum `path_key` | existence and kind |
 | `filesystem.file_metadata` | filesystem | W | ALT | controlled_read | logical_paths | enum `path_key` | existence, size, modified time, optional version |
 | `eventlog.query` | eventlog | W | — | controlled_read | event_profile | profile, lookback ≤60m, severity, count ≤32 | ≤32 metadata-only event summaries |
 | `eventlog.recent_errors` | eventlog | W | — | controlled_read | event_profile | profile, lookback ≤60m | ≤20 metadata-only error summaries |
+| `eventlog.metadata` | eventlog | W | ALT | controlled_read | event_profile | profile, lookback ≤60m, severity, count ≤32 | event metadata, source and completeness |
 
 Catalog categories carry Russian labels from the backend: Сеть, Система,
 Процессы, Службы, Печать, ПО, Журналы, Файловая система. Each descriptor
@@ -108,11 +112,44 @@ not public executable schema values in this release.
 ## Fixed platform policy
 
 System and process facts use the locked `psutil` dependency (`7.2.2`).
-`process_iter` requests only PID, name, status, CPU percent and memory info;
-process name matching is case-insensitive plain text, never regex. Missing or
-inaccessible process fields yield bounded unknown values, not command lines,
-users, environment, paths or handles. The Agent limits iteration time and
-returns explicit failure if it cannot finish within the command deadline.
+`process.find` scans PID and name, then reads status, CPU and memory only for
+the first 20 exact case-insensitive matches. An incomplete scan cannot confirm
+absence. Typed results carry the observed count and a reason when the search
+or metrics are incomplete. Gateway keeps validated partial observations.
+
+`GET /api/v1/devices/{device_id}/diagnostic-presence` uses `devices.read` and
+returns the last recorded contact and agent version. Effective capabilities
+require a current Gateway session with fresh presence.
+`GET /api/v1/module-operations/{operation_id}/delivery` uses
+`module_operations.read` and requires operation ownership. It reports durable
+parent and child states, their latest recorded transition, bounded reason codes
+and materialized command IDs. An unissued dependent step has execution status
+`skipped` after the parent ends. Both routes use the standard correlation header.
+The caller stores the returned operation ID with its local diagnostic run. If
+the create response is lost, the caller repeats the same body and idempotency
+key to recover that ID. A later request can use a fresh `X-Correlation-ID` for
+HTTP tracing. The delivery view links the operation ID to each issued command
+ID, and the Gateway command carries the operation ID as its `request_id`.
+An accepted delivery transition uses the Gateway clock. Repeated acknowledgments
+preserve the recorded time. Running operations created before transition tracking
+can have an unknown transition time. `gateway_elapsed_ms` measures server time
+from command creation through the terminal step transition, including delivery.
+When both peers agree to carry the diagnostic timing, `collection_elapsed_ms`
+measures agent execution with a monotonic clock after Gateway authorizes the
+start. It excludes time waiting for permission and result delivery. Older
+agents and skipped steps can omit this measurement. A replay keeps the timing
+recorded when the result was first accepted.
+The observation gives the collection time, source, outcome and completeness of
+a retained typed result. An observed service failure can accompany successful
+execution. Endpoint surfaces completed steps while a recipe is running and
+applies the same result retention window to both operation views.
+`GET /api/v1/devices/{device_id}/diagnostic-session` requires `devices.read`
+and `context.read`. It returns independent service presence, interactive
+session state and Browser Sensor observations. Session context expires for this
+view after two collection intervals (10 minutes). Browser observations use the
+existing three-minute freshness windows. Missing and stale observations return
+unknown with a reason. The response omits user names and Browser Sensor policy
+identifiers.
 
 `service.list` enumerates the *logical service catalog*, not the whole SCM or
 systemd database. `service.status` selects an enum key. The catalog initially
@@ -130,8 +167,8 @@ before DTO construction. No printer on a machine is a successful empty result.
 Windows software uses only machine-wide uninstall metadata from fixed
 registry views. ALT uses a fixed RPM query, with no caller arguments. Names,
 versions, publishers, architecture and source are bounded and deduplicated;
-install paths and product/license keys never enter the result. Find uses plain
-case-insensitive text on this inventory, without shell patterns.
+install paths and product/license keys never enter the result. Find matches
+the exact inventory name without regard to case.
 
 Filesystem space uses fixed local volumes and excludes network shares.
 Logical path keys are `endpoint_install_root`, `endpoint_data_root`, and
@@ -141,14 +178,13 @@ locations. `file_metadata` permits only the runtime manifest key. Results do
 not include the resolved path or file contents. A symlink/reparse boundary
 must be checked before metadata access.
 
-Event profiles are server/Agent-owned `system`, `application`, `print`, and
-`endpoint`; there is no arbitrary channel, provider or full Security log.
-Event queries are Windows-only in this release. The Agent reads fixed Windows
-channels and returns event metadata with a generated event ID code; event
-messages and XML/binary bodies are excluded. ALT journal queries require a
-separate privacy and platform design, so ALT does not advertise these IDs.
-The Agent enforces profile, time and count limits even if the server sent a
-malformed command.
+Event profiles are the fixed `system`, `application`, `print`, and `endpoint`
+profiles. Windows Event Log and ALT journald apply the profile, time and
+severity filters before the sample limit. `eventlog.metadata` returns bounded
+metadata and completeness on both platforms. `eventlog.query` and
+`eventlog.recent_errors` remain available on Windows under their original
+contracts. Results contain event codes and source metadata and exclude message
+bodies and raw XML or journal records.
 
 All new handlers have a bounded timeout, item count, text length and aggregate
 payload target below the existing 64-KiB Gateway message ceiling. Gateway

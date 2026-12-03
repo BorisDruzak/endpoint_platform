@@ -32,7 +32,9 @@ def _command(capability: str, parameters: dict[str, object]) -> AgentCommandV1:
 
 
 def test_new_capabilities_are_advertised_and_executable(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert {"system.resource_snapshot", "process.list", "process.find"} <= set(compatibility_agent_hello().capabilities)
+    assert {"system.resource_snapshot", "system.resource_series", "process.list", "process.find"} <= set(
+        compatibility_agent_hello().capabilities
+    )
     # Registration and dispatch must not depend on the operator's process count.
     enumerations = []
 
@@ -54,17 +56,22 @@ def test_new_capabilities_are_advertised_and_executable(monkeypatch: pytest.Monk
         try:
             for capability, parameters, discriminator in (
                 ("system.resource_snapshot", {}, "system_resource_snapshot_result_v1"),
+                ("system.resource_series", {}, "system_resource_series_result_v1"),
                 ("process.list", {}, "process_list_result_v1"),
                 ("process.find", {"name": "nonexistent-process-123"}, "process_find_result_v1"),
             ):
                 result = await executor.execute(_command(capability, parameters))
                 assert result.status == "succeeded"
                 assert result.result_items[0]["schema_version"] == discriminator
+                if capability == "system.resource_series":
+                    samples = result.result_items[0]["samples"]
+                    assert len(samples) == 3
+                    assert len({sample["collected_at"] for sample in samples}) == 3
         finally:
             await executor.stop()
 
     asyncio.run(run())
-    assert enumerations == [(handlers._PROCESS_FIELDS, None)] * 2
+    assert enumerations == [(handlers._PROCESS_FIELDS, None), (handlers._PROCESS_IDENTITY_FIELDS, None)]
 
 
 def test_agent_hello_advertises_only_implemented_platform_capabilities() -> None:

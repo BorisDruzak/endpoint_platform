@@ -126,7 +126,12 @@ def test_module_capability_catalog_publishes_closed_authoring_descriptors() -> N
         "adapter.list",
         "system.service_status",
     ]
-    assert len(items) == 21
+    assert len(items) == 25
+    by_capability = {item["capability"]: item for item in items}
+    assert by_capability["network.service_path"]["parameters"] == [_parameter("destination_key", "string", ["input", "literal"])]
+    assert by_capability["eventlog.metadata"]["result_schema_version"] == "eventlog_metadata_result_v1"
+    assert by_capability["printer.queue.inspect"]["result_schema_version"] == "printer_queue_inspect_result_v1"
+    assert by_capability["system.resource_series"]["parameters"] == []
     assert [item["parameters"] for item in items[:6]] == [
         [
             _parameter("target", "string", ["input", "literal"]),

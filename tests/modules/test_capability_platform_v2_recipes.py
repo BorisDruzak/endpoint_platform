@@ -8,6 +8,7 @@ from pathlib import Path
 
 from endpoint_contracts.capabilities import MODULE_CAPABILITY_REGISTRY
 from endpoint_contracts.modules import EndpointRecipeModuleSpecV1, ModuleVersionCreateV1
+from endpoint_server.modules.recipe_engine import build_recipe_command_plan
 from endpoint_server.modules.recipes import validate_recipe_spec
 
 
@@ -65,3 +66,24 @@ def test_four_acceptance_module_versions_are_catalog_valid() -> None:
         for step in version.recipe.steps:
             supported = MODULE_CAPABILITY_REGISTRY[step.capability].metadata.platforms
             assert set(version.recipe.supported_platforms) <= set(supported)
+
+
+def test_pc_diagnostic_recipes_expand_to_independent_typed_commands() -> None:
+    path = Path(__file__).resolve().parents[2] / "docs" / "verification" / "endpoint-pc-diagnostic-recipes.json"
+    expected = {
+        "diagnostics.endpoint.path": ("network.service_path", {"destination_key": "endpoint_health"}),
+        "diagnostics.resources.series": ("system.resource_series", {}),
+        "diagnostics.application.events": (
+            "eventlog.metadata", {"profile": "application", "lookback_minutes": 15, "severity": "error", "max_events": 20},
+        ),
+        "diagnostics.printer.queue": ("printer.queue.inspect", {"printer_name": "Office"}),
+    }
+    versions = [ModuleVersionCreateV1.model_validate(payload) for payload in json.loads(path.read_text(encoding="utf-8"))]
+    assert len(versions) == len(expected)
+    for version in versions:
+        recipe = version.recipe
+        inputs = {"printer_name": "Office"} if recipe.inputs else {}
+        command, = build_recipe_command_plan(recipe, inputs)
+        assert (command.capability, command.parameters) == expected.pop(recipe.module_key)
+        assert set(recipe.supported_platforms) <= set(MODULE_CAPABILITY_REGISTRY[command.capability].metadata.platforms)
+    assert not expected

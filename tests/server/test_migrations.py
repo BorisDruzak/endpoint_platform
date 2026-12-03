@@ -30,6 +30,7 @@ from tests.server.test_update_postgresql import update_migration_database_urls
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+EXPECTED_SCHEMA_HEAD = "0063_collection_elapsed"
 
 
 pytestmark = pytest.mark.usefixtures("preserve_migration_loggers")
@@ -153,7 +154,10 @@ def test_migration_history_has_exactly_one_head() -> None:
         _alembic_config("postgresql+asyncpg://unused@127.0.0.1/unused")
     )
 
-    assert script.get_heads() == ["0060_peripheral_summary_steps"]
+    assert script.get_heads() == [EXPECTED_SCHEMA_HEAD]
+    assert script.get_revision(EXPECTED_SCHEMA_HEAD).down_revision == "0062_delivery_timestamps"
+    assert script.get_revision("0062_delivery_timestamps").down_revision == "0061_workstation_diagnostics"
+    assert script.get_revision("0061_workstation_diagnostics").down_revision == "0060_peripheral_summary_steps"
     assert script.get_revision("0060_peripheral_summary_steps").down_revision == "0059_https_head_steps"
     assert script.get_revision("0059_https_head_steps").down_revision == "0058_setup_windows_profile"
     assert script.get_revision("0058_setup_windows_profile").down_revision == "0057_stability_cups_merge"
@@ -205,7 +209,7 @@ def test_stability_cups_merge_preserves_existing_rows(empty_database_url: str, s
         "0056_context_collection_history", "0040_cups_operations",
     }
     command.upgrade(config, "head")
-    assert [row["version_num"] for row in asyncio.run(_fetch(plain_url, revisions))] == ["0060_peripheral_summary_steps"]
+    assert [row["version_num"] for row in asyncio.run(_fetch(plain_url, revisions))] == [EXPECTED_SCHEMA_HEAD]
     assert asyncio.run(_fetch(plain_url, "SELECT action_result->>'job_id' AS job_id FROM endpoint_operations")) == results
 
 
@@ -217,6 +221,55 @@ def test_https_head_step_migration_offline_sql():
     sql = output.getvalue()
     assert "DROP CONSTRAINT ck_endpoint_operation_steps_capability" in sql
     assert "'tcp.connect'" in sql and "'https.head'" in sql
+
+
+def test_workstation_diagnostics_preserves_production_probe_steps(empty_database_url: str) -> None:
+    config = _alembic_config(empty_database_url)
+    plain_url = make_url(empty_database_url).set(drivername="postgresql").render_as_string(hide_password=False)
+    client_id, device_id, definition_id, version_id, operation_id = (uuid4() for _ in range(5))
+    command.upgrade(config, "0060_peripheral_summary_steps")
+    asyncio.run(_execute(plain_url, f"""
+        INSERT INTO service_clients (id, client_identifier, display_name)
+        VALUES ('{client_id}', 'diagnostic-migration', 'Diagnostic migration');
+        INSERT INTO devices (id, device_identifier) VALUES ('{device_id}', 'diagnostic-migration');
+        INSERT INTO module_definitions (id, module_key, display_name)
+        VALUES ('{definition_id}', 'diagnostic.migration', 'Diagnostic migration');
+        INSERT INTO module_versions (id, module_definition_id, version, recipe, state)
+        VALUES ('{version_id}', '{definition_id}', '1.0.0', '{{}}', 'published');
+        INSERT INTO endpoint_operations
+            (id, requested_by_service_client_id, device_id, idempotency_key, capability,
+             parameters, status, deadline_at, module_version_id, module_inputs, expected_step_count)
+        VALUES ('{operation_id}', '{client_id}', '{device_id}', 'diagnostic-migration',
+                'endpoint.module.recipe', '{{}}', 'queued', now() + interval '1 minute',
+                '{version_id}', '{{}}', 6);
+    """))
+    existing_capabilities = ("https.head", "peripheral.summary")
+    diagnostic_capabilities = ("network.service_path", "eventlog.metadata", "printer.queue.inspect", "system.resource_series")
+
+    async def insert_steps(capabilities: tuple[str, ...], start: int) -> None:
+        connection = await asyncpg.connect(plain_url)
+        try:
+            await connection.executemany(
+                "INSERT INTO endpoint_operation_steps "
+                "(id, operation_id, sequence, recipe_step_key, capability, status) "
+                "VALUES ($1, $2, $3, $4, $5, 'queued')",
+                [(uuid4(), operation_id, sequence, f"probe_{sequence}", capability)
+                 for sequence, capability in enumerate(capabilities, start)],
+            )
+        finally:
+            await connection.close()
+
+    row_query = "SELECT id, capability, status FROM endpoint_operation_steps ORDER BY sequence"
+    asyncio.run(insert_steps(existing_capabilities, 0))
+    existing_rows = asyncio.run(_fetch(plain_url, row_query))
+
+    command.upgrade(config, "head")
+    assert asyncio.run(_fetch(plain_url, row_query)) == existing_rows
+    asyncio.run(insert_steps(diagnostic_capabilities, len(existing_capabilities)))
+    with pytest.raises(asyncpg.CheckViolationError):
+        asyncio.run(insert_steps(("unknown.capability",), len(existing_capabilities + diagnostic_capabilities)))
+    rows = asyncio.run(_fetch(plain_url, row_query))
+    assert tuple(row["capability"] for row in rows) == existing_capabilities + diagnostic_capabilities
 
 
 def test_periodic_context_profile_migration_preserves_unknown_and_empty(empty_database_url: str):
@@ -714,7 +767,7 @@ def test_module_step_capability_repair_is_forward_only_and_complete() -> None:
     }
 
 
-def test_capability_platform_v2_migration_matches_canonical_registry() -> None:
+def test_capability_platform_v2_migration_matches_its_original_catalog() -> None:
     output = io.StringIO()
     config = Config(REPOSITORY_ROOT / "alembic.ini", output_buffer=output)
     config.set_main_option("sqlalchemy.url", "postgresql+asyncpg://unused@127.0.0.1/unused")
@@ -722,7 +775,8 @@ def test_capability_platform_v2_migration_matches_canonical_registry() -> None:
     rendered = " ".join(output.getvalue().split())
     assert "DROP CONSTRAINT ck_endpoint_operation_steps_capability" in rendered
     new_check = rendered.split("ADD CONSTRAINT ck_endpoint_operation_steps_capability CHECK ", 1)[1].split(";", 1)[0]
-    assert set(re.findall(r"'([^']+)'", new_check)) == set(MODULE_CAPABILITY_REGISTRY) - {"https.head", "peripheral.summary"}
+    historical_revision = ScriptDirectory.from_config(config).get_revision("0028_capability_platform_v2")
+    assert set(re.findall(r"'([^']+)'", new_check)) == set(historical_revision.module.CAPABILITY_NAMES)
 
 
 def test_module_operation_expected_step_count_migration_is_bounded() -> None:
@@ -822,6 +876,23 @@ def test_module_step_count_backfill_upgrades_a_populated_original_0018_operation
     # The current ORM projection requires columns from later revisions too.
     # Verify the historical backfill before advancing to that runtime schema.
     command.upgrade(config, "head")
+    constraint = asyncio.run(_fetch(plain_url, """
+        SELECT pg_get_constraintdef(oid) AS expression
+        FROM pg_constraint
+        WHERE conrelid = 'endpoint_operation_steps'::regclass
+            AND conname = 'ck_endpoint_operation_steps_capability'
+    """))[0]["expression"]
+    assert set(re.findall(r"'([^']+)'", constraint)) == set(MODULE_CAPABILITY_REGISTRY)
+    recent_transitions = asyncio.run(_fetch(plain_url, f"""
+        SELECT parent.delivery_transition_at AS parent_transition, step.delivery_transition_at AS step_transition,
+               step.collection_elapsed_ms
+        FROM endpoint_operations AS parent
+        JOIN endpoint_operation_steps AS step ON step.operation_id = parent.id
+        WHERE parent.id = '{operation_id}'
+    """))
+    assert len(recent_transitions) == 2
+    assert all(row["parent_transition"] is None and row["step_transition"] is None for row in recent_transitions)
+    assert all(row["collection_elapsed_ms"] is None for row in recent_transitions)
 
     async def project() -> tuple[int, list[int]]:
         engine = create_async_engine(empty_database_url)

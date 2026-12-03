@@ -32,3 +32,8 @@ results, URLs, credentials and Helpdesk metadata are prohibited.
 After the terminal result, perform only observation and reconciliation. Confirm
 one operation and one evidence item, then return new Endpoint execution flags
 to disabled/fail-closed state. Preserve the operation, evidence and enrollment.
+For offline diagnostics, run the installed Core with `--diagnostic-preflight`,
+or call this verifier with `--offline-report --output <protected-path>`. The
+offline report includes stopped or unavailable local services, recorded package
+identity, and historical WSS, TLS and command completion observations. The
+online canary still requires the expected origin and source revision.

@@ -266,6 +266,7 @@ def _parser() -> argparse.ArgumentParser:
     modes.add_argument("--linux-browser-bridge", action="store_true")
     modes.add_argument("--verify", action="store_true")
     modes.add_argument("--print-safe-status", action="store_true")
+    modes.add_argument("--diagnostic-preflight", action="store_true")
     modes.add_argument("--print-version", action="store_true")
     modes.add_argument("--print-build-identity", action="store_true")
     modes.add_argument("--print-server-health", action="store_true")
@@ -304,6 +305,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--windows-service-child requires --launcher-version from the fixed host")
     if args.print_version:
         print(AGENT_VERSION)
+        return 0
+    if args.diagnostic_preflight:
+        from pc_agent.runtime.diagnostic_preflight import collect_preflight
+
+        if os.name == "nt":
+            from pc_agent.platform.windows.update_paths import WindowsUpdatePaths
+
+            native_paths = WindowsUpdatePaths.production()
+            default_data = native_paths.updates_root.parent
+            default_install = native_paths.install_root
+        else:
+            default_data = Path("/var/lib/endpoint-agent")
+            default_install = Path("/opt/endpoint-agent")
+        report = collect_preflight(
+            runtime_paths.resolve_data_root(cli_value=args.data_dir or str(default_data)),
+            runtime_paths.resolve_install_root(cli_value=args.install_root or str(default_install)),
+        )
+        print(report.model_dump_json())
         return 0
     if args.print_build_identity:
         import json
@@ -378,6 +397,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.network_probe_allowed_suffixes,
             "ENDPOINT_AGENT_NETWORK_PROBE_ALLOWED_SUFFIXES",
         ),
+        network_probe_service_destinations=os.environ.get("ENDPOINT_AGENT_NETWORK_PROBE_SERVICE_DESTINATIONS") or None,
     )
     if args.windows_service:
         from pc_agent.platform.windows.service import run_windows_service

@@ -16,12 +16,17 @@ from endpoint_contracts.system_process_primitives import (
     ProcessListParametersV1,
     ProcessListResultV1,
     ProcessSummaryV1,
+    SystemResourceSeriesParametersV1,
+    SystemResourceSeriesResultV1,
     SystemResourceSnapshotParametersV1,
     SystemResourceSnapshotResultV1,
 )
 
 
-_PROCESS_FIELDS = ("pid", "name", "status", "cpu_percent", "memory_info")
+_PROCESS_IDENTITY_FIELDS = ("pid", "name")
+_PROCESS_METRIC_FIELDS = ("status", "cpu_percent", "memory_info")
+_PROCESS_FIELDS = (*_PROCESS_IDENTITY_FIELDS, *_PROCESS_METRIC_FIELDS)
+_PROCESS_FIND_MATCH_LIMIT = 20
 _PROCESS_STATES = frozenset({
     "running", "sleeping", "disk_sleep", "stopped", "zombie", "dead",
     "waking", "parked", "idle", "locked", "waiting", "unknown",
@@ -60,15 +65,45 @@ def resource_snapshot(
         )
 
 
+def resource_series(
+    parameters: SystemResourceSeriesParametersV1,
+) -> SystemResourceSeriesResultV1:
+    del parameters
+    snapshot_parameters = SystemResourceSnapshotParametersV1(schema_version="system_resource_snapshot_parameters_v1")
+    # Use a monotonic clock for spacing and the existing per-snapshot wall time.
+    samples = []
+    for index in range(3):
+        started = time.monotonic()
+        samples.append(resource_snapshot(snapshot_parameters))
+        if index < 2:
+            time.sleep(max(0.0, 1.0 - (time.monotonic() - started)))
+    successful = sum(sample.status == "succeeded" for sample in samples)
+    if successful == len(samples):
+        completeness = "complete"
+    elif successful:
+        completeness = "partial"
+    else:
+        completeness = "unavailable"
+    return SystemResourceSeriesResultV1(
+        schema_version="system_resource_series_result_v1",
+        samples=tuple(samples), status="succeeded" if successful else "failed",
+        completeness=completeness, error_code=None if successful else "resource_series_unavailable",
+        collected_at=samples[0].collected_at,
+    )
+
+
+def _process_name(raw_name: object) -> str:
+    if not isinstance(raw_name, str):
+        return ""
+    return re.sub(r"[\x00-\x1f\x7f]", "", raw_name).strip()[:128]
+
+
 def _summary(info: dict[str, object]) -> ProcessSummaryV1 | None:
     try:
         pid = info.get("pid")
         if type(pid) is not int or pid < 0 or pid > 2**31 - 1:
             return None
-        raw_name = info.get("name")
-        name = re.sub(r"[\x00-\x1f\x7f]", "", raw_name if isinstance(raw_name, str) else "").strip()[:128]
-        if not name:
-            name = "unknown"
+        name = _process_name(info.get("name")) or "unknown"
         raw_state = info.get("status")
         state = raw_state if isinstance(raw_state, str) and raw_state in _PROCESS_STATES else "unknown"
         raw_cpu = info.get("cpu_percent")
@@ -121,29 +156,57 @@ def process_list(parameters: ProcessListParametersV1) -> ProcessListResultV1:
 
 def process_find(parameters: ProcessFindParametersV1) -> ProcessFindResultV1:
     now = datetime.now(UTC)
+    deadline = time.monotonic() + _PROCESS_DEADLINE_SECONDS
+    wanted = parameters.name.casefold()
+    count = 0
+    selected: list[tuple[psutil.Process, int, str]] = []
+    error_code = None
     try:
-        count = 0
-        matches: list[ProcessSummaryV1] = []
-        wanted = parameters.name.casefold()
-        for summary in _iter_summaries():
-            if summary.name.casefold() == wanted:
-                count += 1
-                if len(matches) < 20:
-                    matches.append(summary)
-        return ProcessFindResultV1(
-            schema_version="process_find_result_v1",
-            present=count > 0,
-            process_count=count,
-            matches=matches,
-            status="succeeded",
-            collected_at=now,
-        )
-    except (OSError, TimeoutError, psutil.Error):
-        return ProcessFindResultV1(
-            schema_version="process_find_result_v1",
-            present=False,
-            process_count=0,
-            status="failed",
-            error_code="process_find_failed",
-            collected_at=now,
-        )
+        for process in psutil.process_iter(attrs=_PROCESS_IDENTITY_FIELDS, ad_value=None):
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            name = process.info.get("name")
+            if not isinstance(name, str) or not name:
+                error_code = "process_find_name_unavailable"
+            elif name.casefold() == wanted:
+                pid = process.info["pid"]
+                if type(pid) is int and 0 <= pid <= 2**31 - 1:
+                    count += 1
+                    if len(selected) < _PROCESS_FIND_MATCH_LIMIT:
+                        selected.append((process, pid, name))
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+    except TimeoutError:
+        error_code = "process_find_timed_out"
+    except (OSError, psutil.Error):
+        error_code = "process_find_failed"
+
+    # An unreadable name prevents confirming absence. A directly observed match
+    # still establishes presence, with a lower-bound count.
+    succeeded = error_code is None or (error_code == "process_find_name_unavailable" and count > 0)
+    matches: list[ProcessSummaryV1] = []
+    for process, pid, name in selected:
+        metrics = {}
+        if error_code == "process_find_timed_out" or time.monotonic() >= deadline:
+            error_code = error_code or "process_find_metrics_timed_out"
+        else:
+            try:
+                metrics = process.as_dict(attrs=_PROCESS_METRIC_FIELDS, ad_value=None)
+                if any(value is None for value in metrics.values()):
+                    error_code = error_code or "process_find_metrics_unavailable"
+            except (OSError, psutil.NoSuchProcess, psutil.AccessDenied):
+                # The name was observed during the scan, even if the metrics are gone.
+                error_code = error_code or "process_find_metrics_unavailable"
+        summary = _summary({**metrics, "pid": pid, "name": name})
+        if summary is not None:
+            matches.append(summary)
+
+    return ProcessFindResultV1(
+        schema_version="process_find_result_v1",
+        present=count > 0,
+        process_count=count,
+        matches=matches,
+        status="succeeded" if succeeded else "failed",
+        error_code=error_code,
+        collected_at=now,
+    )
