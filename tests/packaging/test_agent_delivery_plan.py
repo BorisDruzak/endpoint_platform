@@ -94,6 +94,31 @@ def test_shared_transitive_native_dependency_prevents_core_only(source):
     assert {'alt_core', 'alt_native'} <= set(alt['changed_components'])
 
 
+def test_frozen_native_components_do_not_depend_on_the_command_catalog() -> None:
+    from tools.release.release_plan import _dependencies, _git
+
+    root = CLI.parents[2]
+    filenames = _git(
+        root, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+        "--", "pc_agent", "endpoint_contracts", "endpoint_server", "tools", "shared",
+    ).decode().split("\0")
+    sources = {
+        name: (root / name).read_bytes()
+        for name in set(filenames)
+        if name.endswith((".py", ".spec")) and "/tests/" not in name and (root / name).is_file()
+    }
+    components = _dependencies(sources)
+    catalog = "endpoint_contracts/capabilities.py"
+    model_exports = "endpoint_contracts/_public_models.py"
+    for component in ("windows_foundation", "windows_support", "alt_native", "alt_support"):
+        assert catalog not in components[component], component
+        assert model_exports not in components[component], component
+        assert "endpoint_server/db/models/operations.py" not in components[component], component
+
+    for component in ("windows_core", "alt_core"):
+        assert {catalog, model_exports} <= components[component], component
+
+
 def test_provider_change_reports_contracts_and_migration_without_agent_build(source):
     root, _ = source
     write(root, 'endpoint_server/gateway/ws_routes.py', 'SCHEMA = 2\n')
@@ -119,7 +144,7 @@ def test_unknown_dependency_does_not_default_to_core(source):
 def test_standalone_lab_tooling_stays_out_of_agent_release(source):
     root, _ = source
     tools = ('install_alt_factory_offline.py', 'observe_alt_factory_offline.py', 'run_alt_factory_offline.py',
-             'staged_windows_update.py')
+             'staged_windows_update.py', 'verify_installed_alt_agent.py', 'fixtures/legacy_core.spec')
     for path in tools:
         write(root, 'tools/canary/' + path, 'lab_only = True\n')
     baseline = commit(root)
@@ -129,9 +154,9 @@ def test_standalone_lab_tooling_stays_out_of_agent_release(source):
         assert result['unclassified'] == []
         assert result['artifacts'] == []
 
-    path = 'tools/canary/run_alt_factory_offline.py'
+    path = 'tools/canary/verify_installed_alt_agent.py'
     write(root, path, 'lab_only = False\n')
-    write(root, 'pc_agent/launcher/launcher_main.py', 'from tools.canary.run_alt_factory_offline import lab_only\n')
+    write(root, 'pc_agent/launcher/launcher_main.py', 'from tools.canary.verify_installed_alt_agent import lab_only\n')
     result = plan((root, baseline), commit(root), 'alt')
     assert result['artifacts'] == ['alt_native_rpm']
     assert path in result['changed_components']['alt_native']

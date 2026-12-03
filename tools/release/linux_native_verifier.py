@@ -329,13 +329,3 @@ class NativeRPMVerifier:
             raise VerificationError('untrusted_publisher')
         with snapshot(path) as (retained, digest):
             return self._verify_snapshot(retained, digest)
-
-
-def publication_verifier(public_key, **legacy_inputs):
-    """Narrow adapter: server imports no pc_agent/Core/runtime modules."""
-    verifier = NativeRPMVerifier(public_key, **legacy_inputs)
-    def verify(path, expected_full_signer):
-        from endpoint_server.installation_lifecycle.linux_sources import VerifiedRPM
-        value = verifier(path, expected_full_signer)
-        return VerifiedRPM(value.nevra, value.signer_fingerprint, value.source_revision, value.frozen_manifest_sha256)
-    return verify

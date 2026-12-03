@@ -300,9 +300,10 @@ python -m tools.build_alt_pilot_kit native178 --core CORE_RPM --sensor SENSOR_RP
 
 The builder verifies actual signed RPMs and Setup's digest against the signed Core
 payload. It emits an archive and external manifest; the operator signs both.
-Provider publication must use `tools.release.linux_native_verifier.publication_verifier`
-as the mandatory Task1 callback. It uses fresh isolated keyrings and native tools,
-not declared hashes or a permissive callback. It imports no Core runtime.
+Use `python tools/release/agent_release.py register-alt-native` for provider
+registration. The publisher verifies the signed RPM pair with the shared native
+verifier and passes the verified identity to the provider. The verifier uses
+fresh isolated keyrings and native tools.
 
 Source/unit/isolated-RPM tests do not qualify an installed agent. Real signed178
 freeze, publication, fresh HTTPS enrollment, native transitions, accepted telemetry,

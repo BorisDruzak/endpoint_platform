@@ -144,6 +144,26 @@ def test_fixture_spec_refuses_canonical82_before_analysis(monkeypatch):
         exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), {"SPECPATH": str(path.parent)})
 
 
+def test_fixture_spec_collects_lazy_core_model_exports(monkeypatch):
+    from tools.canary.fixtures import fixture_binding
+
+    root = Path(__file__).resolve().parents[2]
+    path = root / "tools/canary/fixtures/legacy_core.spec"
+    monkeypatch.setattr(fixture_binding, "require_binding", lambda _version: None)
+
+    class AnalysisCaptured(Exception):
+        pass
+
+    def capture_analysis(*_args, hiddenimports, **_kwargs):
+        assert "endpoint_contracts._public_models" in hiddenimports
+        raise AnalysisCaptured
+
+    code = compile(path.read_text(encoding="utf-8"), str(path), "exec")
+    spec_globals = {"SPECPATH": str(path.parent), "Analysis": capture_analysis}
+    with pytest.raises(AnalysisCaptured):
+        exec(code, spec_globals)
+
+
 @pytest.mark.parametrize('version',['3.2.100','3.2.60000','3.2.60003','3.2.60004'])
 def test_equivalent_b_requires_matching_literal_before_offline_verification(monkeypatch,version):
     entry = configured(monkeypatch)

@@ -54,7 +54,8 @@ REVIEW_ONLY = ('docs/', 'tests/', 'pc_agent/docs/', 'pc_agent/tests/', 'tools/re
                'tools/ubuntu_console_enrollment.py', 'tools/register_windows_setup_release.py', '.github/', 'PLANS.md', 'AGENTS.md', 'README.md',
                'pc_agent/AGENTS.md', 'pytest.ini', 'requirements-ci.txt',
                'tools/canary/install_alt_factory_offline.py', 'tools/canary/observe_alt_factory_offline.py',
-               'tools/canary/run_alt_factory_offline.py', 'tools/canary/staged_windows_update.py')
+               'tools/canary/run_alt_factory_offline.py', 'tools/canary/staged_windows_update.py',
+               'tools/canary/verify_installed_alt_agent.py', 'tools/canary/fixtures/legacy_core.spec')
 WINDOWS_PACKAGING_DOCS = ('packaging/windows/README.md', 'packaging/windows/support-openssh/QUALIFICATION.md')
 REVISION = re.compile(r'[0-9a-f]{40}')
 VERSION = re.compile(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)')
