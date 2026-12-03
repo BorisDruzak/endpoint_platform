@@ -114,12 +114,18 @@ async def _matching_existing_operation(
     )
     if existing is None:
         return None
+    expected_parameters = {"execution_mode": execution_mode}
+    if execution_mode == "lab" and isinstance(existing.parameters, dict):
+        # Gateway stamps the authenticated agent platform on the first Lab dispatch.
+        platform = existing.parameters.get("execution_platform")
+        if platform in ("linux_amd64", "windows_amd64"):
+            expected_parameters["execution_platform"] = platform
     if (
         existing.capability != "endpoint.module.recipe"
         or existing.device_id != device_id
         or existing.module_version_id != module_version_id
         or existing.module_inputs != inputs
-        or existing.parameters != {"execution_mode": execution_mode}
+        or existing.parameters != expected_parameters
         or not await _exact_existing_step_sequences(
             session, existing, expected_step_count=expected_step_count
         )

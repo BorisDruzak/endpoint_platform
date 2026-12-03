@@ -385,9 +385,27 @@ async def test_validated_module_allows_only_an_explicit_lab_parent_operation() -
             network_policy=policy,
             execution_mode="lab",
         )
+        assert operation.parameters == {"execution_mode": "lab"}
+
+        # Gateway persists the platform at the first successful Lab dispatch.
+        operation.parameters = {"execution_mode": "lab", "execution_platform": "linux_amd64"}
+        await session.commit()
+        replay, replay_created = await create_module_parent_operation(
+            session,
+            service_client_id=client.id,
+            device_id=device.id,
+            module_key=definition.module_key,
+            version=version.version,
+            inputs={"target": "api.example.test", "port": 443},
+            idempotency_key="module-lab-validated-0001",
+            network_policy=policy,
+            execution_mode="lab",
+        )
 
     assert created is True
-    assert operation.parameters == {"execution_mode": "lab"}
+    assert replay_created is False
+    assert replay.id == operation.id
+    assert replay.parameters == {"execution_mode": "lab", "execution_platform": "linux_amd64"}
     await engine.dispose()
 
 
