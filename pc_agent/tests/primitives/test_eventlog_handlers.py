@@ -67,8 +67,10 @@ def test_linux_journal_never_requests_messages_and_projects_metadata(monkeypatch
     import json
     from pc_agent.platform.linux import journal
 
-    def run(argv, timeout, limit, *, check_exit):
+    def run(argv, timeout, limit, *, check_exit, env, permission_denied_markers):
         assert argv[0] == "journalctl" and check_exit
+        assert env["LC_ALL"] == "C"
+        assert permission_denied_markers
         assert "--output-fields=__REALTIME_TIMESTAMP,PRIORITY,_SYSTEMD_UNIT,_TRANSPORT" in argv
         assert "MESSAGE" not in " ".join(argv)
         assert "--lines=64" in argv and "--priority=0..3" in argv
@@ -79,6 +81,37 @@ def test_linux_journal_never_requests_messages_and_projects_metadata(monkeypatch
     rows = journal.query_profile("print")
     assert len(rows) == 1 and rows[0]["provider"] == "cups.service"
     assert "secret" not in str(rows) and "MESSAGE" not in str(rows)
+
+
+@pytest.mark.parametrize(("stderr", "reason"), [
+    ("No journal files were opened due to insufficient permissions.", "eventlog_access_denied"),
+    ("Failed to open a journal file: Permission denied", "eventlog_access_denied"),
+    ("Failed to read the journal", "eventlog_query_failed"),
+])
+def test_linux_journal_distinguishes_denied_from_query_failure(monkeypatch, stderr, reason) -> None:
+    import sys
+
+    from endpoint_contracts.eventlog_primitives import EventMetadataParametersV1
+    from pc_agent.context_profiles import probe
+    from pc_agent.primitives.eventlog.handlers import event_metadata
+
+    popen = probe.subprocess.Popen
+
+    def fail_journalctl(argv, **kwargs):
+        assert argv[0] == "journalctl"
+        return popen([sys.executable, "-c", "import sys; sys.stderr.write(sys.argv[1]); sys.exit(1)", stderr], **kwargs)
+
+    monkeypatch.setattr(probe.subprocess, "Popen", fail_journalctl)
+    result = event_metadata(EventMetadataParametersV1(
+        schema_version="eventlog_metadata_parameters_v1", profile="application",
+        lookback_minutes=5, severity="error", max_events=1,
+    ), platform_name="linux")
+
+    assert result.error_code == reason
+    assert result.status == "failed"
+    assert result.completeness == "unavailable"
+    assert result.events == []
+    assert stderr not in result.model_dump_json()
 
 
 def test_linux_journal_rejects_truncated_invalid_and_untrusted_metadata(monkeypatch) -> None:
@@ -146,7 +179,7 @@ def test_linux_filters_configured_unit_time_and_severity_in_journald(monkeypatch
     from pc_agent.platform.linux import journal
     from pc_agent.primitives.eventlog import handlers
 
-    def run(argv, timeout, limit, *, check_exit):
+    def run(argv, timeout, limit, *, check_exit, env, permission_denied_markers):
         assert "--unit=endpoint-agent.service" in argv
         assert "--since=-5min" in argv
         assert "--lines=3" in argv

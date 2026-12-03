@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 import json
+import os
 import re
 
 from pc_agent.context_profiles.probe import _execute_bounded_command
+from pc_agent.platform.linux.system_program import system_program_environment
 
 _LIMIT = 65536
 _PROFILES = {
@@ -25,12 +27,21 @@ def query_profile(
         raise ValueError("JOURNAL_PROFILE_INVALID")
     if type(lookback_minutes) is not int or not 1 <= lookback_minutes <= 60 or type(limit) is not int or not 1 <= limit <= 64:
         raise ValueError("JOURNAL_BOUNDS_INVALID")
-    raw = _execute_bounded_command((
-        "journalctl", "--system", "--no-pager", "--quiet", "--output=json",
-        "--output-fields=__REALTIME_TIMESTAMP,PRIORITY,_SYSTEMD_UNIT,_TRANSPORT",
-        f"--since=-{lookback_minutes}min", f"--priority={priorities[severity]}", f"--lines={limit}", "--reverse",
-        *_PROFILES[profile],
-    ), 8.0, _LIMIT, check_exit=True)
+    env = system_program_environment() or os.environ.copy()
+    env["LC_ALL"] = "C"
+    raw = _execute_bounded_command(
+        (
+            "journalctl", "--system", "--no-pager", "--quiet", "--output=json",
+            "--output-fields=__REALTIME_TIMESTAMP,PRIORITY,_SYSTEMD_UNIT,_TRANSPORT",
+            f"--since=-{lookback_minutes}min", f"--priority={priorities[severity]}", f"--lines={limit}", "--reverse",
+            *_PROFILES[profile],
+        ),
+        8.0,
+        _LIMIT,
+        check_exit=True,
+        env=env,
+        permission_denied_markers=(b"insufficient permissions", b"Permission denied"),
+    )
     return parse_metadata(raw)
 
 

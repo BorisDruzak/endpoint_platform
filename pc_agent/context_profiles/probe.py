@@ -431,6 +431,7 @@ def _bounded_limit(max_bytes: int) -> int:
 def _execute_bounded_command(
     command: tuple[str, ...], timeout_seconds: float, limit: int, *,
     check_exit: bool = False,
+    permission_denied_markers: tuple[bytes, ...] = (),
     env: dict[str, str] | None = None,
 ) -> bytes:
     """Run a system command without materializing unbounded pipe streams."""
@@ -487,6 +488,8 @@ def _execute_bounded_command(
         if stdout.full.is_set() or stderr.full.is_set():
             raise ValueError("fixed command output exceeds bound")
         if process.returncode != 0:
+            if any(marker in stderr.output for marker in permission_denied_markers):
+                raise PermissionError("fixed command access denied")
             raise OSError("fixed command failed")
         return bytes(stdout.output)
     return (bytes(stdout.output) + bytes(stderr.output))[:limit]
