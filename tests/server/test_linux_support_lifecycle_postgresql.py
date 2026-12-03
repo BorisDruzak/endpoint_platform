@@ -18,6 +18,7 @@ from endpoint_server.installation_lifecycle.models import InstallationState,Inst
 from endpoint_server.installation_lifecycle.linux_sources import LinuxNativeRelease,resolve_linux_source
 from endpoint_server.installation_lifecycle.service import accept_event,InstallationConflict
 from endpoint_server.support_access.service import register,SupportConflict
+from tests.server.test_update_postgresql import isolated_update_migration_database_urls
 from tests.server.test_update_postgresql import update_migration_database_urls,_alembic_config,_fetch,_insert_historical_device
 from tests.server.test_linux_support_lifecycle import registration
 from tests.contracts.test_linux_support_lifecycle import native_data,event_data
@@ -55,8 +56,8 @@ async def seed_platform_evidence(session, device_id, platform='linux'):
     return credential
 
 
-def test_linux_migration_defaults_roundtrip_and_no_silent_authority_loss(update_migration_database_urls):
-    url,plain=update_migration_database_urls
+def test_linux_migration_defaults_roundtrip_and_no_silent_authority_loss(isolated_update_migration_database_urls):
+    url,plain=isolated_update_migration_database_urls
     config=_alembic_config(url)
     command.upgrade(config,'0048_installation_lifecycle')
     async def legacy():
@@ -75,11 +76,11 @@ def test_linux_migration_defaults_roundtrip_and_no_silent_authority_loss(update_
         finally:
             await provider.close()
     asyncio.run(legacy())
-    command.upgrade(config,'head')
+    command.upgrade(config,'0058_setup_windows_profile')
     row=asyncio.run(_fetch(plain,'SELECT platform,linux_admin_username,linux_admin_uid FROM support_access'))[0]
     assert tuple(row)==('windows_amd64',None,None)
     command.downgrade(config,'0048_installation_lifecycle')
-    command.upgrade(config,'head')
+    command.upgrade(config,'0058_setup_windows_profile')
     assert asyncio.run(_fetch(plain,'SELECT platform FROM support_access'))[0]['platform']=='windows_amd64'
 
 
@@ -130,10 +131,10 @@ def test_linux_and_windows_share_key_role_lock_and_causal_head(update_migration_
     asyncio.run(scenario())
 
 
-def test_linux_authority_blocks_destructive_downgrade(update_migration_database_urls):
-    url,_=update_migration_database_urls
+def test_linux_authority_blocks_destructive_downgrade(isolated_update_migration_database_urls):
+    url,_=isolated_update_migration_database_urls
     config=_alembic_config(url)
-    command.upgrade(config,'head')
+    command.upgrade(config,'0058_setup_windows_profile')
     async def scenario():
         provider=AsyncSessionProvider(url)
         try:

@@ -20,6 +20,7 @@ from endpoint_server.setup_updates.scheduler import schedule_one, schedule_one_w
 from endpoint_server.setup_updates.preparation import request_setup
 from endpoint_server.setup_updates.service import record_presence, SetupConflict
 from tests.server.test_update_agent_api import _settings
+from tests.server.test_update_postgresql import isolated_update_migration_database_urls
 from tests.server.test_update_postgresql import update_migration_database_urls, _alembic_config, _fetch, _insert_historical_device
 
 pytestmark = pytest.mark.usefixtures('preserve_migration_loggers')
@@ -121,10 +122,9 @@ def test_same_core_version_uses_latest_platform_for_full_setup_selection(fleet_d
     asyncio.run(scenario())
 
 
-def test_fleet_migration_is_additive_disabled_and_reversible(update_migration_database_urls):
-    url, plain = update_migration_database_urls
+def test_fleet_migration_is_additive_disabled_and_reversible(isolated_update_migration_database_urls):
+    url, plain = isolated_update_migration_database_urls
     config = _alembic_config(url)
-    command.downgrade(config, '0044_setup_recovery_hold') if asyncio.run(_fetch(plain, "SELECT to_regclass('alembic_version') AS t"))[0]['t'] else None
     command.upgrade(config, '0044_setup_recovery_hold')
     async def preserve():
         provider = AsyncSessionProvider(url)
@@ -139,22 +139,20 @@ def test_fleet_migration_is_additive_disabled_and_reversible(update_migration_da
             await session.commit()
         await provider.close()
     asyncio.run(preserve())
-    command.upgrade(config, 'head')
+    command.upgrade(config, '0058_setup_windows_profile')
     assert asyncio.run(_fetch(plain, 'SELECT count(*) AS n FROM setup_fleet_policy'))[0]['n'] == 0
     assert asyncio.run(_fetch(plain, 'SELECT count(*) AS n FROM setup_fleet_qualifications'))[0]['n'] == 0
     preserved = asyncio.run(_fetch(plain, "SELECT agent_version,launcher_version,platform FROM device_instances WHERE instance_identifier='preserved-source156'"))[0]
     assert dict(preserved) == dict(agent_version='3.2.156', launcher_version='3.2.156', platform=None)
     command.downgrade(config, '0044_setup_recovery_hold')
     assert asyncio.run(_fetch(plain, "SELECT count(*) AS n FROM devices WHERE device_identifier='preserve-before-fleet'"))[0]['n'] == 1
-    command.upgrade(config, 'head')
+    command.upgrade(config, '0058_setup_windows_profile')
 
 
-def test_exact_source_migration_preserves_historical_proof_and_refuses_lossy_downgrade(update_migration_database_urls):
-    url, plain = update_migration_database_urls
+def test_exact_source_migration_preserves_historical_proof_and_refuses_lossy_downgrade(isolated_update_migration_database_urls):
+    url, plain = isolated_update_migration_database_urls
     config = _alembic_config(url)
     previous = '0057_stability_cups_merge'
-    if asyncio.run(_fetch(plain, "SELECT to_regclass('alembic_version') AS t"))[0]['t']:
-        command.downgrade(config, previous)
     command.upgrade(config, previous)
     evidence_id, release_id, legacy_id = uuid4(), uuid4(), uuid4()
 
@@ -209,7 +207,7 @@ def test_exact_source_migration_preserves_historical_proof_and_refuses_lossy_dow
         await provider.close()
 
     asyncio.run(insert_legacy())
-    command.upgrade(config, 'head')
+    command.upgrade(config, '0058_setup_windows_profile')
     asyncio.run(exact_rows())
     with pytest.raises(IntegrityError):
         command.downgrade(config, previous)
@@ -217,7 +215,7 @@ def test_exact_source_migration_preserves_historical_proof_and_refuses_lossy_dow
     command.downgrade(config, previous)
     preserved = asyncio.run(_fetch(plain, "SELECT evidence_code FROM setup_fleet_qualifications"))
     assert [row['evidence_code'] for row in preserved] == ['previous_schema']
-    command.upgrade(config, 'head')
+    command.upgrade(config, '0058_setup_windows_profile')
 
 
 def test_competing_workers_cannot_claim_the_last_slot_or_replay_on_restart(fleet_database):

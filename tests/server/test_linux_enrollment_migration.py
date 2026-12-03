@@ -5,17 +5,17 @@ from ipaddress import ip_address
 
 import pytest
 from alembic import command
-from tests.server.test_update_postgresql import update_migration_database_urls, _alembic_config, _fetch
+from tests.server.test_update_postgresql import isolated_update_migration_database_urls, _alembic_config, _fetch
 
 pytestmark = pytest.mark.usefixtures('preserve_migration_loggers')
 
 
-def test_linux_enrollment_roundtrip_and_retained_authority_guard(update_migration_database_urls):
-    url, plain = update_migration_database_urls
+def test_linux_enrollment_roundtrip_and_retained_authority_guard(isolated_update_migration_database_urls):
+    url, plain = isolated_update_migration_database_urls
     config = _alembic_config(url)
-    command.upgrade(config,'head')
+    command.upgrade(config,'0058_setup_windows_profile')
     command.downgrade(config,'0049_linux_support_lifecycle')
-    command.upgrade(config,'head')
+    command.upgrade(config,'0058_setup_windows_profile')
     async def insert():
         from endpoint_server.db.session import AsyncSessionProvider
         from endpoint_server.installation_lifecycle.linux_sources import LinuxNativeRelease

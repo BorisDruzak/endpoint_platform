@@ -12,6 +12,7 @@ from endpoint_server.db.models import Device,DeviceCredential,AuditEvent
 from endpoint_server.installation_lifecycle.models import InstallationEvent,InstallationState
 from endpoint_server.enrollment.credentials import device_token_digest
 from endpoint_server.main import create_app
+from tests.server.test_update_postgresql import isolated_update_migration_database_urls
 from tests.server.test_update_postgresql import update_migration_database_urls,_alembic_config,_insert_historical_device
 from tests.server.test_update_agent_api import _settings
 from tests.server.test_installation_lifecycle import seed,next_event
@@ -20,8 +21,8 @@ from endpoint_contracts.installation_lifecycle import InstallationEventV1
 pytestmark=pytest.mark.usefixtures('preserve_migration_loggers')
 
 
-def test_migration_preserves_legacy_unknown_and_downgrade(update_migration_database_urls):
-    url,_=update_migration_database_urls
+def test_migration_preserves_legacy_unknown_and_downgrade(isolated_update_migration_database_urls):
+    url,_=isolated_update_migration_database_urls
     command.upgrade(_alembic_config(url),'0047_support_install_access')
     async def legacy():
         p=AsyncSessionProvider(url)
@@ -32,7 +33,7 @@ def test_migration_preserves_legacy_unknown_and_downgrade(update_migration_datab
                 return device_id
         finally: await p.close()
     identifier=asyncio.run(legacy())
-    command.upgrade(_alembic_config(url),'head')
+    command.upgrade(_alembic_config(url),'0058_setup_windows_profile')
     async def check():
         p=AsyncSessionProvider(url)
         try:
@@ -43,7 +44,7 @@ def test_migration_preserves_legacy_unknown_and_downgrade(update_migration_datab
         finally: await p.close()
     asyncio.run(check())
     command.downgrade(_alembic_config(url),'0047_support_install_access')
-    command.upgrade(_alembic_config(url),'head')
+    command.upgrade(_alembic_config(url),'0058_setup_windows_profile')
     asyncio.run(check())
 
 
