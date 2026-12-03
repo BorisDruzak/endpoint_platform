@@ -17,6 +17,7 @@ a = Analysis(
     [str(fixture_root / "legacy_entry.py")],
     pathex=[str(project_root), str(pc_agent_root)],
     hiddenimports=[
+        "endpoint_contracts._public_models",
         "pc_agent.version", "pc_agent.core.runtime_paths", "pc_agent.endpoint_gateway",
         "pc_agent.gateway_update_runtime", "pc_agent.update_adapter",
         "pc_agent.context_profiles.command_execution", "pc_agent.context_profiles.probe",

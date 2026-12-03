@@ -1,8 +1,55 @@
 import hashlib
 import io
 import json
+from pathlib import Path
 
 import pytest
+
+
+def test_native_setup_does_not_bundle_provider_publication() -> None:
+    from tools.release.release_plan import _dependencies
+
+    root = Path(__file__).resolve().parents[2]
+    verifier = "tools/release/linux_native_verifier.py"
+    publication = "endpoint_server/installation_lifecycle/linux_sources.py"
+    paths = (
+        "pc_agent/pyinstaller_linux_setup.spec",
+        "pc_agent/platform/linux/installation_coordinator.py",
+        verifier,
+        publication,
+    )
+    native_setup = _dependencies({path: (root / path).read_bytes() for path in paths})["alt_native"]
+
+    assert verifier in native_setup
+    assert publication not in native_setup
+
+
+def test_provider_adapter_returns_verified_source_binding(monkeypatch, tmp_path) -> None:
+    from endpoint_server.installation_lifecycle.linux_sources import VerifiedRPM
+    from tools.release import agent_alt_native as publisher
+    from tools.release.linux_native_verifier import VerifiedNativeRPM
+
+    key = tmp_path / "publisher.asc"
+    package = tmp_path / "endpoint-agent.rpm"
+    proof = VerifiedNativeRPM(
+        nevra="endpoint-agent-3.2.205-alt1.x86_64", signer_fingerprint=publisher.PUBLISHER,
+        source_revision="a" * 40, frozen_manifest_sha256="b" * 64,
+        sha256="c" * 64, version="3.2.205", package="endpoint-agent",
+    )
+
+    def verifier_factory(public_key):
+        assert public_key == key
+
+        def verify(path, expected_full_signer):
+            assert (path, expected_full_signer) == (package, publisher.PUBLISHER)
+            return proof
+
+        return verify
+
+    monkeypatch.setattr(publisher, "NativeRPMVerifier", verifier_factory)
+    assert publisher._publication_verifier(key)(package, publisher.PUBLISHER) == VerifiedRPM(
+        proof.nevra, proof.signer_fingerprint, proof.source_revision, proof.frozen_manifest_sha256,
+    )
 
 
 def test_digest_only_and_header_only_are_not_native_signatures():

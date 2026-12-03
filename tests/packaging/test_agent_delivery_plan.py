@@ -94,6 +94,29 @@ def test_shared_transitive_native_dependency_prevents_core_only(source):
     assert {'alt_core', 'alt_native'} <= set(alt['changed_components'])
 
 
+def test_frozen_native_components_do_not_depend_on_the_command_catalog():
+    from tools.release.release_plan import _dependencies, _git
+
+    root = CLI.parents[2]
+    paths = _git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard',
+                 '--', 'pc_agent', 'endpoint_contracts', 'endpoint_server', 'tools', 'shared')
+    sources = {
+        name: (root / name).read_bytes()
+        for name in set(paths.decode().split('\0'))
+        if name.endswith(('.py', '.spec')) and '/tests/' not in name and (root / name).is_file()
+    }
+    components = _dependencies(sources)
+    core_contracts = {
+        'endpoint_contracts/_public_models.py',
+        'endpoint_contracts/capabilities.py',
+        'endpoint_contracts/gateway_ws.py',
+    }
+    for component in ('windows_foundation', 'windows_support', 'alt_native', 'alt_support'):
+        assert core_contracts.isdisjoint(components[component]), component
+    for component in ('windows_core', 'alt_core'):
+        assert core_contracts <= components[component], component
+
+
 def test_provider_change_reports_contracts_and_migration_without_agent_build(source):
     root, _ = source
     write(root, 'endpoint_server/gateway/ws_routes.py', 'SCHEMA = 2\n')
@@ -152,7 +175,7 @@ def test_windows_operator_inputs_do_not_classify_neighboring_files(source):
 def test_standalone_lab_tooling_stays_out_of_agent_release(source):
     root, _ = source
     tools = ('install_alt_factory_offline.py', 'observe_alt_factory_offline.py', 'run_alt_factory_offline.py',
-             'staged_windows_update.py')
+             'staged_windows_update.py', 'fixtures/legacy_core.spec')
     for path in tools:
         write(root, 'tools/canary/' + path, 'lab_only = True\n')
     baseline = commit(root)

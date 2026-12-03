@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import aiohttp
-from endpoint_contracts import (
+from endpoint_contracts.enrollment import (
     AgentEnrollmentDeliveryV1,
     AgentEnrollmentRequestV1,
     EnrollmentDeliveryProofV1,

@@ -41,6 +41,7 @@ a = Analysis(
     [str(pc_agent_root / "runtime" / "main.py")],
     pathex=[str(project_root), str(pc_agent_root)],
     hiddenimports=[
+        "endpoint_contracts._public_models",
         "pc_agent.platform.windows.staged_trial_proof",
         "pc_agent.platform.windows.staged_update_state",
         "pc_agent.version",

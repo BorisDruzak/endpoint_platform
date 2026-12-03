@@ -22,7 +22,7 @@ from typing import Callable, Protocol, Sequence, TextIO
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from endpoint_contracts import AgentEnrollmentRequestV1
+from endpoint_contracts.enrollment import AgentEnrollmentRequestV1
 from pc_agent.core.device_fingerprint import collect_windows_inventory_fingerprint
 from pc_agent.device_credential import read_device_credential
 from pc_agent.enrollment_bootstrap import (

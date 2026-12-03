@@ -17,7 +17,7 @@ from uuid import UUID
 from tools.release import agent_reservations
 from tools.release.agent_candidate_artifacts import MAX_METADATA, _fingerprint, alt_rpm_names, verify_recorded_candidate
 from tools.release.alt_build_receipt import verify_build_receipt
-from tools.release.linux_native_verifier import KEY_SHA256, MAX_RPM, NativeRPMVerifier, PUBLISHER, publication_verifier, snapshot
+from tools.release.linux_native_verifier import KEY_SHA256, MAX_RPM, NativeRPMVerifier, PUBLISHER, snapshot
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -148,6 +148,18 @@ def verify_candidate_handoff(args: Namespace, candidate: dict) -> str:
         return digest
 
 
+def _publication_verifier(public_key):
+    from endpoint_server.installation_lifecycle.linux_sources import VerifiedRPM
+
+    verifier = NativeRPMVerifier(public_key)
+
+    def verify(path, expected_full_signer):
+        value = verifier(path, expected_full_signer)
+        return VerifiedRPM(value.nevra, value.signer_fingerprint, value.source_revision, value.frozen_manifest_sha256)
+
+    return verify
+
+
 async def _publish(database_url, source, core, sensor, public_key, request_id):
     from endpoint_server.db.session import create_session_provider
     from endpoint_server.installation_lifecycle.linux_sources import LinuxNativeReview, publish_native_release
@@ -156,7 +168,7 @@ async def _publish(database_url, source, core, sensor, public_key, request_id):
     try:
         async with provider() as session:
             release = await publish_native_release(session, LinuxNativeReview.model_validate(source), core, sensor,
-                                                   verify_rpm=publication_verifier(public_key), request_id=str(request_id))
+                                                   verify_rpm=_publication_verifier(public_key), request_id=str(request_id))
             await session.commit()
             return str(release.id)
     finally:

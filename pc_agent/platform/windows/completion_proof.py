@@ -5,11 +5,11 @@ from __future__ import annotations
 import json
 import os
 import stat
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
-from typing import Any
-
-from endpoint_contracts import AgentCommandV1, AgentResultV1
+from typing import Protocol
+from uuid import UUID
 
 
 COMPLETION_PROOF_FILENAME = "command-completions.jsonl"
@@ -21,6 +21,25 @@ _FIELDS = frozenset(
 
 class CompletionProofError(RuntimeError):
     """The fixed completion-proof path cannot be safely used."""
+
+
+class _CompletedCommand(Protocol):
+    @property
+    def command_id(self) -> UUID: ...
+
+    @property
+    def capability(self) -> str: ...
+
+
+class _CompletionResult(Protocol):
+    @property
+    def status(self) -> str: ...
+
+    @property
+    def result_items(self) -> Sequence[object]: ...
+
+    @property
+    def completed_at(self) -> datetime: ...
 
 
 def _regular_nonreparse(path: Path, *, name: str) -> None:
@@ -38,7 +57,7 @@ def _data_root(path: Path) -> None:
         raise CompletionProofError("data root must be a non-reparse directory")
 
 
-def _record(command: AgentCommandV1, result: AgentResultV1, duration_ms: int) -> dict[str, object]:
+def _record(command: _CompletedCommand, result: _CompletionResult, duration_ms: int) -> dict[str, object]:
     if duration_ms < 0:
         raise CompletionProofError("duration must be non-negative")
     return {
@@ -91,7 +110,7 @@ class WindowsCompletionProofWriter:
     def __init__(self, data_root: Path) -> None:
         self._data_root = data_root
 
-    def append(self, command: AgentCommandV1, result: AgentResultV1, duration_ms: int) -> None:
+    def append(self, command: _CompletedCommand, result: _CompletionResult, duration_ms: int) -> None:
         self.append_marker(_record(command, result, duration_ms))
 
     def append_marker(self, marker: Mapping[str, object]) -> None:
