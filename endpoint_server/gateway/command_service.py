@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import AbstractSet
 from uuid import UUID, uuid4
 
+from pydantic import BaseModel
 from sqlalchemy import ColumnElement, and_, case, func, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -26,7 +27,10 @@ from endpoint_contracts.capabilities import module_capability_descriptor
 from endpoint_contracts.cups_actions import (
     CUPS_ACTION_PARAMETERS, CupsActionResultV1, CupsQueueConfigureParametersV1,
 )
+from endpoint_contracts.eventlog_primitives import EventMetadataResultV1
 from endpoint_contracts.modules import EndpointRecipeModuleSpecV1
+from endpoint_contracts.network_service_path import NetworkServicePathResultV1
+from endpoint_contracts.service_printer_primitives import PrinterQueueInspectResultV1
 from endpoint_contracts.gateway_ws import (
     CommandCancelEnvelopeV1,
     CommandCancelV1,
@@ -78,6 +82,11 @@ _DELIVERABLE_COLLECTION_STATUSES = ("requested", "delivered")
 _ACTIVE_MODULE_STEP_STATUSES = ("delivered", "acknowledged", "running")
 _ACTIVE_MODULE_STATUSES = ("queued", *_ACTIVE_MODULE_STEP_STATUSES)
 _MAX_AGENT_CLOCK_SKEW = timedelta(minutes=5)
+# Native Event Log and journald readers allow this much skew from the collection time.
+_EVENT_METADATA_CLOCK_SKEW = timedelta(minutes=1)
+_QUERY_BOUND_MODULE_CAPABILITIES = frozenset({
+    "network.service_path", "eventlog.metadata", "printer.queue.inspect",
+})
 _CUPS_QUEUE_FULL_ERROR = "agent_command_queue_full"
 _CAPABILITIES = {
     **{rule.profile: rule.capability for rule in SCHEDULE_RULES},
@@ -420,47 +429,77 @@ async def resolve_module_step_relation(
     return step, operation
 
 
+def _require_matching_module_result(
+    result: BaseModel,
+    parameters: Mapping[str, str | int],
+) -> None:
+    if isinstance(result, NetworkServicePathResultV1):
+        if result.destination_key != parameters["destination_key"]:
+            raise CommandStateRejected("service path destination does not match the delivered step")
+    elif isinstance(result, PrinterQueueInspectResultV1):
+        if result.printer_name != parameters["printer_name"]:
+            raise CommandStateRejected("printer queue name does not match the delivered step")
+    elif isinstance(result, EventMetadataResultV1):
+        _require_matching_event_metadata(result, parameters)
+
+
+def _require_matching_event_metadata(
+    result: EventMetadataResultV1,
+    parameters: Mapping[str, str | int],
+) -> None:
+    if result.profile != parameters["profile"]:
+        raise CommandStateRejected("event log profile does not match the delivered step")
+    if result.event_count > int(parameters["max_events"]):
+        raise CommandStateRejected("event log result exceeds the requested limit")
+    start = result.collected_at - timedelta(minutes=int(parameters["lookback_minutes"]))
+    end = result.collected_at + _EVENT_METADATA_CLOCK_SKEW
+    for event in result.events:
+        if event.severity != parameters["severity"]:
+            raise CommandStateRejected("event log severity does not match the delivered step")
+        if not start <= event.timestamp <= end:
+            raise CommandStateRejected("event log timestamp is outside the requested window")
+
+
 def _safe_module_step_result(
     step: ModuleOperationStep,
     result: AgentResultV1,
+    *,
+    delivered_parameters: Mapping[str, str | int] | None = None,
 ) -> tuple[dict[str, object] | None, str | None]:
     """Accept only the declared result DTO; persist no raw agent message or trace."""
     try:
         result_model = module_capability_descriptor(step.capability).result_model
     except ValueError as error:
         raise CommandStateRejected("module step capability is unavailable") from error
-    if result.status == "succeeded":
-        if len(result.result_items) != 1:
-            raise CommandStateRejected("successful module step must contain one result")
-        try:
-            accepted = result_model.model_validate(result.result_items[0])
-        except ValueError as error:
-            raise CommandStateRejected("module step result is unavailable") from error
-        if accepted.status != "succeeded":
-            raise CommandStateRejected("successful module result is inconsistent")
-        return accepted.model_dump(mode="json"), None
-    if result.status == "failed" and result.result_items:
-        if len(result.result_items) != 1:
-            raise CommandStateRejected("failed module step result is unavailable")
-        try:
-            accepted = result_model.model_validate(result.result_items[0])
-        except ValueError as error:
-            raise CommandStateRejected("module step result is unavailable") from error
-        if accepted.status != "failed":
-            raise CommandStateRejected("failed module result is inconsistent")
-        # These diagnostics carry closed stage observations even on failure.
-        safe_result = (
-            accepted.model_dump(mode="json")
-            if step.capability in {
-                "process.find", "network.service_path", "eventlog.metadata", "printer.queue.inspect",
-                "system.resource_series",
-            }
-            else None
-        )
-        return safe_result, accepted.error_code or "module_step_failed"
-    if result.result_items:
+    if result.status == "succeeded" and len(result.result_items) != 1:
+        raise CommandStateRejected("successful module step must contain one result")
+    if not result.result_items:
+        return None, "module_step_failed"
+    if result.status not in {"succeeded", "failed"}:
         raise CommandStateRejected("terminal module step must not contain raw results")
-    return None, "module_step_failed"
+    if len(result.result_items) != 1:
+        raise CommandStateRejected("failed module step result is unavailable")
+    try:
+        accepted = result_model.model_validate(result.result_items[0])
+    except ValueError as error:
+        raise CommandStateRejected("module step result is unavailable") from error
+    if accepted.status != result.status:
+        label = "successful" if result.status == "succeeded" else "failed"
+        raise CommandStateRejected(f"{label} module result is inconsistent")
+    if delivered_parameters is not None:
+        _require_matching_module_result(accepted, delivered_parameters)
+    if result.status == "succeeded":
+        return accepted.model_dump(mode="json"), None
+    # These diagnostics carry closed stage observations even on failure.
+    safe_result = (
+        accepted.model_dump(mode="json")
+        if step.capability in {
+            "process.find", "network.service_path", "eventlog.metadata", "printer.queue.inspect",
+            "system.resource_series",
+        }
+        else None
+    )
+    return safe_result, accepted.error_code or "module_step_failed"
 
 
 async def _append_module_terminal_audit(
@@ -584,14 +623,15 @@ async def _record_module_step_result(
         or accepted_at >= deadline_at
     ):
         raise CommandStateRejected("module result timing is unavailable")
-    safe_result, error_code = _safe_module_step_result(step, result)
-    if step.capability == "network.service_path" and safe_result is not None:
+    delivered_parameters = None
+    if step.capability in _QUERY_BOUND_MODULE_CAPABILITIES and result.result_items:
         version = await session.get(ModuleVersion, operation.module_version_id)
         if version is None:
             raise CommandStateRejected("module version is unavailable for result")
-        expected = _planned_module_step(version, operation, step).parameters["destination_key"]
-        if safe_result["destination_key"] != expected:
-            raise CommandStateRejected("service path destination does not match the delivered step")
+        delivered_parameters = _planned_module_step(version, operation, step).parameters
+    safe_result, error_code = _safe_module_step_result(
+        step, result, delivered_parameters=delivered_parameters,
+    )
     stored = CommandResult(
         id=uuid4(),
         command_id=command.id,

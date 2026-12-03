@@ -1208,6 +1208,113 @@ async def test_service_path_records_negative_http_observation_for_the_delivered_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mismatch", "rejection"),
+    [
+        ("printer_name", "printer queue name does not match"),
+        ("failed_printer_name", "printer queue name does not match"),
+        ("event_profile", "event log profile does not match"),
+        ("event_count", "event log result exceeds the requested limit"),
+        ("event_severity", "event log severity does not match"),
+        ("event_lookback", "event log timestamp is outside the requested window"),
+        ("event_future", "event log timestamp is outside the requested window"),
+    ],
+)
+async def test_diagnostic_result_must_match_the_delivered_query(
+    session_provider: async_sessionmaker[AsyncSession], mismatch: str, rejection: str,
+) -> None:
+    device = await seed_device(session_provider)
+    status = "failed" if mismatch == "failed_printer_name" else "succeeded"
+    if mismatch in {"printer_name", "failed_printer_name"}:
+        capability = "printer.queue.inspect"
+        parameters = {"printer_name": "Office"}
+    else:
+        capability = "eventlog.metadata"
+        parameters = {"profile": "application", "lookback_minutes": 10, "severity": "error", "max_events": 1}
+    recipe = EndpointRecipeModuleSpecV1.model_validate({
+        "schema_version": "endpoint_recipe_module_v1",
+        "module_key": "diagnostics.bindingtest",
+        "supported_platforms": ["linux_amd64"],
+        "steps": [{
+            "step_id": "check", "capability": capability,
+            "parameters": {key: {"kind": "literal", "value": value} for key, value in parameters.items()},
+        }],
+    })
+    operation = await _seed_module_operation(session_provider, device_id=device.id, recipe=recipe, inputs={})
+    presence = await _open_session(session_provider, device_id=device.id, capabilities=[capability])
+    service = CommandService(session_provider)
+    sent: list[CommandEnvelopeV1] = []
+    assert await service.deliver_next(
+        device.id, presence.session_id, sent.append, allowed_capabilities=frozenset({capability}),
+    )
+    assert sent[0].payload.parameters == parameters
+    command_id = sent[0].payload.command_id
+    collected_at = datetime.now(UTC)
+    common = {"status": status, "collected_at": collected_at.isoformat()}
+    if capability == "printer.queue.inspect":
+        correct = {
+            **common, "schema_version": "printer_queue_inspect_result_v1", "printer_name": "Office",
+            "source": "cups_ipp",
+        }
+        if status == "failed":
+            correct.update(state="unknown", completeness="unavailable", error_code="printer_queue_access_denied")
+        else:
+            correct.update(state="ready", completeness="complete", queue_exists=True, queued_count=0, held_count=0)
+        incorrect = {**correct, "printer_name": "Different queue"}
+    else:
+        event = {
+            "timestamp": (collected_at - timedelta(minutes=1)).isoformat(),
+            "severity": "error", "event_id": 0, "provider": "system-journal", "message_code": "journal_priority_3",
+        }
+        correct = {
+            **common, "schema_version": "eventlog_metadata_result_v1", "profile": "application",
+            "source": "systemd_journal", "events": [event], "event_count": 1, "completeness": "complete",
+        }
+        if mismatch == "event_profile":
+            incorrect = {**correct, "profile": "system"}
+        elif mismatch == "event_count":
+            incorrect = {**correct, "events": [event, event], "event_count": 2}
+        elif mismatch == "event_severity":
+            incorrect = {**correct, "events": [{**event, "severity": "warning"}]}
+        else:
+            offset = timedelta(minutes=2 if mismatch == "event_future" else -11)
+            incorrect = {**correct, "events": [{**event, "timestamp": (collected_at + offset).isoformat()}]}
+
+    async def record(observation):
+        await service.record_result(
+            device_id=device.id, device_instance_id=presence.device_instance_id,
+            session_id=presence.session_id, result_sequence=1,
+            result=AgentResultV1(
+                schema_version="agent_result_v1", command_id=command_id, device_id=device.id,
+                status=status, result_items=[observation], completed_at=collected_at,
+            ),
+        )
+
+    with pytest.raises(CommandStateRejected, match=rejection):
+        await record(incorrect)
+    async with session_provider() as session:
+        assert await session.scalar(select(CommandResult).where(CommandResult.command_id == command_id)) is None
+        pending_step = await session.scalar(
+            select(ModuleOperationStep).where(ModuleOperationStep.operation_id == operation.id)
+        )
+        assert pending_step.status == "delivered"
+        assert pending_step.safe_result_json is None
+
+    await record(correct)
+    await record(correct)
+    async with session_provider() as session:
+        step = await session.scalar(select(ModuleOperationStep).where(ModuleOperationStep.operation_id == operation.id))
+        persisted = await session.get(EndpointOperation, operation.id)
+        report = await project_module_delivery(session, persisted, [step])
+        assert persisted.status == status
+        assert step.safe_result_json["status"] == status
+        assert report.steps[0].observation is not None
+        assert await session.scalar(
+            select(func.count()).select_from(CommandResult).where(CommandResult.command_id == command_id)
+        ) == 1
+
+
+@pytest.mark.asyncio
 async def test_failed_module_child_stops_the_remaining_recipe_steps(
     session_provider: async_sessionmaker[AsyncSession],
 ) -> None:
