@@ -8750,19 +8750,10 @@ components:
           default: null
           title: "Http Status"
         steps:
+          items:
+            "$ref": "#/components/schemas/ModuleOperationDetailV1__NetworkServicePathStepV1"
           maxItems: 5
           minItems: 5
-          prefixItems:
-            -
-              "$ref": "#/components/schemas/ModuleOperationDetailV1__NetworkServicePathStepV1"
-            -
-              "$ref": "#/components/schemas/ModuleOperationDetailV1__NetworkServicePathStepV1"
-            -
-              "$ref": "#/components/schemas/ModuleOperationDetailV1__NetworkServicePathStepV1"
-            -
-              "$ref": "#/components/schemas/ModuleOperationDetailV1__NetworkServicePathStepV1"
-            -
-              "$ref": "#/components/schemas/ModuleOperationDetailV1__NetworkServicePathStepV1"
           title: "Steps"
           type: "array"
       required:
@@ -9817,15 +9808,10 @@ components:
           title: "Schema Version"
           type: "string"
         samples:
+          items:
+            "$ref": "#/components/schemas/ModuleOperationDetailV1__SystemResourceSnapshotResultV1"
           maxItems: 3
           minItems: 3
-          prefixItems:
-            -
-              "$ref": "#/components/schemas/ModuleOperationDetailV1__SystemResourceSnapshotResultV1"
-            -
-              "$ref": "#/components/schemas/ModuleOperationDetailV1__SystemResourceSnapshotResultV1"
-            -
-              "$ref": "#/components/schemas/ModuleOperationDetailV1__SystemResourceSnapshotResultV1"
           title: "Samples"
           type: "array"
         status:
@@ -14413,17 +14399,8 @@ components:
               type: "null"
           title: "Http Status"
         steps:
-          prefixItems:
-            -
-              "$ref": "#/components/schemas/NetworkServicePathStepV1"
-            -
-              "$ref": "#/components/schemas/NetworkServicePathStepV1"
-            -
-              "$ref": "#/components/schemas/NetworkServicePathStepV1"
-            -
-              "$ref": "#/components/schemas/NetworkServicePathStepV1"
-            -
-              "$ref": "#/components/schemas/NetworkServicePathStepV1"
+          items:
+            "$ref": "#/components/schemas/NetworkServicePathStepV1"
           type: "array"
           maxItems: 5
           minItems: 5
@@ -16409,13 +16386,8 @@ components:
           const: "system_resource_series_result_v1"
           title: "Schema Version"
         samples:
-          prefixItems:
-            -
-              "$ref": "#/components/schemas/SystemResourceSnapshotResultV1"
-            -
-              "$ref": "#/components/schemas/SystemResourceSnapshotResultV1"
-            -
-              "$ref": "#/components/schemas/SystemResourceSnapshotResultV1"
+          items:
+            "$ref": "#/components/schemas/SystemResourceSnapshotResultV1"
           type: "array"
           maxItems: 3
           minItems: 3

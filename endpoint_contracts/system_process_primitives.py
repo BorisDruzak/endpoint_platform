@@ -47,7 +47,10 @@ class SystemResourceSeriesParametersV1(ContractModelV1):
 
 class SystemResourceSeriesResultV1(ContractModelV1):
     schema_version: Literal["system_resource_series_result_v1"]
-    samples: tuple[SystemResourceSnapshotResultV1, SystemResourceSnapshotResultV1, SystemResourceSnapshotResultV1]
+    samples: Annotated[
+        tuple[SystemResourceSnapshotResultV1, ...],
+        Field(min_length=3, max_length=3),
+    ]
     status: Literal["succeeded", "failed"]
     completeness: Literal["complete", "partial", "unavailable"]
     error_code: Literal["resource_series_unavailable"] | None = None

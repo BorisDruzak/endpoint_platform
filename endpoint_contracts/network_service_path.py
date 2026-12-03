@@ -74,9 +74,9 @@ class NetworkServicePathResultV1(ContractModelV1):
     checked_address: NetworkAddressV1 | None = None
     route_source_address: NetworkAddressV1 | None = None
     http_status: Annotated[int, Field(strict=True, ge=200, le=599)] | None = None
-    steps: tuple[
-        NetworkServicePathStepV1, NetworkServicePathStepV1, NetworkServicePathStepV1,
-        NetworkServicePathStepV1, NetworkServicePathStepV1,
+    steps: Annotated[
+        tuple[NetworkServicePathStepV1, ...],
+        Field(min_length=5, max_length=5),
     ]
 
     @model_validator(mode="after")

@@ -1130,25 +1130,11 @@
           "type": "string"
         },
         "steps": {
+          "items": {
+            "$ref": "#/$defs/NetworkServicePathStepV1"
+          },
           "maxItems": 5,
           "minItems": 5,
-          "prefixItems": [
-            {
-              "$ref": "#/$defs/NetworkServicePathStepV1"
-            },
-            {
-              "$ref": "#/$defs/NetworkServicePathStepV1"
-            },
-            {
-              "$ref": "#/$defs/NetworkServicePathStepV1"
-            },
-            {
-              "$ref": "#/$defs/NetworkServicePathStepV1"
-            },
-            {
-              "$ref": "#/$defs/NetworkServicePathStepV1"
-            }
-          ],
           "title": "Steps",
           "type": "array"
         }
@@ -2543,19 +2529,11 @@
           "title": "Error Code"
         },
         "samples": {
+          "items": {
+            "$ref": "#/$defs/SystemResourceSnapshotResultV1"
+          },
           "maxItems": 3,
           "minItems": 3,
-          "prefixItems": [
-            {
-              "$ref": "#/$defs/SystemResourceSnapshotResultV1"
-            },
-            {
-              "$ref": "#/$defs/SystemResourceSnapshotResultV1"
-            },
-            {
-              "$ref": "#/$defs/SystemResourceSnapshotResultV1"
-            }
-          ],
           "title": "Samples",
           "type": "array"
         },
