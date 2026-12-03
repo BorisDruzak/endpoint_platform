@@ -325,7 +325,7 @@ class SystemProbe:
         try:
             output = self.run(command, 2.0, 8192)
         except (OSError, ValueError, TimeoutError):
-            return {}
+            return _windows_session_from_wts()
         for line in output.splitlines():
             fields = line.lstrip("> ").split()
             if not fields or fields[0].upper() in {"USERNAME", "USER"}:
@@ -371,6 +371,39 @@ class SystemProbe:
         if command == WINDOWS_QUERY_USER_COMMAND and os.name == "nt":
             return output.decode("oem", errors="strict")
         return output.decode("utf-8", errors="replace")
+
+
+def _windows_session_from_wts() -> dict[str, object]:
+    # quser returns a nonzero exit code both for an empty session list and for
+    # permission errors. Only a successful native enumeration confirms absence.
+    try:
+        import win32ts
+        from pywintypes import error as WindowsError
+    except ImportError:
+        return {}
+    try:
+        server = win32ts.WTS_CURRENT_SERVER_HANDLE
+        sessions = win32ts.WTSEnumerateSessions(server)
+        if len(sessions) > 256:
+            return {}
+        states = {win32ts.WTSActive, win32ts.WTSDisconnected}
+        incomplete = False
+        for session in sessions:
+            identifier = session["SessionId"]
+            if identifier <= 0 or session["State"] not in states:
+                continue
+            try:
+                login = win32ts.WTSQuerySessionInformation(server, identifier, win32ts.WTSUserName)
+            except (OSError, WindowsError):
+                incomplete = True
+                continue
+            if login:
+                return {"current_user_login": login[:256], "interactive_session_present": True}
+    except (OSError, WindowsError):
+        return {}
+    if incomplete:
+        return {}
+    return {"current_user_login": None, "interactive_session_present": False}
 
 
 async def _server_http_status(port: int, path: str, *, tls: ssl.SSLContext | None = None) -> int:

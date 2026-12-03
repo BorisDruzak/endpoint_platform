@@ -41,6 +41,33 @@ class SystemResourceSnapshotResultV1(ContractModelV1):
         return self
 
 
+class SystemResourceSeriesParametersV1(ContractModelV1):
+    schema_version: Literal["system_resource_series_parameters_v1"]
+
+
+class SystemResourceSeriesResultV1(ContractModelV1):
+    schema_version: Literal["system_resource_series_result_v1"]
+    samples: tuple[SystemResourceSnapshotResultV1, SystemResourceSnapshotResultV1, SystemResourceSnapshotResultV1]
+    status: Literal["succeeded", "failed"]
+    completeness: Literal["complete", "partial", "unavailable"]
+    error_code: Literal["resource_series_unavailable"] | None = None
+    collected_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def validate_result(self) -> "SystemResourceSeriesResultV1":
+        successful = sum(sample.status == "succeeded" for sample in self.samples)
+        expected = (
+            ("succeeded", "complete", None) if successful == len(self.samples)
+            else ("succeeded", "partial", None) if successful
+            else ("failed", "unavailable", "resource_series_unavailable")
+        )
+        if (self.status, self.completeness, self.error_code) != expected:
+            raise ValueError("resource series state must match its samples")
+        if self.collected_at != self.samples[0].collected_at:
+            raise ValueError("resource series collection time must match the first sample")
+        return self
+
+
 class ProcessSummaryV1(ContractModelV1):
     pid: Annotated[int, Field(strict=True, ge=0, le=2**31 - 1)]
     name: ProcessNameV1

@@ -11,7 +11,9 @@ from endpoint_contracts import (
 from endpoint_contracts.capabilities import MODULE_CAPABILITY_REGISTRY
 
 
-def compatibility_agent_hello(platform: str = "linux_amd64") -> AgentHelloV1:
+def compatibility_agent_hello(
+    platform: str = "linux_amd64", *, service_path_configured: bool = False,
+) -> AgentHelloV1:
     """Create the local-only hello required by HTTP pull's shared interface."""
     from uuid import UUID
 
@@ -33,6 +35,7 @@ def compatibility_agent_hello(platform: str = "linux_amd64") -> AgentHelloV1:
             *(
                 name for name, descriptor in MODULE_CAPABILITY_REGISTRY.items()
                 if platform in descriptor.metadata.platforms
+                and (name != "network.service_path" or service_path_configured)
             ),
         ],
         last_result_sequence=0,

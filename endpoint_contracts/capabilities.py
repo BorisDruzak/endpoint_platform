@@ -18,6 +18,7 @@ from .network_primitives import (
     TcpConnectParametersV1,
     TcpConnectResultV1,
 )
+from .network_service_path import NetworkServicePathParametersV1, NetworkServicePathResultV1
 from .read_only_primitives import (
     AdapterListParametersV1,
     AdapterListResultV1,
@@ -31,12 +32,16 @@ from .system_process_primitives import (
     ProcessFindResultV1,
     ProcessListParametersV1,
     ProcessListResultV1,
+    SystemResourceSeriesParametersV1,
+    SystemResourceSeriesResultV1,
     SystemResourceSnapshotParametersV1,
     SystemResourceSnapshotResultV1,
 )
 from .service_printer_primitives import (
     PrinterListParametersV1,
     PrinterListResultV1,
+    PrinterQueueInspectParametersV1,
+    PrinterQueueInspectResultV1,
     PrinterQueueSummaryParametersV1,
     PrinterQueueSummaryResultV1,
     PrinterStatusParametersV1,
@@ -61,6 +66,8 @@ from .filesystem_primitives import (
     PathExistsResultV1,
 )
 from .eventlog_primitives import (
+    EventMetadataParametersV1,
+    EventMetadataResultV1,
     EventQueryParametersV1,
     EventQueryResultV1,
     RecentErrorsParametersV1,
@@ -72,6 +79,7 @@ ModuleCapabilityNameV1 = Literal[
     "dns.resolve",
     "network.ping",
     "tcp.connect",
+    "network.service_path",
     "route.get",
     "adapter.list",
     "system.service_status",
@@ -83,6 +91,7 @@ ModuleCapabilityNameV1 = Literal[
     "printer.list",
     "printer.status",
     "printer.queue.summary",
+    "printer.queue.inspect",
     "software.list",
     "software.find",
     "filesystem.free_space",
@@ -90,12 +99,15 @@ ModuleCapabilityNameV1 = Literal[
     "filesystem.file_metadata",
     "eventlog.query",
     "eventlog.recent_errors",
+    "eventlog.metadata",
+    "system.resource_series",
 ]
 ModuleCapabilityPlatformV1 = Literal["linux_amd64", "windows_amd64"]
 ModuleCapabilityCategoryV1 = Literal["network", "system", "process", "service", "printer", "software", "eventlog", "filesystem"]
 ModuleCapabilityRiskV1 = Literal["safe_read", "controlled_read"]
 ModuleCapabilityFeatureFlagV1 = Literal[
     "endpoint_network_primitives_enabled",
+    "endpoint_network_service_path_enabled",
     "endpoint_read_only_primitives_enabled",
     "endpoint_system_primitives_enabled",
     "endpoint_process_primitives_enabled",
@@ -103,6 +115,7 @@ ModuleCapabilityFeatureFlagV1 = Literal[
     "endpoint_software_primitives_enabled",
     "endpoint_filesystem_primitives_enabled",
     "endpoint_eventlog_primitives_enabled",
+    "endpoint_diagnostic_extensions_enabled",
 ]
 ModuleCapabilityPolicyV1 = Literal["network_target_policy", "none", "process_metadata", "service_catalog", "local_printers", "machine_software", "local_volumes", "logical_paths", "event_profile"]
 ModuleCapabilityParameterTypeV1 = Literal["string", "integer", "enum"]
@@ -619,14 +632,83 @@ MODULE_CAPABILITY_REGISTRY: Mapping[ModuleCapabilityNameV1, ModuleCapabilityDesc
         execution_timeout_seconds=20,
         max_result_items=20,
     ),
+    "network.service_path": _descriptor(
+        capability="network.service_path",
+        display_name_ru="Сетевой путь до сервиса",
+        category="network",
+        parameter_schema_version="network_service_path_parameters_v1",
+        result_schema_version="network_service_path_result_v1",
+        minimum_agent_version="3.2.205",
+        feature_flag="endpoint_network_service_path_enabled",
+        policy="network_target_policy",
+        parameter_model=NetworkServicePathParametersV1,
+        result_model=NetworkServicePathResultV1,
+        parameters=(_parameter("destination_key", "string", ("input", "literal")),),
+        execution_timeout_seconds=25,
+    ),
+    "eventlog.metadata": _descriptor(
+        capability="eventlog.metadata",
+        display_name_ru="Метаданные журнала событий",
+        category="eventlog",
+        parameter_schema_version="eventlog_metadata_parameters_v1",
+        result_schema_version="eventlog_metadata_result_v1",
+        minimum_agent_version="3.2.205",
+        feature_flag="endpoint_diagnostic_extensions_enabled",
+        policy="event_profile",
+        parameter_model=EventMetadataParametersV1,
+        result_model=EventMetadataResultV1,
+        parameters=(
+            _parameter("profile", "enum", ("literal",), enum_values=("system", "application", "print", "endpoint")),
+            _parameter("lookback_minutes", "integer", ("input", "literal"), minimum=1, maximum=60),
+            _parameter("severity", "enum", ("input", "literal"), enum_values=("error", "warning", "information")),
+            _parameter("max_events", "integer", ("input", "literal"), minimum=1, maximum=32),
+        ),
+        risk="controlled_read",
+        execution_timeout_seconds=20,
+        max_result_items=32,
+    ),
+    "printer.queue.inspect": _descriptor(
+        capability="printer.queue.inspect",
+        display_name_ru="Состояние выбранной очереди печати",
+        category="printer",
+        parameter_schema_version="printer_queue_inspect_parameters_v1",
+        result_schema_version="printer_queue_inspect_result_v1",
+        minimum_agent_version="3.2.205",
+        feature_flag="endpoint_diagnostic_extensions_enabled",
+        policy="local_printers",
+        parameter_model=PrinterQueueInspectParametersV1,
+        result_model=PrinterQueueInspectResultV1,
+        parameters=(_parameter("printer_name", "string", ("input", "literal")),),
+        risk="controlled_read",
+        execution_timeout_seconds=20,
+    ),
+    "system.resource_series": _descriptor(
+        capability="system.resource_series",
+        display_name_ru="Серия замеров ресурсов системы",
+        category="system",
+        parameter_schema_version="system_resource_series_parameters_v1",
+        result_schema_version="system_resource_series_result_v1",
+        minimum_agent_version="3.2.205",
+        feature_flag="endpoint_diagnostic_extensions_enabled",
+        policy="none",
+        parameter_model=SystemResourceSeriesParametersV1,
+        result_model=SystemResourceSeriesResultV1,
+        parameters=(),
+    ),
 }
 
 
-def module_capability_catalog() -> ModuleCapabilityCatalogV1:
+def module_capability_catalog(
+    *, include_service_path: bool = True, include_diagnostic_extensions: bool = True,
+) -> ModuleCapabilityCatalogV1:
     """Return fixed public descriptors in stable authoring order."""
     return ModuleCapabilityCatalogV1(
         schema_version="endpoint_module_capability_catalog_v1",
-        items=[entry.metadata for entry in MODULE_CAPABILITY_REGISTRY.values()],
+        items=[
+            entry.metadata for name, entry in MODULE_CAPABILITY_REGISTRY.items()
+            if (name != "network.service_path" or include_service_path)
+            and (entry.metadata.feature_flag != "endpoint_diagnostic_extensions_enabled" or include_diagnostic_extensions)
+        ],
     )
 
 

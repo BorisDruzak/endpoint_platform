@@ -15,6 +15,7 @@ from endpoint_contracts import AgentCommandV1, AgentResultV1
 from pc_agent.runtime.lifecycle import emit_command_completed_marker
 from pc_agent.runtime import application as runtime_application
 from pc_agent.runtime.application import RuntimeSettings
+from pc_agent.runtime.diagnostic_preflight import LocalDiagnosticEvidence
 from pc_agent.platform.windows.canary_status import read_canary_status
 from pc_agent.version import AGENT_VERSION
 
@@ -114,7 +115,16 @@ def test_windows_completion_sink_updates_only_the_matching_canary_status(
         migration_http_pull_fallback=False,
     )
     monkeypatch.setattr(runtime_application, "os", SimpleNamespace(name="posix"))
-    assert runtime_application._create_completion_sink(settings) is None
+    sink = runtime_application._create_completion_sink(settings)
+    assert sink is not None
+    emit_command_completed_marker(_command(), _result(_command()), duration_ms=27, completion_sink=sink)
+    completion = LocalDiagnosticEvidence(data_root).read_completion()
+    assert completion is not None
+    assert completion.model_dump(mode="json", exclude_none=True) == {
+        "observed_at": "2026-08-23T00:01:00Z",
+        "source": "local_command_completion",
+        "status": "succeeded",
+    }
     monkeypatch.setattr(runtime_application, "os", SimpleNamespace(name="nt"))
     writer = runtime_application._create_canary_status_writer(settings)
     assert writer is not None

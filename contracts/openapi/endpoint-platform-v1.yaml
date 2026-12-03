@@ -3733,6 +3733,7 @@ components:
             - "dns.resolve"
             - "network.ping"
             - "tcp.connect"
+            - "network.service_path"
             - "route.get"
             - "adapter.list"
             - "system.service_status"
@@ -3744,6 +3745,7 @@ components:
             - "printer.list"
             - "printer.status"
             - "printer.queue.summary"
+            - "printer.queue.inspect"
             - "software.list"
             - "software.find"
             - "filesystem.free_space"
@@ -3751,6 +3753,8 @@ components:
             - "filesystem.file_metadata"
             - "eventlog.query"
             - "eventlog.recent_errors"
+            - "eventlog.metadata"
+            - "system.resource_series"
           title: "Capability"
           type: "string"
         parameters:
@@ -4866,6 +4870,7 @@ components:
                 - "dns.resolve"
                 - "network.ping"
                 - "tcp.connect"
+                - "network.service_path"
                 - "route.get"
                 - "adapter.list"
                 - "system.service_status"
@@ -4877,6 +4882,7 @@ components:
                 - "printer.list"
                 - "printer.status"
                 - "printer.queue.summary"
+                - "printer.queue.inspect"
                 - "software.list"
                 - "software.find"
                 - "filesystem.free_space"
@@ -4884,6 +4890,8 @@ components:
                 - "filesystem.file_metadata"
                 - "eventlog.query"
                 - "eventlog.recent_errors"
+                - "eventlog.metadata"
+                - "system.resource_series"
               type: "string"
             -
               enum:
@@ -5614,6 +5622,16 @@ components:
           title: "Completed At"
           type: "string"
           "$comment": "model-only UTC normalization: timezone-aware values are normalized to UTC."
+        collection_elapsed_ms:
+          anyOf:
+            -
+              maximum: 3600000
+              minimum: 0
+              type: "integer"
+            -
+              type: "null"
+          default: null
+          title: "Collection Elapsed Ms"
       required:
         - "schema_version"
         - "command_id"
@@ -7071,10 +7089,12 @@ components:
             - "dns.resolve"
             - "network.ping"
             - "tcp.connect"
+            - "network.service_path"
             - "route.get"
             - "adapter.list"
             - "system.service_status"
             - "system.resource_snapshot"
+            - "system.resource_series"
             - "process.list"
             - "process.find"
             - "service.list"
@@ -7082,6 +7102,7 @@ components:
             - "printer.list"
             - "printer.status"
             - "printer.queue.summary"
+            - "printer.queue.inspect"
             - "software.list"
             - "software.find"
             - "filesystem.free_space"
@@ -7089,6 +7110,7 @@ components:
             - "filesystem.file_metadata"
             - "eventlog.query"
             - "eventlog.recent_errors"
+            - "eventlog.metadata"
           title: "Capability"
           type: "string"
         available:
@@ -7115,10 +7137,12 @@ components:
             - "dns_resolve_parameters_v1"
             - "network_ping_parameters_v1"
             - "tcp_connect_parameters_v1"
+            - "network_service_path_parameters_v1"
             - "route_get_parameters_v1"
             - "adapter_list_parameters_v1"
             - "service_status_parameters_v1"
             - "system_resource_snapshot_parameters_v1"
+            - "system_resource_series_parameters_v1"
             - "process_list_parameters_v1"
             - "process_find_parameters_v1"
             - "service_list_parameters_v1"
@@ -7126,6 +7150,7 @@ components:
             - "printer_list_parameters_v1"
             - "printer_status_parameters_v1"
             - "printer_queue_summary_parameters_v1"
+            - "printer_queue_inspect_parameters_v1"
             - "software_list_parameters_v1"
             - "software_find_parameters_v1"
             - "filesystem_free_space_parameters_v1"
@@ -7133,6 +7158,7 @@ components:
             - "filesystem_file_metadata_parameters_v1"
             - "eventlog_query_parameters_v1"
             - "eventlog_recent_errors_parameters_v1"
+            - "eventlog_metadata_parameters_v1"
           title: "Parameter Schema Version"
           type: "string"
       required:
@@ -7804,6 +7830,83 @@ components:
         - "message_code"
       title: "EventFactV1"
       type: "object"
+    ModuleOperationDetailV1__EventMetadataResultV1:
+      additionalProperties: false
+      properties:
+        schema_version:
+          const: "eventlog_metadata_result_v1"
+          title: "Schema Version"
+          type: "string"
+        profile:
+          enum:
+            - "system"
+            - "application"
+            - "print"
+            - "endpoint"
+          title: "Profile"
+          type: "string"
+        source:
+          enum:
+            - "windows_event_log"
+            - "systemd_journal"
+            - "unsupported"
+          title: "Source"
+          type: "string"
+        events:
+          items:
+            "$ref": "#/components/schemas/ModuleOperationDetailV1__EventFactV1"
+          maxItems: 32
+          title: "Events"
+          type: "array"
+        event_count:
+          maximum: 32
+          minimum: 0
+          title: "Event Count"
+          type: "integer"
+        completeness:
+          enum:
+            - "complete"
+            - "truncated"
+            - "unavailable"
+          title: "Completeness"
+          type: "string"
+        status:
+          enum:
+            - "succeeded"
+            - "failed"
+          title: "Status"
+          type: "string"
+        error_code:
+          anyOf:
+            -
+              enum:
+                - "eventlog_access_denied"
+                - "eventlog_source_disabled"
+                - "eventlog_source_unavailable"
+                - "eventlog_query_failed"
+                - "eventlog_timed_out"
+                - "eventlog_unsupported"
+              type: "string"
+            -
+              type: "null"
+          default: null
+          title: "Error Code"
+        collected_at:
+          format: "date-time"
+          title: "Collected At"
+          type: "string"
+          "$comment": "model-only UTC normalization: timezone-aware values are normalized to UTC."
+      required:
+        - "schema_version"
+        - "profile"
+        - "source"
+        - "events"
+        - "event_count"
+        - "completeness"
+        - "status"
+        - "collected_at"
+      title: "EventMetadataResultV1"
+      type: "object"
     ModuleOperationDetailV1__EventQueryResultV1:
       additionalProperties: false
       properties:
@@ -7979,6 +8082,7 @@ components:
             - "dns.resolve"
             - "network.ping"
             - "tcp.connect"
+            - "network.service_path"
             - "route.get"
             - "adapter.list"
             - "system.service_status"
@@ -7990,6 +8094,7 @@ components:
             - "printer.list"
             - "printer.status"
             - "printer.queue.summary"
+            - "printer.queue.inspect"
             - "software.list"
             - "software.find"
             - "filesystem.free_space"
@@ -7997,6 +8102,8 @@ components:
             - "filesystem.file_metadata"
             - "eventlog.query"
             - "eventlog.recent_errors"
+            - "eventlog.metadata"
+            - "system.resource_series"
           title: "Capability"
           type: "string"
         status:
@@ -8029,13 +8136,16 @@ components:
                 mapping:
                   adapter_list_result_v1: "#/$defs/AdapterListResultV1"
                   dns_resolve_result_v1: "#/$defs/DnsResolveResultV1"
+                  eventlog_metadata_result_v1: "#/$defs/EventMetadataResultV1"
                   eventlog_query_result_v1: "#/$defs/EventQueryResultV1"
                   eventlog_recent_errors_result_v1: "#/$defs/RecentErrorsResultV1"
                   filesystem_file_metadata_result_v1: "#/$defs/FileMetadataResultV1"
                   filesystem_free_space_result_v1: "#/$defs/FreeSpaceResultV1"
                   filesystem_path_exists_result_v1: "#/$defs/PathExistsResultV1"
                   network_ping_result_v1: "#/$defs/NetworkPingResultV1"
+                  network_service_path_result_v1: "#/$defs/NetworkServicePathResultV1"
                   printer_list_result_v1: "#/$defs/PrinterListResultV1"
+                  printer_queue_inspect_result_v1: "#/$defs/PrinterQueueInspectResultV1"
                   printer_queue_summary_result_v1: "#/$defs/PrinterQueueSummaryResultV1"
                   printer_status_result_v1: "#/$defs/PrinterStatusResultV1"
                   process_find_result_v1: "#/$defs/ProcessFindResultV1"
@@ -8046,6 +8156,7 @@ components:
                   service_status_v2_result_v1: "#/$defs/endpoint_contracts__service_printer_primitives__ServiceStatusResultV1"
                   software_find_result_v1: "#/$defs/SoftwareFindResultV1"
                   software_list_result_v1: "#/$defs/SoftwareListResultV1"
+                  system_resource_series_result_v1: "#/$defs/SystemResourceSeriesResultV1"
                   system_resource_snapshot_result_v1: "#/$defs/SystemResourceSnapshotResultV1"
                   tcp_connect_result_v1: "#/$defs/TcpConnectResultV1"
                 propertyName: "schema_version"
@@ -8057,6 +8168,8 @@ components:
                 -
                   "$ref": "#/components/schemas/ModuleOperationDetailV1__TcpConnectResultV1"
                 -
+                  "$ref": "#/components/schemas/ModuleOperationDetailV1__NetworkServicePathResultV1"
+                -
                   "$ref": "#/components/schemas/ModuleOperationDetailV1__RouteGetResultV1"
                 -
                   "$ref": "#/components/schemas/ModuleOperationDetailV1__AdapterListResultV1"
@@ -8064,6 +8177,8 @@ components:
                   "$ref": "#/components/schemas/ModuleOperationDetailV1__endpoint_contracts__read_only_primitives__ServiceStatusResultV1"
                 -
                   "$ref": "#/components/schemas/ModuleOperationDetailV1__SystemResourceSnapshotResultV1"
+                -
+                  "$ref": "#/components/schemas/ModuleOperationDetailV1__SystemResourceSeriesResultV1"
                 -
                   "$ref": "#/components/schemas/ModuleOperationDetailV1__ProcessListResultV1"
                 -
@@ -8079,6 +8194,8 @@ components:
                 -
                   "$ref": "#/components/schemas/ModuleOperationDetailV1__PrinterQueueSummaryResultV1"
                 -
+                  "$ref": "#/components/schemas/ModuleOperationDetailV1__PrinterQueueInspectResultV1"
+                -
                   "$ref": "#/components/schemas/ModuleOperationDetailV1__SoftwareListResultV1"
                 -
                   "$ref": "#/components/schemas/ModuleOperationDetailV1__SoftwareFindResultV1"
@@ -8092,6 +8209,8 @@ components:
                   "$ref": "#/components/schemas/ModuleOperationDetailV1__EventQueryResultV1"
                 -
                   "$ref": "#/components/schemas/ModuleOperationDetailV1__RecentErrorsResultV1"
+                -
+                  "$ref": "#/components/schemas/ModuleOperationDetailV1__EventMetadataResultV1"
             -
               type: "null"
           default: null
@@ -8223,6 +8342,167 @@ components:
         - "status"
         - "collected_at"
       title: "NetworkPingResultV1"
+      type: "object"
+    ModuleOperationDetailV1__NetworkServicePathResultV1:
+      additionalProperties: false
+      properties:
+        schema_version:
+          const: "network_service_path_result_v1"
+          title: "Schema Version"
+          type: "string"
+        destination_key:
+          maxLength: 48
+          minLength: 1
+          pattern: "^[a-z][a-z0-9_-]*$"
+          title: "Destination Key"
+          type: "string"
+        source:
+          const: "endpoint_agent"
+          title: "Source"
+          type: "string"
+        status:
+          enum:
+            - "succeeded"
+            - "failed"
+          title: "Status"
+          type: "string"
+        error_code:
+          anyOf:
+            -
+              enum:
+                - "destination_not_configured"
+                - "network_target_denied"
+              type: "string"
+            -
+              type: "null"
+          default: null
+          title: "Error Code"
+        outcome:
+          enum:
+            - "healthy"
+            - "unhealthy"
+            - "unknown"
+          title: "Outcome"
+          type: "string"
+        collected_at:
+          format: "date-time"
+          title: "Collected At"
+          type: "string"
+          "$comment": "model-only UTC normalization: timezone-aware values are normalized to UTC."
+        checked_address:
+          anyOf:
+            -
+              "$ref": "#/components/schemas/ModuleOperationDetailV1__NetworkAddressV1"
+            -
+              type: "null"
+          default: null
+        route_source_address:
+          anyOf:
+            -
+              "$ref": "#/components/schemas/ModuleOperationDetailV1__NetworkAddressV1"
+            -
+              type: "null"
+          default: null
+        http_status:
+          anyOf:
+            -
+              maximum: 599
+              minimum: 200
+              type: "integer"
+            -
+              type: "null"
+          default: null
+          title: "Http Status"
+        steps:
+          maxItems: 5
+          minItems: 5
+          prefixItems:
+            -
+              "$ref": "#/components/schemas/ModuleOperationDetailV1__NetworkServicePathStepV1"
+            -
+              "$ref": "#/components/schemas/ModuleOperationDetailV1__NetworkServicePathStepV1"
+            -
+              "$ref": "#/components/schemas/ModuleOperationDetailV1__NetworkServicePathStepV1"
+            -
+              "$ref": "#/components/schemas/ModuleOperationDetailV1__NetworkServicePathStepV1"
+            -
+              "$ref": "#/components/schemas/ModuleOperationDetailV1__NetworkServicePathStepV1"
+          title: "Steps"
+          type: "array"
+      required:
+        - "schema_version"
+        - "destination_key"
+        - "source"
+        - "status"
+        - "outcome"
+        - "collected_at"
+        - "steps"
+      title: "NetworkServicePathResultV1"
+      type: "object"
+    ModuleOperationDetailV1__NetworkServicePathStepV1:
+      additionalProperties: false
+      properties:
+        stage:
+          enum:
+            - "dns"
+            - "route"
+            - "tcp"
+            - "tls"
+            - "http"
+          title: "Stage"
+          type: "string"
+        status:
+          enum:
+            - "succeeded"
+            - "failed"
+            - "skipped"
+          title: "Status"
+          type: "string"
+        collected_at:
+          format: "date-time"
+          title: "Collected At"
+          type: "string"
+          "$comment": "model-only UTC normalization: timezone-aware values are normalized to UTC."
+        duration_ms:
+          maximum: 30000
+          minimum: 0
+          title: "Duration Ms"
+          type: "integer"
+        reason:
+          anyOf:
+            -
+              enum:
+                - "destination_not_configured"
+                - "network_target_denied"
+                - "dns_not_found"
+                - "dns_timed_out"
+                - "dns_failed"
+                - "route_unavailable"
+                - "route_timed_out"
+                - "tcp_refused"
+                - "tcp_timed_out"
+                - "tcp_unreachable"
+                - "tls_certificate_untrusted"
+                - "tls_hostname_mismatch"
+                - "tls_certificate_expired"
+                - "tls_timed_out"
+                - "tls_failed"
+                - "http_redirect"
+                - "http_status_unhealthy"
+                - "http_timed_out"
+                - "http_failed"
+                - "dependency_failed"
+              type: "string"
+            -
+              type: "null"
+          default: null
+          title: "Reason"
+      required:
+        - "stage"
+        - "status"
+        - "collected_at"
+        - "duration_ms"
+      title: "NetworkServicePathStepV1"
       type: "object"
     ModuleOperationDetailV1__PathExistsResultV1:
       additionalProperties: false
@@ -8367,6 +8647,116 @@ components:
         - "status"
         - "collected_at"
       title: "PrinterListResultV1"
+      type: "object"
+    ModuleOperationDetailV1__PrinterQueueInspectResultV1:
+      additionalProperties: false
+      properties:
+        schema_version:
+          const: "printer_queue_inspect_result_v1"
+          title: "Schema Version"
+          type: "string"
+        printer_name:
+          maxLength: 128
+          minLength: 1
+          pattern: "^[^\\x00-\\x1f\\x7f]+$"
+          title: "Printer Name"
+          type: "string"
+        source:
+          enum:
+            - "windows_spooler"
+            - "cups_ipp"
+            - "unsupported"
+          title: "Source"
+          type: "string"
+        queue_exists:
+          anyOf:
+            -
+              type: "boolean"
+            -
+              type: "null"
+          default: null
+          title: "Queue Exists"
+        state:
+          enum:
+            - "ready"
+            - "paused"
+            - "offline"
+            - "error"
+            - "unknown"
+            - "not_found"
+          title: "State"
+          type: "string"
+        queued_count:
+          anyOf:
+            -
+              maximum: 128
+              minimum: 0
+              type: "integer"
+            -
+              type: "null"
+          default: null
+          title: "Queued Count"
+        held_count:
+          anyOf:
+            -
+              maximum: 128
+              minimum: 0
+              type: "integer"
+            -
+              type: "null"
+          default: null
+          title: "Held Count"
+        oldest_job_age_seconds:
+          anyOf:
+            -
+              maximum: 31536000
+              minimum: 0
+              type: "integer"
+            -
+              type: "null"
+          default: null
+          title: "Oldest Job Age Seconds"
+        completeness:
+          enum:
+            - "complete"
+            - "truncated"
+            - "unavailable"
+          title: "Completeness"
+          type: "string"
+        status:
+          enum:
+            - "succeeded"
+            - "failed"
+          title: "Status"
+          type: "string"
+        error_code:
+          anyOf:
+            -
+              enum:
+                - "print_service_unavailable"
+                - "printer_queue_unsupported"
+                - "printer_queue_access_denied"
+                - "printer_queue_timed_out"
+                - "printer_queue_inspect_failed"
+              type: "string"
+            -
+              type: "null"
+          default: null
+          title: "Error Code"
+        collected_at:
+          format: "date-time"
+          title: "Collected At"
+          type: "string"
+          "$comment": "model-only UTC normalization: timezone-aware values are normalized to UTC."
+      required:
+        - "schema_version"
+        - "printer_name"
+        - "source"
+        - "state"
+        - "completeness"
+        - "status"
+        - "collected_at"
+      title: "PrinterQueueInspectResultV1"
       type: "object"
     ModuleOperationDetailV1__PrinterQueueSummaryResultV1:
       additionalProperties: false
@@ -9007,6 +9397,60 @@ components:
         - "collected_at"
       title: "SoftwareListResultV1"
       type: "object"
+    ModuleOperationDetailV1__SystemResourceSeriesResultV1:
+      additionalProperties: false
+      properties:
+        schema_version:
+          const: "system_resource_series_result_v1"
+          title: "Schema Version"
+          type: "string"
+        samples:
+          maxItems: 3
+          minItems: 3
+          prefixItems:
+            -
+              "$ref": "#/components/schemas/ModuleOperationDetailV1__SystemResourceSnapshotResultV1"
+            -
+              "$ref": "#/components/schemas/ModuleOperationDetailV1__SystemResourceSnapshotResultV1"
+            -
+              "$ref": "#/components/schemas/ModuleOperationDetailV1__SystemResourceSnapshotResultV1"
+          title: "Samples"
+          type: "array"
+        status:
+          enum:
+            - "succeeded"
+            - "failed"
+          title: "Status"
+          type: "string"
+        completeness:
+          enum:
+            - "complete"
+            - "partial"
+            - "unavailable"
+          title: "Completeness"
+          type: "string"
+        error_code:
+          anyOf:
+            -
+              const: "resource_series_unavailable"
+              type: "string"
+            -
+              type: "null"
+          default: null
+          title: "Error Code"
+        collected_at:
+          format: "date-time"
+          title: "Collected At"
+          type: "string"
+          "$comment": "model-only UTC normalization: timezone-aware values are normalized to UTC."
+      required:
+        - "schema_version"
+        - "samples"
+        - "status"
+        - "completeness"
+        - "collected_at"
+      title: "SystemResourceSeriesResultV1"
+      type: "object"
     ModuleOperationDetailV1__SystemResourceSnapshotResultV1:
       additionalProperties: false
       properties:
@@ -9421,6 +9865,7 @@ components:
             - "dns.resolve"
             - "network.ping"
             - "tcp.connect"
+            - "network.service_path"
             - "route.get"
             - "adapter.list"
             - "system.service_status"
@@ -9432,6 +9877,7 @@ components:
             - "printer.list"
             - "printer.status"
             - "printer.queue.summary"
+            - "printer.queue.inspect"
             - "software.list"
             - "software.find"
             - "filesystem.free_space"
@@ -9439,6 +9885,8 @@ components:
             - "filesystem.file_metadata"
             - "eventlog.query"
             - "eventlog.recent_errors"
+            - "eventlog.metadata"
+            - "system.resource_series"
           title: "Capability"
           type: "string"
         parameters:
@@ -9631,6 +10079,7 @@ components:
             - "dns.resolve"
             - "network.ping"
             - "tcp.connect"
+            - "network.service_path"
             - "route.get"
             - "adapter.list"
             - "system.service_status"
@@ -9642,6 +10091,7 @@ components:
             - "printer.list"
             - "printer.status"
             - "printer.queue.summary"
+            - "printer.queue.inspect"
             - "software.list"
             - "software.find"
             - "filesystem.free_space"
@@ -9649,6 +10099,8 @@ components:
             - "filesystem.file_metadata"
             - "eventlog.query"
             - "eventlog.recent_errors"
+            - "eventlog.metadata"
+            - "system.resource_series"
           title: "Capability"
           type: "string"
         display_name_ru:
@@ -9707,6 +10159,7 @@ components:
         feature_flag:
           enum:
             - "endpoint_network_primitives_enabled"
+            - "endpoint_network_service_path_enabled"
             - "endpoint_read_only_primitives_enabled"
             - "endpoint_system_primitives_enabled"
             - "endpoint_process_primitives_enabled"
@@ -9714,6 +10167,7 @@ components:
             - "endpoint_software_primitives_enabled"
             - "endpoint_filesystem_primitives_enabled"
             - "endpoint_eventlog_primitives_enabled"
+            - "endpoint_diagnostic_extensions_enabled"
           title: "Feature Flag"
           type: "string"
         policy:
@@ -10530,10 +10984,12 @@ components:
             - "dns.resolve"
             - "network.ping"
             - "tcp.connect"
+            - "network.service_path"
             - "route.get"
             - "adapter.list"
             - "system.service_status"
             - "system.resource_snapshot"
+            - "system.resource_series"
             - "process.list"
             - "process.find"
             - "service.list"
@@ -10541,6 +10997,7 @@ components:
             - "printer.list"
             - "printer.status"
             - "printer.queue.summary"
+            - "printer.queue.inspect"
             - "software.list"
             - "software.find"
             - "filesystem.free_space"
@@ -10548,6 +11005,7 @@ components:
             - "filesystem.file_metadata"
             - "eventlog.query"
             - "eventlog.recent_errors"
+            - "eventlog.metadata"
           title: "Capability"
         available:
           type: "boolean"
@@ -10574,10 +11032,12 @@ components:
             - "dns_resolve_parameters_v1"
             - "network_ping_parameters_v1"
             - "tcp_connect_parameters_v1"
+            - "network_service_path_parameters_v1"
             - "route_get_parameters_v1"
             - "adapter_list_parameters_v1"
             - "service_status_parameters_v1"
             - "system_resource_snapshot_parameters_v1"
+            - "system_resource_series_parameters_v1"
             - "process_list_parameters_v1"
             - "process_find_parameters_v1"
             - "service_list_parameters_v1"
@@ -10585,6 +11045,7 @@ components:
             - "printer_list_parameters_v1"
             - "printer_status_parameters_v1"
             - "printer_queue_summary_parameters_v1"
+            - "printer_queue_inspect_parameters_v1"
             - "software_list_parameters_v1"
             - "software_find_parameters_v1"
             - "filesystem_free_space_parameters_v1"
@@ -10592,6 +11053,7 @@ components:
             - "filesystem_file_metadata_parameters_v1"
             - "eventlog_query_parameters_v1"
             - "eventlog_recent_errors_parameters_v1"
+            - "eventlog_metadata_parameters_v1"
           title: "Parameter Schema Version"
       additionalProperties: false
       type: "object"
@@ -10785,6 +11247,7 @@ components:
             - "dns.resolve"
             - "network.ping"
             - "tcp.connect"
+            - "network.service_path"
             - "route.get"
             - "adapter.list"
             - "system.service_status"
@@ -10796,6 +11259,7 @@ components:
             - "printer.list"
             - "printer.status"
             - "printer.queue.summary"
+            - "printer.queue.inspect"
             - "software.list"
             - "software.find"
             - "filesystem.free_space"
@@ -10803,6 +11267,8 @@ components:
             - "filesystem.file_metadata"
             - "eventlog.query"
             - "eventlog.recent_errors"
+            - "eventlog.metadata"
+            - "system.resource_series"
           title: "Capability"
         parameters:
           patternProperties:
@@ -10931,6 +11397,81 @@ components:
         - "provider"
         - "message_code"
       title: "EventFactV1"
+    EventMetadataResultV1:
+      properties:
+        schema_version:
+          type: "string"
+          const: "eventlog_metadata_result_v1"
+          title: "Schema Version"
+        profile:
+          type: "string"
+          enum:
+            - "system"
+            - "application"
+            - "print"
+            - "endpoint"
+          title: "Profile"
+        source:
+          type: "string"
+          enum:
+            - "windows_event_log"
+            - "systemd_journal"
+            - "unsupported"
+          title: "Source"
+        events:
+          items:
+            "$ref": "#/components/schemas/EventFactV1"
+          type: "array"
+          maxItems: 32
+          title: "Events"
+        event_count:
+          type: "integer"
+          maximum: 32.0
+          minimum: 0.0
+          title: "Event Count"
+        completeness:
+          type: "string"
+          enum:
+            - "complete"
+            - "truncated"
+            - "unavailable"
+          title: "Completeness"
+        status:
+          type: "string"
+          enum:
+            - "succeeded"
+            - "failed"
+          title: "Status"
+        error_code:
+          anyOf:
+            -
+              type: "string"
+              enum:
+                - "eventlog_access_denied"
+                - "eventlog_source_disabled"
+                - "eventlog_source_unavailable"
+                - "eventlog_query_failed"
+                - "eventlog_timed_out"
+                - "eventlog_unsupported"
+            -
+              type: "null"
+          title: "Error Code"
+        collected_at:
+          type: "string"
+          format: "date-time"
+          title: "Collected At"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "schema_version"
+        - "profile"
+        - "source"
+        - "events"
+        - "event_count"
+        - "completeness"
+        - "status"
+        - "collected_at"
+      title: "EventMetadataResultV1"
     EventQueryResultV1:
       properties:
         schema_version:
@@ -12162,6 +12703,7 @@ components:
             - "dns.resolve"
             - "network.ping"
             - "tcp.connect"
+            - "network.service_path"
             - "route.get"
             - "adapter.list"
             - "system.service_status"
@@ -12173,6 +12715,7 @@ components:
             - "printer.list"
             - "printer.status"
             - "printer.queue.summary"
+            - "printer.queue.inspect"
             - "software.list"
             - "software.find"
             - "filesystem.free_space"
@@ -12180,6 +12723,8 @@ components:
             - "filesystem.file_metadata"
             - "eventlog.query"
             - "eventlog.recent_errors"
+            - "eventlog.metadata"
+            - "system.resource_series"
           title: "Capability"
         display_name_ru:
           type: "string"
@@ -12238,6 +12783,7 @@ components:
           type: "string"
           enum:
             - "endpoint_network_primitives_enabled"
+            - "endpoint_network_service_path_enabled"
             - "endpoint_read_only_primitives_enabled"
             - "endpoint_system_primitives_enabled"
             - "endpoint_process_primitives_enabled"
@@ -12245,6 +12791,7 @@ components:
             - "endpoint_software_primitives_enabled"
             - "endpoint_filesystem_primitives_enabled"
             - "endpoint_eventlog_primitives_enabled"
+            - "endpoint_diagnostic_extensions_enabled"
           title: "Feature Flag"
         policy:
           type: "string"
@@ -12355,6 +12902,7 @@ components:
             - "dns.resolve"
             - "network.ping"
             - "tcp.connect"
+            - "network.service_path"
             - "route.get"
             - "adapter.list"
             - "system.service_status"
@@ -12366,6 +12914,7 @@ components:
             - "printer.list"
             - "printer.status"
             - "printer.queue.summary"
+            - "printer.queue.inspect"
             - "software.list"
             - "software.find"
             - "filesystem.free_space"
@@ -12373,6 +12922,8 @@ components:
             - "filesystem.file_metadata"
             - "eventlog.query"
             - "eventlog.recent_errors"
+            - "eventlog.metadata"
+            - "system.resource_series"
           title: "Capability"
         status:
           type: "string"
@@ -12407,6 +12958,8 @@ components:
                 -
                   "$ref": "#/components/schemas/TcpConnectResultV1"
                 -
+                  "$ref": "#/components/schemas/NetworkServicePathResultV1"
+                -
                   "$ref": "#/components/schemas/RouteGetResultV1"
                 -
                   "$ref": "#/components/schemas/AdapterListResultV1"
@@ -12414,6 +12967,8 @@ components:
                   "$ref": "#/components/schemas/endpoint_contracts__read_only_primitives__ServiceStatusResultV1"
                 -
                   "$ref": "#/components/schemas/SystemResourceSnapshotResultV1"
+                -
+                  "$ref": "#/components/schemas/SystemResourceSeriesResultV1"
                 -
                   "$ref": "#/components/schemas/ProcessListResultV1"
                 -
@@ -12429,6 +12984,8 @@ components:
                 -
                   "$ref": "#/components/schemas/PrinterQueueSummaryResultV1"
                 -
+                  "$ref": "#/components/schemas/PrinterQueueInspectResultV1"
+                -
                   "$ref": "#/components/schemas/SoftwareListResultV1"
                 -
                   "$ref": "#/components/schemas/SoftwareFindResultV1"
@@ -12442,18 +12999,23 @@ components:
                   "$ref": "#/components/schemas/EventQueryResultV1"
                 -
                   "$ref": "#/components/schemas/RecentErrorsResultV1"
+                -
+                  "$ref": "#/components/schemas/EventMetadataResultV1"
               discriminator:
                 propertyName: "schema_version"
                 mapping:
                   adapter_list_result_v1: "#/components/schemas/AdapterListResultV1"
                   dns_resolve_result_v1: "#/components/schemas/DnsResolveResultV1"
+                  eventlog_metadata_result_v1: "#/components/schemas/EventMetadataResultV1"
                   eventlog_query_result_v1: "#/components/schemas/EventQueryResultV1"
                   eventlog_recent_errors_result_v1: "#/components/schemas/RecentErrorsResultV1"
                   filesystem_file_metadata_result_v1: "#/components/schemas/FileMetadataResultV1"
                   filesystem_free_space_result_v1: "#/components/schemas/FreeSpaceResultV1"
                   filesystem_path_exists_result_v1: "#/components/schemas/PathExistsResultV1"
                   network_ping_result_v1: "#/components/schemas/NetworkPingResultV1"
+                  network_service_path_result_v1: "#/components/schemas/NetworkServicePathResultV1"
                   printer_list_result_v1: "#/components/schemas/PrinterListResultV1"
+                  printer_queue_inspect_result_v1: "#/components/schemas/PrinterQueueInspectResultV1"
                   printer_queue_summary_result_v1: "#/components/schemas/PrinterQueueSummaryResultV1"
                   printer_status_result_v1: "#/components/schemas/PrinterStatusResultV1"
                   process_find_result_v1: "#/components/schemas/ProcessFindResultV1"
@@ -12464,6 +13026,7 @@ components:
                   service_status_v2_result_v1: "#/components/schemas/endpoint_contracts__service_printer_primitives__ServiceStatusResultV1"
                   software_find_result_v1: "#/components/schemas/SoftwareFindResultV1"
                   software_list_result_v1: "#/components/schemas/SoftwareListResultV1"
+                  system_resource_series_result_v1: "#/components/schemas/SystemResourceSeriesResultV1"
                   system_resource_snapshot_result_v1: "#/components/schemas/SystemResourceSnapshotResultV1"
                   tcp_connect_result_v1: "#/components/schemas/TcpConnectResultV1"
             -
@@ -12817,6 +13380,160 @@ components:
         - "default_route"
         - "interfaces"
       title: "NetworkSectionsV1"
+    NetworkServicePathResultV1:
+      properties:
+        schema_version:
+          type: "string"
+          const: "network_service_path_result_v1"
+          title: "Schema Version"
+        destination_key:
+          type: "string"
+          maxLength: 48
+          minLength: 1
+          pattern: "^[a-z][a-z0-9_-]*$"
+          title: "Destination Key"
+        source:
+          type: "string"
+          const: "endpoint_agent"
+          title: "Source"
+        status:
+          type: "string"
+          enum:
+            - "succeeded"
+            - "failed"
+          title: "Status"
+        error_code:
+          anyOf:
+            -
+              type: "string"
+              enum:
+                - "destination_not_configured"
+                - "network_target_denied"
+            -
+              type: "null"
+          title: "Error Code"
+        outcome:
+          type: "string"
+          enum:
+            - "healthy"
+            - "unhealthy"
+            - "unknown"
+          title: "Outcome"
+        collected_at:
+          type: "string"
+          format: "date-time"
+          title: "Collected At"
+        checked_address:
+          anyOf:
+            -
+              "$ref": "#/components/schemas/NetworkAddressV1"
+            -
+              type: "null"
+        route_source_address:
+          anyOf:
+            -
+              "$ref": "#/components/schemas/NetworkAddressV1"
+            -
+              type: "null"
+        http_status:
+          anyOf:
+            -
+              type: "integer"
+              maximum: 599.0
+              minimum: 200.0
+            -
+              type: "null"
+          title: "Http Status"
+        steps:
+          prefixItems:
+            -
+              "$ref": "#/components/schemas/NetworkServicePathStepV1"
+            -
+              "$ref": "#/components/schemas/NetworkServicePathStepV1"
+            -
+              "$ref": "#/components/schemas/NetworkServicePathStepV1"
+            -
+              "$ref": "#/components/schemas/NetworkServicePathStepV1"
+            -
+              "$ref": "#/components/schemas/NetworkServicePathStepV1"
+          type: "array"
+          maxItems: 5
+          minItems: 5
+          title: "Steps"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "schema_version"
+        - "destination_key"
+        - "source"
+        - "status"
+        - "outcome"
+        - "collected_at"
+        - "steps"
+      title: "NetworkServicePathResultV1"
+    NetworkServicePathStepV1:
+      properties:
+        stage:
+          type: "string"
+          enum:
+            - "dns"
+            - "route"
+            - "tcp"
+            - "tls"
+            - "http"
+          title: "Stage"
+        status:
+          type: "string"
+          enum:
+            - "succeeded"
+            - "failed"
+            - "skipped"
+          title: "Status"
+        collected_at:
+          type: "string"
+          format: "date-time"
+          title: "Collected At"
+        duration_ms:
+          type: "integer"
+          maximum: 30000.0
+          minimum: 0.0
+          title: "Duration Ms"
+        reason:
+          anyOf:
+            -
+              type: "string"
+              enum:
+                - "destination_not_configured"
+                - "network_target_denied"
+                - "dns_not_found"
+                - "dns_timed_out"
+                - "dns_failed"
+                - "route_unavailable"
+                - "route_timed_out"
+                - "tcp_refused"
+                - "tcp_timed_out"
+                - "tcp_unreachable"
+                - "tls_certificate_untrusted"
+                - "tls_hostname_mismatch"
+                - "tls_certificate_expired"
+                - "tls_timed_out"
+                - "tls_failed"
+                - "http_redirect"
+                - "http_status_unhealthy"
+                - "http_timed_out"
+                - "http_failed"
+                - "dependency_failed"
+            -
+              type: "null"
+          title: "Reason"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "stage"
+        - "status"
+        - "collected_at"
+        - "duration_ms"
+      title: "NetworkServicePathStepV1"
     OperationResponseData:
       properties:
         operation:
@@ -13042,6 +13759,110 @@ components:
         - "status"
         - "collected_at"
       title: "PrinterListResultV1"
+    PrinterQueueInspectResultV1:
+      properties:
+        schema_version:
+          type: "string"
+          const: "printer_queue_inspect_result_v1"
+          title: "Schema Version"
+        printer_name:
+          type: "string"
+          maxLength: 128
+          minLength: 1
+          pattern: "^[^\\x00-\\x1f\\x7f]+$"
+          title: "Printer Name"
+        source:
+          type: "string"
+          enum:
+            - "windows_spooler"
+            - "cups_ipp"
+            - "unsupported"
+          title: "Source"
+        queue_exists:
+          anyOf:
+            -
+              type: "boolean"
+            -
+              type: "null"
+          title: "Queue Exists"
+        state:
+          type: "string"
+          enum:
+            - "ready"
+            - "paused"
+            - "offline"
+            - "error"
+            - "unknown"
+            - "not_found"
+          title: "State"
+        queued_count:
+          anyOf:
+            -
+              type: "integer"
+              maximum: 128.0
+              minimum: 0.0
+            -
+              type: "null"
+          title: "Queued Count"
+        held_count:
+          anyOf:
+            -
+              type: "integer"
+              maximum: 128.0
+              minimum: 0.0
+            -
+              type: "null"
+          title: "Held Count"
+        oldest_job_age_seconds:
+          anyOf:
+            -
+              type: "integer"
+              maximum: 31536000.0
+              minimum: 0.0
+            -
+              type: "null"
+          title: "Oldest Job Age Seconds"
+        completeness:
+          type: "string"
+          enum:
+            - "complete"
+            - "truncated"
+            - "unavailable"
+          title: "Completeness"
+        status:
+          type: "string"
+          enum:
+            - "succeeded"
+            - "failed"
+          title: "Status"
+        error_code:
+          anyOf:
+            -
+              type: "string"
+              enum:
+                - "print_service_unavailable"
+                - "printer_queue_unsupported"
+                - "printer_queue_access_denied"
+                - "printer_queue_timed_out"
+                - "printer_queue_inspect_failed"
+            -
+              type: "null"
+          title: "Error Code"
+        collected_at:
+          type: "string"
+          format: "date-time"
+          title: "Collected At"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "schema_version"
+        - "printer_name"
+        - "source"
+        - "state"
+        - "completeness"
+        - "status"
+        - "collected_at"
+      title: "PrinterQueueInspectResultV1"
     PrinterQueueSummaryResultV1:
       properties:
         schema_version:
@@ -14504,6 +15325,58 @@ components:
         - "installed"
         - "tunnel_connected"
       title: "SupportStatusReport"
+    SystemResourceSeriesResultV1:
+      properties:
+        schema_version:
+          type: "string"
+          const: "system_resource_series_result_v1"
+          title: "Schema Version"
+        samples:
+          prefixItems:
+            -
+              "$ref": "#/components/schemas/SystemResourceSnapshotResultV1"
+            -
+              "$ref": "#/components/schemas/SystemResourceSnapshotResultV1"
+            -
+              "$ref": "#/components/schemas/SystemResourceSnapshotResultV1"
+          type: "array"
+          maxItems: 3
+          minItems: 3
+          title: "Samples"
+        status:
+          type: "string"
+          enum:
+            - "succeeded"
+            - "failed"
+          title: "Status"
+        completeness:
+          type: "string"
+          enum:
+            - "complete"
+            - "partial"
+            - "unavailable"
+          title: "Completeness"
+        error_code:
+          anyOf:
+            -
+              type: "string"
+              const: "resource_series_unavailable"
+            -
+              type: "null"
+          title: "Error Code"
+        collected_at:
+          type: "string"
+          format: "date-time"
+          title: "Collected At"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "schema_version"
+        - "samples"
+        - "status"
+        - "completeness"
+        - "collected_at"
+      title: "SystemResourceSeriesResultV1"
     SystemResourceSnapshotResultV1:
       properties:
         schema_version:

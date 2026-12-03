@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from io import BytesIO
 import os
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -69,6 +70,7 @@ def test_windows_session_uses_a_real_session_row_not_a_localized_header(
 def test_failed_windows_session_query_never_turns_stderr_into_a_user(monkeypatch, message: str) -> None:
     monkeypatch.setattr(probe_module, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(probe_module.shutil, "which", lambda _: "query.exe")
+    monkeypatch.setitem(sys.modules, "win32ts", None)
 
     class FailedQuery:
         returncode = 1
@@ -83,6 +85,32 @@ def test_failed_windows_session_query_never_turns_stderr_into_a_user(monkeypatch
 
     monkeypatch.setattr(probe_module.subprocess, "Popen", lambda *args, **kwargs: FailedQuery())
     assert SystemProbe().session_info() == {}
+
+
+@pytest.mark.parametrize(("login", "expected"), [
+    ("", {"current_user_login": None, "interactive_session_present": False}),
+    ("operator", {"current_user_login": "operator", "interactive_session_present": True}),
+    (None, {}),
+])
+def test_windows_native_sessions_distinguish_no_login_from_access_denied(monkeypatch, login, expected) -> None:
+    def failed_query(*_):
+        raise ValueError("quser failed")
+
+    def username(server, session_id, attribute):
+        assert (server, session_id, attribute) == (0, 5, 6)
+        if login is None:
+            raise PermissionError
+        return login
+
+    monkeypatch.setattr(probe_module, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(SystemProbe, "run", failed_query)
+    monkeypatch.setitem(sys.modules, "pywintypes", SimpleNamespace(error=RuntimeError))
+    monkeypatch.setitem(sys.modules, "win32ts", SimpleNamespace(
+        WTS_CURRENT_SERVER_HANDLE=0, WTSActive=0, WTSDisconnected=4, WTSUserName=6,
+        WTSEnumerateSessions=lambda _: [{"SessionId": 0, "State": 0}, {"SessionId": 5, "State": 4}],
+        WTSQuerySessionInformation=username,
+    ))
+    assert SystemProbe().session_info() == expected
 
 
 def test_windows_header_only_has_no_interactive_user(monkeypatch) -> None:

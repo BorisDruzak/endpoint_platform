@@ -18,8 +18,59 @@ command over bounded stdin/stdout frames. It passes the local network policy,
 checks result identity and assigns the worker to a Windows Job or POSIX process
 group before dispatch. Fixed POSIX probes inherit that process group. Execution
 uses the earlier of the command deadline and the capability budget. The maximum
-is 45 seconds for context, 10 for DNS, 25 for TCP, 35 for ping, and 12 for other
-read-only commands. Timeout and cancellation terminate the owned process tree.
+is 45 seconds for context, 10 for DNS, 25 for TCP, 35 for ping, 23 for service
+path, and 12 for other read-only commands. Timeout and cancellation terminate
+the owned process tree.
+
+`primitives/system_process/handlers.py` scans process IDs and names before
+reading metrics for up to 20 exact case-insensitive matches. A complete scan
+can confirm absence. An unreadable name leaves the count as a lower bound and
+prevents confirming absence when there are no observed matches. A scan timeout
+returns `status=failed` and preserves any observed matches. Metrics timeout or
+unavailability can accompany a successful search. Consumers must read the
+status and reason alongside `present` and `process_count`.
+
+`system.resource_series` takes three regular resource snapshots about one second
+apart. The result retains each sample's timestamp and status, including failed
+samples when some measurements are available.
+
+`primitives/network/service_path.py` implements `network.service_path`. The WSS
+hello advertises it when a nonempty local destination catalog and both DNS and
+CIDR allowlists are configured. The Core reads the catalog from
+`ENDPOINT_AGENT_NETWORK_PROBE_SERVICE_DESTINATIONS`. It is a JSON object keyed by
+`destination_key` whose entries specify `hostname`, `port`, `families` (`ipv4`
+or `ipv6`), `method` (`GET` or `HEAD`) and a fixed `path`. The worker checks the
+DNS name and selected IP against the allowlists, queries the route with UDP,
+and runs TCP, TLS and HTTP using that IP. TLS verifies the configured hostname
+against system trust and the configured Endpoint CA. The result carries stage
+status and timing, the checked IP, the route source and the final HTTP code.
+The HTTP client takes one response and never follows a redirect.
+An invalid optional destination catalog disables this capability and records
+`network_service_path_catalog_invalid` during settings validation.
+The provider exposes the new descriptor and admits the capability only with
+`ENDPOINT_NETWORK_SERVICE_PATH_ENABLED`. Enable it after the provider schema
+and Helpdesk consumer are compatible.
+
+`runtime/main.py --diagnostic-preflight` reports local installation and service
+facts without requiring a configured CA or contacting Gateway. It reuses the
+typed service status handler and reads the native package identity sources. A
+Windows checksum is the digest recorded by Setup. An ALT checksum is the
+installed RPM header digest when the RPM database exposes it. The selected
+Core is reported from the local release selector. The runtime keeps the last
+WSS and TLS observations with their own timestamps, and a separate completion
+marker containing only status and time. The report shows the age of historical
+observations and leaves missing observations unknown.
+
+`primitives/eventlog/handlers.py` applies profile, time and severity filters
+in Windows Event Log or journald before the result limit. The `eventlog.metadata`
+capability reports the source and completeness alongside metadata-only events.
+The existing event commands keep their result schemas and report bounded reason
+codes. The new descriptor is gated by `ENDPOINT_DIAGNOSTIC_EXTENSIONS_ENABLED`.
+
+`printer.queue.inspect` reads an exact local Spooler or CUPS queue. It reports
+the queue state, waiting and held job counts, and the age of the oldest job
+when the observation is complete. A stopped service, a missing queue and an
+empty queue have distinct results. The collectors emit no job titles or owners.
 
 Windows inventory-directed Setup and its provisioner use
 `core/device_fingerprint.collect_windows_inventory_fingerprint`. The original

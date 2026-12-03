@@ -39,11 +39,13 @@ def test_software_list_deduplicates_and_bounds_safe_fields() -> None:
     assert "private" not in str(result.model_dump(mode="json"))
 
 
-def test_software_find_is_plain_case_insensitive_text() -> None:
+def test_software_find_matches_only_the_exact_case_insensitive_name() -> None:
     from pc_agent.primitives.software.handlers import software_find
 
     records = [
         {"name": "CryptoPro CSP", "version": "5.0", "source": "alt_rpm"},
+        {"name": "CryptoPro", "version": "2.0", "source": "windows_registry"},
+        {"name": "Crypto\x01Pro", "version": "1.0", "source": "windows_registry"},
         {"name": "Unrelated", "version": "1", "source": "alt_rpm"},
     ]
     result = software_find(
@@ -51,7 +53,15 @@ def test_software_find_is_plain_case_insensitive_text() -> None:
         query_inventory=lambda: records,
     )
     assert result.present
-    assert [item.name for item in result.matches] == ["CryptoPro CSP"]
+    assert [(item.name, item.version) for item in result.matches] == [("CryptoPro", "2.0")]
+
+    missing = software_find(
+        SoftwareFindParametersV1(schema_version="software_find_parameters_v1", name="crypto"),
+        query_inventory=lambda: records,
+    )
+    assert missing.status == "succeeded"
+    assert not missing.present
+    assert missing.matches == []
 
 
 def test_software_list_caps_many_distinct_products() -> None:

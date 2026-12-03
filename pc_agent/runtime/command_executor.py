@@ -54,10 +54,12 @@ BUILTIN_ENDPOINT_CAPABILITIES = {
     "dns.resolve": _execute_network_capability,
     "network.ping": _execute_network_capability,
     "tcp.connect": _execute_network_capability,
+    "network.service_path": _execute_network_capability,
     "route.get": _execute_read_only_capability,
     "adapter.list": _execute_read_only_capability,
     "system.service_status": _execute_read_only_capability,
     "system.resource_snapshot": _execute_read_only_capability,
+    "system.resource_series": _execute_read_only_capability,
     "process.list": _execute_read_only_capability,
     "process.find": _execute_read_only_capability,
     "service.list": _execute_read_only_capability,
@@ -65,6 +67,7 @@ BUILTIN_ENDPOINT_CAPABILITIES = {
     "printer.list": _execute_read_only_capability,
     "printer.status": _execute_read_only_capability,
     "printer.queue.summary": _execute_read_only_capability,
+    "printer.queue.inspect": _execute_read_only_capability,
     "software.list": _execute_read_only_capability,
     "software.find": _execute_read_only_capability,
     "filesystem.free_space": _execute_read_only_capability,
@@ -72,6 +75,7 @@ BUILTIN_ENDPOINT_CAPABILITIES = {
     "filesystem.file_metadata": _execute_read_only_capability,
     "eventlog.query": _execute_read_only_capability,
     "eventlog.recent_errors": _execute_read_only_capability,
+    "eventlog.metadata": _execute_read_only_capability,
 }
 
 
@@ -79,7 +83,9 @@ _CAPABILITY_BUDGETS = {
     name: 45 if handler is _execute_context_capability else 12
     for name, handler in BUILTIN_ENDPOINT_CAPABILITIES.items()
 }
-_CAPABILITY_BUDGETS.update({"network.ping": 35, "tcp.connect": 25, "dns.resolve": 10})
+_CAPABILITY_BUDGETS.update({
+    "network.ping": 35, "tcp.connect": 25, "dns.resolve": 10, "network.service_path": 23,
+})
 
 
 def failed_result(

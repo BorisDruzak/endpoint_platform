@@ -8,6 +8,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from time import monotonic_ns
 from typing import Protocol
 from uuid import UUID
 
@@ -19,6 +20,8 @@ from endpoint_contracts import (
     AgentResultV1,
     GatewayHelloV1,
 )
+from endpoint_contracts.capabilities import MODULE_CAPABILITY_REGISTRY
+from endpoint_contracts.commands import MAX_COLLECTION_ELAPSED_MS
 from endpoint_contracts.gateway_ws import (
     COMMAND_JOURNAL_FEATURE,
     EndpointPolicyAckV1,
@@ -858,7 +861,12 @@ class ConnectedCommands:
                 except LocalStateError as error:
                     raise GatewayRetryableError("command start could not be persisted") from error
                 if command.deadline_at > datetime.now(UTC):
+                    collection_started_at = monotonic_ns()
                     result = await executor.execute(command)
+                    if result is not None and command.capability in MODULE_CAPABILITY_REGISTRY:
+                        elapsed_ms = (monotonic_ns() - collection_started_at) // 1_000_000
+                        if 0 <= elapsed_ms <= MAX_COLLECTION_ELAPSED_MS:
+                            result = result.model_copy(update={"collection_elapsed_ms": elapsed_ms})
         executed = result is not None
         if result is None:
             result = AgentResultV1(
