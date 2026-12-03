@@ -278,6 +278,7 @@ class CommandCancelV1(ContractModelV1):
 
 COMMAND_JOURNAL_FEATURE = "endpoint.command-journal.v1"
 COMMAND_JOURNAL_HEADER = "x-endpoint-command-journal"
+COLLECTION_ELAPSED_HEADER = "x-endpoint-collection-elapsed"
 
 
 class ResultAckV1(ContractModelV1):

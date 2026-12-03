@@ -9,6 +9,7 @@ import os
 import signal
 import subprocess
 import sys
+from pathlib import Path
 
 from endpoint_contracts import AgentCommandV1, AgentResultV1
 from pc_agent.primitives.network.policy import AgentNetworkProbePolicy
@@ -53,11 +54,17 @@ def _assign_windows_job(pid: int):
 async def run_command_worker(
     command: AgentCommandV1, policy: AgentNetworkProbePolicy, timeout: float,
 ) -> AgentResultV1:
-    request = json.dumps({
+    worker_input = {
         "command": command.model_dump(mode="json"),
         "allowed_cidrs": [str(cidr) for cidr in policy.allowed_cidrs],
         "allowed_suffixes": policy.allowed_suffixes,
-    }, ensure_ascii=False).encode() + b"\n"
+    }
+    if command.capability == "network.service_path":
+        worker_input["service_destinations"] = {
+            key: value.model_dump(mode="json") for key, value in policy.service_destinations.items()
+        }
+        worker_input["service_ca_file"] = str(policy.service_ca_file) if policy.service_ca_file else None
+    request = json.dumps(worker_input, ensure_ascii=False).encode() + b"\n"
     if len(request) > _MAX_FRAME:
         raise ValueError("command worker request exceeds limit")
 
@@ -129,11 +136,19 @@ def worker_main() -> int:
         if len(frame) > _MAX_FRAME or not frame.endswith(b"\n"):
             return 1
         request = json.loads(frame)
-        if not isinstance(request, dict) or set(request) != {"command", "allowed_cidrs", "allowed_suffixes"}:
+        if not isinstance(request, dict) or "command" not in request:
             return 1
         command = AgentCommandV1.model_validate(request["command"])
+        fields = {"command", "allowed_cidrs", "allowed_suffixes"}
+        if command.capability == "network.service_path":
+            fields.update({"service_destinations", "service_ca_file"})
+        if set(request) != fields:
+            return 1
+        ca_file = request.get("service_ca_file")
         policy = AgentNetworkProbePolicy.from_values(
             allowed_cidrs=request["allowed_cidrs"], allowed_suffixes=request["allowed_suffixes"],
+            service_destinations=request.get("service_destinations"),
+            service_ca_file=Path(ca_file) if ca_file is not None else None,
         )
     except (TypeError, ValueError):
         return 1

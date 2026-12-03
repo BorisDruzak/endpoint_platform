@@ -10,6 +10,7 @@ from pydantic import Field, StrictInt, StrictStr, model_validator
 
 from .base import ContractModelV1
 from .capabilities import ModuleCapabilityNameV1
+from .network_service_path import NetworkServicePathResultV1
 from .network_primitives import (
     DnsResolveResultV1,
     NetworkPingResultV1,
@@ -23,10 +24,12 @@ from .read_only_primitives import (
 from .system_process_primitives import (
     ProcessFindResultV1,
     ProcessListResultV1,
+    SystemResourceSeriesResultV1,
     SystemResourceSnapshotResultV1,
 )
 from .service_printer_primitives import (
     PrinterListResultV1,
+    PrinterQueueInspectResultV1,
     PrinterQueueSummaryResultV1,
     PrinterStatusResultV1,
     ServiceListResultV1,
@@ -34,7 +37,7 @@ from .service_printer_primitives import (
 )
 from .software_primitives import SoftwareFindResultV1, SoftwareListResultV1
 from .filesystem_primitives import FileMetadataResultV1, FreeSpaceResultV1, PathExistsResultV1
-from .eventlog_primitives import EventQueryResultV1, RecentErrorsResultV1
+from .eventlog_primitives import EventMetadataResultV1, EventQueryResultV1, RecentErrorsResultV1
 
 
 ModuleInputNameV1 = Annotated[
@@ -251,10 +254,12 @@ ModuleStepSafeResultV1 = Annotated[
     DnsResolveResultV1
     | NetworkPingResultV1
     | TcpConnectResultV1
+    | NetworkServicePathResultV1
     | RouteGetResultV1
     | AdapterListResultV1
     | ServiceStatusResultV1
     | SystemResourceSnapshotResultV1
+    | SystemResourceSeriesResultV1
     | ProcessListResultV1
     | ProcessFindResultV1
     | ServiceListResultV1
@@ -262,13 +267,15 @@ ModuleStepSafeResultV1 = Annotated[
     | PrinterListResultV1
     | PrinterStatusResultV1
     | PrinterQueueSummaryResultV1
+    | PrinterQueueInspectResultV1
     | SoftwareListResultV1
     | SoftwareFindResultV1
     | FreeSpaceResultV1
     | PathExistsResultV1
     | FileMetadataResultV1
     | EventQueryResultV1
-    | RecentErrorsResultV1,
+    | RecentErrorsResultV1
+    | EventMetadataResultV1,
     Field(discriminator="schema_version"),
 ]
 
