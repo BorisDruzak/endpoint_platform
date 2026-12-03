@@ -1120,6 +1120,8 @@ paths:
             "application/json":
               schema:
                 "$ref": "#/components/schemas/ModuleOperationEnvelope"
+        "409":
+          description: "Idempotency conflict or diagnostic capability unavailable. For an unavailable capability, detail.reason_code identifies the compatibility constraint."
         "422":
           description: "Validation Error"
           content:
@@ -1485,6 +1487,8 @@ paths:
             "application/json":
               schema:
                 "$ref": "#/components/schemas/ModuleOperationEnvelope"
+        "409":
+          description: "Idempotency conflict or diagnostic capability unavailable. For an unavailable capability, detail.reason_code identifies the compatibility constraint."
         "422":
           description: "Validation Error"
           content:

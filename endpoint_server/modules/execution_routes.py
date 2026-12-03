@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 
+from endpoint_contracts.capabilities import MODULE_CAPABILITY_REGISTRY
 from endpoint_contracts.diagnostics import EndpointDiagnosticDeliveryV1
 from endpoint_contracts.modules import (
     ModuleLabOperationCreateV1,
@@ -29,6 +30,7 @@ from endpoint_server.audit.service import append_audit_event
 from endpoint_server.db.models import EndpointOperation, ModuleOperationStep
 from endpoint_server.db.models.modules import ModuleDefinition, ModuleVersion
 from endpoint_server.http.correlation import CORRELATION_ID_PATTERN
+from endpoint_server.operations.capabilities import module_capability_incompatibility_code
 from endpoint_server.operations.diagnostics import project_module_delivery, visible_module_results
 from endpoint_server.policy.network_targets import NetworkTargetPolicyV1
 
@@ -36,12 +38,27 @@ from .operation_service import (
     ModuleOperationConflict,
     ModuleOperationError,
     ModuleOperationNotFound,
+    ModuleOperationUnavailable,
     create_module_parent_operation,
 )
 
 
 router = APIRouter(prefix="/api/v1", tags=["endpoint-module-execution"])
 _IDEMPOTENCY_KEY_PATTERN = r"^[!-~][ -~]{6,126}[!-~]$"
+
+
+_DIAGNOSTIC_FEATURE_FLAGS = {
+    "endpoint_network_service_path_enabled",
+    "endpoint_diagnostic_extensions_enabled",
+}
+_OPERATION_CONFLICT_RESPONSE = {
+    409: {
+        "description": (
+            "Idempotency conflict or diagnostic capability unavailable. "
+            "For an unavailable capability, detail.reason_code identifies the compatibility constraint."
+        ),
+    },
+}
 
 
 class ModuleOperationEnvelope(BaseModel):
@@ -70,7 +87,35 @@ def _stored_utc(value: datetime | None) -> datetime | None:
     return value.astimezone(UTC)
 
 
+async def _unavailable_diagnostic_capabilities(request: Request, device_id: UUID) -> dict[str, str]:
+    settings = request.app.state.settings
+    connection = await request.app.state.gateway_connection_registry.get(device_id)
+    unavailable = {}
+    for capability, descriptor in MODULE_CAPABILITY_REGISTRY.items():
+        feature_flag = descriptor.metadata.feature_flag
+        if feature_flag not in _DIAGNOSTIC_FEATURE_FLAGS:
+            continue
+        if connection is not None:
+            reason = module_capability_incompatibility_code(settings, connection, descriptor)
+        elif not getattr(settings, feature_flag):
+            reason = "feature_disabled"
+        elif descriptor.metadata.policy == "network_target_policy" and not (
+            settings.endpoint_network_probe_allowed_cidrs or settings.endpoint_network_probe_allowed_suffixes
+        ):
+            reason = "network_policy_missing"
+        else:
+            reason = None
+        if reason is not None:
+            unavailable[capability] = reason
+    return unavailable
+
+
 def _module_operation_error(error: ModuleOperationError) -> HTTPException:
+    if isinstance(error, ModuleOperationUnavailable):
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": error.code, "reason_code": error.reason_code},
+        )
     if isinstance(error, ModuleOperationNotFound):
         status_code = status.HTTP_404_NOT_FOUND
     elif isinstance(error, ModuleOperationConflict):
@@ -143,6 +188,7 @@ async def _project_module_operation(
     "/devices/{device_id}/module-operations",
     status_code=status.HTTP_201_CREATED,
     response_model=ModuleOperationEnvelope,
+    responses=_OPERATION_CONFLICT_RESPONSE,
 )
 async def create_module_operation(
     device_id: UUID,
@@ -189,6 +235,7 @@ async def create_module_operation(
                 inputs=body.inputs,
                 idempotency_key=idempotency_key,
                 network_policy=policy,
+                unavailable_capabilities=await _unavailable_diagnostic_capabilities(request, device_id),
             )
             await session.commit()
         except ModuleOperationError as error:
@@ -219,6 +266,7 @@ async def create_module_operation(
     "/modules/{module_key}/versions/{version}/lab-operations/{device_id}",
     status_code=status.HTTP_201_CREATED,
     response_model=ModuleOperationEnvelope,
+    responses=_OPERATION_CONFLICT_RESPONSE,
 )
 async def create_module_lab_operation(
     module_key: str,
@@ -267,6 +315,7 @@ async def create_module_lab_operation(
                 inputs=body.inputs,
                 idempotency_key=idempotency_key,
                 network_policy=policy,
+                unavailable_capabilities=await _unavailable_diagnostic_capabilities(request, device_id),
                 execution_mode="lab",
             )
             await session.commit()

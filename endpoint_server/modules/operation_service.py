@@ -40,6 +40,14 @@ class ModuleOperationNotFound(ModuleOperationError):
     code = "endpoint_module_operation_not_found"
 
 
+class ModuleOperationUnavailable(ModuleOperationError):
+    code = "endpoint_module_operation_unavailable"
+
+    def __init__(self, reason_code: str) -> None:
+        super().__init__(reason_code)
+        self.reason_code = reason_code
+
+
 def _require_uuid(value: UUID | str, name: str) -> UUID:
     try:
         return value if isinstance(value, UUID) else UUID(value)
@@ -153,6 +161,7 @@ async def create_module_parent_operation(
     inputs: Mapping[str, object],
     idempotency_key: str,
     network_policy: NetworkTargetPolicyV1,
+    unavailable_capabilities: Mapping[str, str] | None = None,
     execution_mode: Literal["published", "lab"] = "published",
     now: datetime | None = None,
 ) -> tuple[EndpointOperation, bool]:
@@ -223,6 +232,11 @@ async def create_module_parent_operation(
     )
     if existing is not None:
         return existing, False
+    if unavailable_capabilities:
+        for item in plan:
+            reason = unavailable_capabilities.get(item.capability)
+            if reason:
+                raise ModuleOperationUnavailable(reason)
 
     operation = EndpointOperation(
         id=uuid4(),
@@ -306,5 +320,6 @@ __all__ = [
     "ModuleOperationConflict",
     "ModuleOperationError",
     "ModuleOperationNotFound",
+    "ModuleOperationUnavailable",
     "create_module_parent_operation",
 ]

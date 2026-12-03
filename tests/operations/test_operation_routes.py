@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 import ipaddress
 import json
@@ -1250,6 +1250,94 @@ async def test_service_module_operation_routes_accept_zero_input_recipe(
         assert operation is not None
         assert operation.module_inputs == {}
         assert operation.expected_step_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("execution_mode", ["published", "lab"])
+@pytest.mark.parametrize("recipe_index", range(4))
+async def test_diagnostic_module_routes_reject_incompatible_connected_agent(
+    route_fixture: RouteFixture, execution_mode: str, recipe_index: int,
+) -> None:
+    drafts = json.loads(
+        (Path(__file__).parents[2] / "docs/verification/endpoint-pc-diagnostic-recipes.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    draft = drafts[recipe_index]
+    recipe = draft["recipe"]
+    key = recipe["module_key"]
+    capability = recipe["steps"][0]["capability"]
+    settings = replace(
+        _settings(enabled=True, network_primitives_enabled=True, network_service_path_enabled=True,
+                  module_platform_enabled=True, module_execution_enabled=True),
+        endpoint_diagnostic_extensions_enabled=True,
+    )
+    app = create_app(settings, route_fixture.session_provider)
+    async with route_fixture.session_provider() as session:
+        definition = ModuleDefinition(id=uuid4(), module_key=key, display_name=draft["display_name"])
+        version = ModuleVersion(
+            id=uuid4(), module_definition_id=definition.id, version="1.0.0", recipe=recipe,
+            state="published" if execution_mode == "published" else "validated",
+        )
+        session.add_all((definition, version))
+        await session.commit()
+
+    inputs = {"printer_name": "Test queue"} if recipe["inputs"] else {}
+    device_id = route_fixture.device.id
+    if execution_mode == "published":
+        path = f"/api/v1/devices/{device_id}/module-operations"
+        body = {"schema_version": "endpoint_module_operation_create_v1",
+                "module_key": key, "version": "1.0.0", "inputs": inputs}
+        scope = "module-operator"
+    else:
+        path = f"/api/v1/modules/{key}/versions/1.0.0/lab-operations/{device_id}"
+        body = {"schema_version": "endpoint_module_lab_operation_create_v1", "inputs": inputs}
+        scope = "modules-validator"
+    headers = {**_authorization(scope), "Idempotency-Key": "diagnostic-admission-key"}
+    registry = app.state.gateway_connection_registry
+    old = GatewayConnection(
+        device_id=device_id, session_id=uuid4(), websocket=object(), agent_version="3.2.204",
+        platform="linux_amd64", effective_capabilities=frozenset({"process.find"}),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://endpoint.sosnadmin.local",
+    ) as client:
+        app.state.settings = replace(
+            settings, endpoint_network_service_path_enabled=False, endpoint_diagnostic_extensions_enabled=False,
+        )
+        disabled = await client.post(path, json=body, headers=headers)
+        assert disabled.status_code == 409, disabled.text
+        assert disabled.json()["detail"]["reason_code"] == "feature_disabled"
+        if capability == "network.service_path":
+            app.state.settings = replace(settings, endpoint_network_probe_allowed_cidrs=())
+            missing_policy = await client.post(path, json=body, headers=headers)
+            assert missing_policy.status_code == 409, missing_policy.text
+            assert missing_policy.json()["detail"]["reason_code"] == "network_policy_missing"
+        app.state.settings = settings
+
+        await registry.register(old)
+        denied = await client.post(path, json=body, headers=headers)
+        assert denied.status_code == 409, denied.text
+        assert denied.json()["detail"] == {
+            "code": "endpoint_module_operation_unavailable", "reason_code": "agent_version_unsupported",
+        }
+        await registry.register(replace(old, session_id=uuid4(), agent_version="3.2.205"))
+        absent_capability = await client.post(path, json=body, headers=headers)
+        assert absent_capability.status_code == 409, absent_capability.text
+        assert absent_capability.json()["detail"]["reason_code"] == "capability_not_announced"
+        async with route_fixture.session_provider() as session:
+            assert await session.scalar(select(EndpointOperation.id)) is None
+            assert await session.scalar(select(ModuleOperationStep.id)) is None
+        await registry.register(replace(
+            old, session_id=uuid4(), agent_version="3.2.205",
+            effective_capabilities=frozenset({capability}),
+        ))
+        created = await client.post(path, json=body, headers=headers)
+        assert created.status_code == 201, created.text
+        await registry.register(old)
+        replay = await client.post(path, json=body, headers=headers)
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["data"]["operation_id"] == created.json()["data"]["operation_id"]
 
 
 @pytest.mark.asyncio
