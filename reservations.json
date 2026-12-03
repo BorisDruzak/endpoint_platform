@@ -1742,6 +1742,60 @@
       },
       "bound_at": "2026-12-03T04:23:32.601986+00:00",
       "build_revision": "bf4ec68804007d4b7bd045868495d269585893c8",
+      "candidates": {
+        "alt": {
+          "artifacts": {
+            "archive": {
+              "filename": "endpoint-alt-pilot-3.2.296-1.tar.gz",
+              "sha256": "5b87e7589fe75f145bf3923ae956bd51c5e2013c2361f59c530bffec4b12450f",
+              "size": 70750850
+            },
+            "archive_signature": {
+              "filename": "endpoint-alt-pilot-3.2.296-1.tar.gz.sig",
+              "sha256": "a5cb54a278486599fff0015d6c69bc5e1e7ffdc06010924fcc8a61a598f6d3e3",
+              "size": 438
+            },
+            "manifest": {
+              "filename": "endpoint-alt-pilot-3.2.296-1.manifest.json",
+              "sha256": "08821339cb02dd3564df8f2254989f1130d7cf24ea35b8217b3c52efd57db2d5",
+              "size": 1005
+            },
+            "manifest_signature": {
+              "filename": "endpoint-alt-pilot-3.2.296-1.manifest.json.sig",
+              "sha256": "8599e7d3d8f483a78cc60becb3b1283d9f56ec36a409fa77074875bcd7d68d2c",
+              "size": 438
+            }
+          },
+          "build_receipt_sha256": "dcbd78c0799bfecd849bcb16bd78b3b6c03e27cc61d545c1cc3643d1076de8a3",
+          "build_revision": "bf4ec68804007d4b7bd045868495d269585893c8",
+          "evidence": "artifact_fingerprints",
+          "frozen_manifest_sha256": "e6a8697823c35bf214409bd75ee494b39d29d85e21cb786f402b19093e0f34f8",
+          "members": {
+            "endpoint-agent-3.2.296-alt6.x86_64.rpm": {
+              "sha256": "498af420a423e45a6da96f7137aee38d4b54a01c6bff69b0d03a974b8b0fc494",
+              "size": 53133107
+            },
+            "endpoint-agent-setup": {
+              "sha256": "64bb04c4aee52239015919afa76a6b4a7a55489500ecb674bb07cb4436fcc83d",
+              "size": 17774680
+            },
+            "endpoint-agent-user-sensor-3.2.296-alt6.x86_64.rpm": {
+              "sha256": "ae1a60003a82945063a5ab90d461bb9c785a9ecf5309ad3956cfa8132ddc8d00",
+              "size": 42682
+            },
+            "endpoint-rpm-release.asc": {
+              "sha256": "12175df39caa5a67336aeb002b5c71d3a9d3047961f5ad90cf959650044b456c",
+              "size": 1319
+            }
+          },
+          "platform": "alt",
+          "publisher_fingerprint": "BC24B8EE43DBB05A748E11A4343B5DA748370631",
+          "recorded_at": "2026-12-03T04:34:35.267024+00:00",
+          "request_id": "074da187-f2da-4d70-b85d-0a40c2840843",
+          "state": "candidate",
+          "version": "3.2.296"
+        }
+      },
       "inventories": {
         "production": {
           "observed_at": "2026-12-03T04:21:44.825561+00:00",
