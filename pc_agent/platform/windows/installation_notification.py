@@ -205,7 +205,7 @@ def _retire_retry_task(paths):
         raise ValueError('INSTALLATION_RETRY_TASK_CONFLICT')
     triggers = definition.Triggers
     settings = definition.Settings
-    if (not task.Enabled or triggers.Count != 2 or settings.ExecutionTimeLimit != 'PT1M'
+    if (not task.Enabled or triggers.Count != 2 or settings.ExecutionTimeLimit not in {'PT1M', 'PT5M'}
             or settings.MultipleInstances != 2 or not settings.StartWhenAvailable
             or settings.DisallowStartIfOnBatteries or settings.StopIfGoingOnBatteries):
         raise ValueError('INSTALLATION_RETRY_TASK_CONFLICT')
@@ -255,7 +255,9 @@ def notification_main(argv=None):
     if arguments == ['--installation-events-deliver']:
         return 0 if bounded_delivery() == 'delivered' else 75
     if arguments == [_RETRY_MODE]:
-        return 0 if bounded_delivery(retry_task=True) == 'delivered' else 75
+        if bounded_delivery(retry_task=True) != 'delivered':
+            return 75
+        return _finish_delivery_retry()
     if arguments not in (['--installation-events-send'], [_RETRY_SEND_MODE]):
         return None
     from .update_paths import WindowsUpdatePaths
@@ -268,8 +270,33 @@ def notification_main(argv=None):
             result = deliver_retained(paths)
             if result not in {'delivered', 'not_applicable'}:
                 return 75
-            if arguments == [_RETRY_SEND_MODE]:
-                _retire_retry_task(paths)
+            return 0
+    except Exception:
+        return 75
+
+
+def _finish_delivery_retry():
+    """The parent transfers an outstanding Setup intent before retiring delivery."""
+    from .support_upgrade_ack import finish_after_ack
+    from .update_paths import WindowsUpdatePaths
+    from .update_transaction import update_transaction
+
+    try:
+        paths = WindowsUpdatePaths.production()
+        with update_transaction(paths, timeout_ms=0):
+            if installer_fence.read_fence(paths) is not None:
+                return 75
+            box = outbox_for(paths)
+            loaded = box._load()
+            if loaded is not None:
+                device = _identity(paths.pending_path.parents[1])
+                if box.pending(device):
+                    return 75
+                facts = loaded[1]['facts']
+                if facts and facts[-1]['device_id'] == device:
+                    if not finish_after_ack(paths, facts[-1]):
+                        return 75
+            _retire_retry_task(paths)
             return 0
     except Exception:
         return 75

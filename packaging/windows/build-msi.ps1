@@ -625,6 +625,10 @@ $builtBrowserPolicy = Join-Path $distRoot 'EndpointBrowserPolicy\EndpointBrowser
 $builtSupportAccess = Join-Path $distRoot 'EndpointSupportAccess.exe'
 if (-not (Test-Path -LiteralPath $builtSupportAccess -PathType Leaf)) { throw 'Support component build is missing.' }
 Finalize-SupportAccessSignature -Path $builtSupportAccess -Thumbprint $CodeSigningCertificateThumbprint -Timestamp $TimestampServer
+$supportAccessVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($builtSupportAccess).ProductVersion
+if ($supportAccessVersion -notmatch '^\d+\.\d+\.\d+$') {
+    throw 'Support component has no valid product version.'
+}
 if (-not (Test-Path -LiteralPath $builtInstallerHost -PathType Leaf)) {
     throw "Self-contained installer host build missing $builtInstallerHost"
 }
@@ -792,7 +796,7 @@ $binding = [ordered]@{
         [ordered]@{ name = 'EndpointBrowserPolicy'; account = 'LocalSystem'; start = 'auto'; recovery = 'restart'; binary = 'ProgramFiles/EndpointBrowserPolicy.exe' }
     )
     support_access = [ordered]@{
-        component_version = '1.0.0'
+        component_version = $supportAccessVersion
         service_name = 'EndpointSupportAccess'
         account = 'LocalSystem'
         start_after_durable_registration = 'auto'

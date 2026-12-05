@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 from copy import deepcopy
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -15,9 +16,26 @@ import re
 import stat
 import subprocess
 
+from endpoint_contracts.runtime_payload import read_json
+
 PROFILE = 'windows-openssh-fod-v1'
 CAPABILITIES = ('OpenSSH.Client~~~~0.0.1.0', 'OpenSSH.Server~~~~0.0.1.0')
 ROLES = {'ssh': 'ssh.exe', 'sshd': 'sshd.exe', 'keygen': 'ssh-keygen.exe'}
+_BOOT_ID = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7}Z')
+_UNINSTALL_TERMINAL = frozenset({'complete', 'failed', 'reboot_required', 'conflict', 'installed_unverified'})
+CLEANUP_AUTHORIZATION_NAME = 'os-servicing-support-cleanup.json'
+
+
+def read_cleanup_authorization(path, verify_private):
+    verify_private(path)
+    with path.open('rb') as stream:
+        record = read_json(stream.read(8193), 8192)
+    if (set(record) != {'schema_version', 'receipt_sha256', 'config_sha256'}
+            or type(record['schema_version']) is not int or record['schema_version'] != 1
+            or not isinstance(record['config_sha256'], str)
+            or not re.fullmatch('[0-9a-f]{64}', record['config_sha256'])):
+        raise ValueError('support_dependency_recovery_required')
+    return record
 
 # Exact local PersistentStore snapshots observed after OpenSSH Server FoD Add.
 # Unknown fields and alternate defaults fail closed. Only localized Status text
@@ -90,24 +108,61 @@ def _capability_rows(rows):
     return {row['name']: row['state'] for row in rows}
 
 
-def ensure_inbox_openssh(ops, *, unavailable_fallback=None):
-    capabilities = ops.capabilities()
+class _WorkerNotCreated(Exception):
+    def __init__(self, winerror):
+        super().__init__('support_dependency_install_failed')
+        self.winerror = winerror
+
+
+class MissingServicingWorkerLock(ValueError):
+    def __init__(self):
+        super().__init__('support_dependency_recovery_required')
+
+
+def _verify_after_reboot(ops, receipt, missing, *, completion=None):
+    reboot = ops.reboot_state(receipt)
+    if reboot == 'pending':
+        raise ValueError('support_dependency_reboot_required')
+    if reboot != 'completed' or missing:
+        raise ValueError('support_dependency_recovery_required')
+    if receipt['schema_version'] == 2:
+        if completion is None:
+            completion = ops.completed_operation(receipt)
+        if completion != {'completed': True, 'restart_needed': True, 'boundary_preserved': True}:
+            raise ValueError('support_dependency_recovery_required')
+    dependencies = ops.verify()
+    ops.write_receipt(dict(receipt, state='complete'))
+    return dependencies
+
+
+def ensure_inbox_openssh(ops, *, unavailable_fallback=None, isolated_fallback=None, allow_servicing=True):
+    previous = ops.read_receipt() if isolated_fallback is not None else None
+    if previous and ops.isolated_recovery_candidate(previous):
+        capabilities = ops.isolated_recovery_capabilities(previous)
+        if capabilities[CAPABILITIES[1]] == 'NotPresent':
+            return isolated_fallback()
+    else:
+        capabilities = ops.capabilities()
+    if not allow_servicing:
+        if isolated_fallback is None:
+            previous = ops.read_receipt()
+        if (previous is not None and previous.get('state') != 'complete') or _capabilities(capabilities):
+            raise ValueError('support_dependency_recovery_required')
+        return ops.verify()
     if capabilities == {} and unavailable_fallback is not None:
-        if ops.read_receipt() is not None:
+        if previous is not None or ops.read_receipt() is not None:
             raise ValueError('support_dependency_recovery_required')
         return unavailable_fallback()
     missing = _capabilities(capabilities)
-    previous = ops.read_receipt()
+    if isolated_fallback is None:
+        previous = ops.read_receipt()
     if previous and previous.get('state')=='installed_unverified':
         if missing:raise ValueError('support_dependency_recovery_required')
         dependencies=ops.verify()
         ops.write_receipt(dict(previous,state='complete'))
         return dependencies
-    if (previous and previous.get('state')=='reboot_required' and not missing
-            and getattr(ops,'reboot_completed',lambda old:False)(previous)):
-        dependencies=ops.verify()
-        ops.write_receipt(dict(previous,state='complete'))
-        return dependencies
+    if previous and previous.get('state') == 'reboot_required':
+        return _verify_after_reboot(ops, previous, missing)
     adopting = bool(previous and previous.get('schema_version') == 2 and previous.get('state') == 'servicing')
     if previous and previous.get('state') not in {'complete', 'failed'} and not adopting:
         # File presence cannot settle a killed DISM/TrustedInstaller operation.
@@ -119,6 +174,18 @@ def ensure_inbox_openssh(ops, *, unavailable_fallback=None):
         ops.write_receipt(receipt)
     try:
         result = ops.completed_operation(previous) if adopting else ops.install(missing)
+    except MissingServicingWorkerLock:
+        raise
+    except _WorkerNotCreated as error:
+        if adopting:
+            raise ValueError('support_dependency_recovery_required') from None
+        # Only this caller's new receipt can record a rejected CreateProcess.
+        # No worker obtained a handle, so there can be no servicing result.
+        try:
+            ops.write_receipt(dict(receipt, state='failed', worker_create_winerror=error.winerror))
+        except Exception:
+            raise ValueError('support_dependency_recovery_required') from None
+        raise ValueError('support_dependency_install_failed') from None
     except Exception:
         # Do not guess whether Windows servicing continued after caller loss.
         raise ValueError('support_dependency_recovery_required') from None
@@ -129,13 +196,20 @@ def ensure_inbox_openssh(ops, *, unavailable_fallback=None):
     if not result['boundary_preserved']:
         state, error = 'conflict', 'support_dependency_firewall_conflict'
     elif result['restart_needed']:
+        if not result['completed']:
+            # Servicing can request a reboot before a later capability fails.
+            # Retain the original operation and its partial result for recovery.
+            raise ValueError('support_dependency_recovery_required')
         state, error = 'reboot_required', 'support_dependency_reboot_required'
     elif not result['completed']:
         state, error = 'failed', 'support_dependency_install_failed'
     else:
         state, error = 'complete', None
     if error:
-        ops.write_receipt(dict(receipt, state=state))
+        receipt = dict(receipt, state=state)
+        ops.write_receipt(receipt)
+        if adopting and state == 'reboot_required':
+            return _verify_after_reboot(ops, receipt, missing, completion=result)
         raise ValueError(error)
     receipt=dict(receipt,state='installed_unverified')
     ops.write_receipt(receipt) # Known servicing completion is not lost on verifier failure.
@@ -178,11 +252,19 @@ def run_fixed_powershell(script, *, variables=None, timeout=60, durable=False):
     if durable:
         # No inherited pipes, console or caller-owned kill-on-close Job. If the
         # containing Job forbids breakaway CreateProcess fails before servicing.
+        import pywintypes
         import win32api, win32con, win32event, win32job, win32process
-        process, thread, _, _ = win32process.CreateProcess(None, subprocess.list2cmdline(command),
-            None, None, False, win32con.CREATE_SUSPENDED | win32con.CREATE_NO_WINDOW |
-            subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_BREAKAWAY_FROM_JOB,
-            environment, None, win32process.STARTUPINFO())
+        startup = win32process.STARTUPINFO()
+        try:
+            process, thread, _, _ = win32process.CreateProcess(None, subprocess.list2cmdline(command),
+                None, None, False, win32con.CREATE_SUSPENDED | win32con.CREATE_NO_WINDOW |
+                subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_BREAKAWAY_FROM_JOB,
+                environment, None, startup)
+        except pywintypes.error as error:
+            code = error.winerror
+            if error.funcname == 'CreateProcess' and type(code) is int and 0 < code < 2**32:
+                raise _WorkerNotCreated(code) from None
+            raise
         started = False
         try:
             # Nested Jobs can leave a child in a restrictive inner Job even
@@ -353,14 +435,29 @@ $pending=(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component B
 @{boot_id=$boot;pending=[bool]$pending}|ConvertTo-Json -Compress
 ''')
 
-    def reboot_completed(self,previous):
-        if not isinstance(previous.get('boot_id'),str):return False
-        current=self.boot_state()
-        if (not current.get('pending') and isinstance(current.get('boot_id'),str)
-                and current['boot_id']!=previous['boot_id']):
-            self._metadata=dict(previous,recovered_boot_id=current['boot_id'])
-            return True
-        return False
+    def reboot_state(self, previous):
+        try:
+            current = self.boot_state()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return 'unknown'
+        if not isinstance(current, dict) or type(current.get('pending')) is not bool:
+            return 'unknown'
+        if current['pending']:
+            return 'pending'
+        before, after = previous.get('boot_id'), current.get('boot_id')
+        if any(not isinstance(boot, str) or not _BOOT_ID.fullmatch(boot) for boot in (before, after)):
+            return 'unknown'
+        try:
+            for boot in (before, after):
+                datetime.fromisoformat(boot)
+        except ValueError:
+            return 'unknown'
+        if before == after:
+            return 'pending'
+        if after < before:
+            return 'unknown'
+        self._metadata = dict(previous, recovered_boot_id=after)
+        return 'completed'
 
     def capabilities(self):
         rows = run_fixed_powershell(r'''
@@ -376,20 +473,212 @@ $out=@();foreach($name in @('OpenSSH.Client~~~~0.0.1.0','OpenSSH.Server~~~~0.0.1
         return _capability_rows(rows)
 
     def read_receipt(self):
+        return self._read_receipt()
+
+    def isolated_recovery_candidate(self, receipt):
+        """Identify the interrupted or failed Server request without settling it."""
+        from .support_access_native import assert_private
+
+        fields = {'schema_version', 'state', 'operation_id', 'nonce', 'boot_id', 'capabilities',
+                  'firewall_reservation_name', 'firewall_reservation_description'}
+        if (not receipt or set(receipt) != fields or receipt['schema_version'] != 2
+                or receipt['capabilities'] != [CAPABILITIES[1]]
+                or receipt['firewall_reservation_name'] != _STOCK_RULE_ID
+                or receipt['firewall_reservation_description'] !=
+                    'Endpoint Support OpenSSH preparation ' + receipt['operation_id']):
+            return False
+        if receipt['state'] == 'failed':
+            # read_receipt already checked the protected, unheld worker's
+            # exact failed completion and absence of a restart requirement.
+            return True
+        if receipt['state'] != 'servicing':
+            return False
+        try:
+            self.completed_operation(receipt)
+        except MissingServicingWorkerLock:
+            operation = self.operation_root(receipt)
+            assert_private(operation)
+            if operation.is_dir() and next(operation.iterdir(), None) is None:
+                return True
+            raise
+        return False
+
+    def isolated_host_state(self, *, require_idle):
+        return run_fixed_powershell(r'''
+$os = Get-CimInstance -ClassName Win32_OperatingSystem
+$cbs = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing'
+$pending = (Test-Path -LiteralPath (Join-Path $cbs 'RebootPending')) -or
+    (Test-Path -LiteralPath (Join-Path $cbs 'PackagesPending')) -or
+    (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+$workers = @(if ($env:ENDPOINT_SUPPORT_REQUIRE_IDLE -eq '1') {
+    Get-CimInstance -ClassName Win32_Process -Filter "Name='dism.exe' OR Name='DismHost.exe' OR Name='TiWorker.exe'"
+})
+$service = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='sshd'")
+$systemSshd = Join-Path ([Environment]::GetFolderPath('System')) 'OpenSSH\sshd.exe'
+$globalProcesses = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='sshd.exe'" |
+    Where-Object { !$_.ExecutablePath -or $_.ExecutablePath -ieq $systemSshd })
+$rules = @(foreach ($store in @('ActiveStore','PersistentStore')) {
+    Get-NetFirewallRule -PolicyStore $store | Where-Object { $_.Name -eq 'OpenSSH-Server-In-TCP' }
+})
+$listeners = @(Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -eq 22 })
+@{
+    boot_id = $os.LastBootUpTime.ToUniversalTime().ToString('o')
+    settled = [bool](-not $pending -and $workers.Count -eq 0 -and $service.Count -eq 0 -and
+        $globalProcesses.Count -eq 0 -and $rules.Count -eq 0 -and $listeners.Count -eq 0)
+} | ConvertTo-Json -Compress
+''', variables={'ENDPOINT_SUPPORT_REQUIRE_IDLE': '1' if require_idle else '0'})
+
+    def isolated_recovery_capabilities(self, receipt):
+        # Get-WindowsCapability may start a servicing worker. Establish idle
+        # first and repeat the non-worker boundary checks after the read.
+        before = self.isolated_host_state(require_idle=True)
+        capabilities = self.capabilities()
+        if receipt['state'] == 'failed' and capabilities == dict.fromkeys(CAPABILITIES, 'Installed'):
+            return capabilities  # Preserve ordinary recovery with healthy FoD.
+        try:
+            after = self.isolated_host_state(require_idle=False)
+            old_boot, boot = receipt['boot_id'], before['boot_id']
+            if (before['settled'] is not True or after != before
+                    or any(not isinstance(value, str) or not _BOOT_ID.fullmatch(value)
+                           for value in (old_boot, boot))):
+                raise ValueError()
+            for value in (old_boot, boot):
+                datetime.fromisoformat(value)
+            if (boot < old_boot or (receipt['state'] == 'servicing' and boot == old_boot)
+                    or capabilities != {CAPABILITIES[0]: 'Installed', CAPABILITIES[1]: 'NotPresent'}):
+                raise ValueError()
+        except (ValueError, TypeError, KeyError):
+            if receipt['state'] == 'servicing':
+                raise MissingServicingWorkerLock() from None
+            raise ValueError('support_dependency_recovery_required') from None
+        return capabilities
+
+    def verify_uninstall(self):
+        """Return whether normal Support cleanup must retain the OS receipt."""
+        try:
+            record = self._read_receipt(legacy_uninstall=True)
+            if record is None:
+                return False
+            state = record.get('state')
+            if (state in ('servicing', 'failed') and self.isolated_recovery_candidate(record)
+                    and self._authorize_isolated_cleanup(record)):
+                return True
+            if not isinstance(state, str) or state not in _UNINSTALL_TERMINAL:
+                raise ValueError('support_dependency_recovery_required')
+            if record['schema_version'] == 2 and state != 'failed':
+                # Failed v2 receipts were verified while reading them.
+                self.completed_operation(record)
+            return False
+        except ValueError as error:
+            if str(error) != 'support_dependency_recovery_required':
+                raise
+            raise RuntimeError('support_dependency_recovery_required') from error
+
+    def _authorize_isolated_cleanup(self, receipt):
+        from . import support_access_bundle as bundled
+        from .support_access_external_audit import verify_prior_cleanup
+        from .support_access_native import WindowsSupportOps, assert_private, atomic_write, reject_links
+
+        config_path = self.root/'support.json'
+        authorization = self.root/CLEANUP_AUTHORIZATION_NAME
+        reject_links(config_path)
+        reject_links(authorization)
+        config = None
+        if config_path.exists():
+            assert_private(config_path)
+            with config_path.open('rb') as stream:
+                config = stream.read(65537)
+        with self.path.open('rb') as stream:
+            receipt_digest = hashlib.sha256(stream.read(8193)).hexdigest()
+        expected = {
+            'schema_version': 1, 'receipt_sha256': receipt_digest,
+            'config_sha256': hashlib.sha256(config).hexdigest() if config is not None else None,
+        }
+        if authorization.exists():
+            prior = read_cleanup_authorization(authorization, assert_private)
+            if prior['receipt_sha256'] == receipt_digest and (config is None or prior == expected):
+                return True
+            if config is None:
+                raise ValueError('support_dependency_recovery_required')
+        if config is None:
+            return False
+        configuration = read_json(config, 65536)
+        dependencies = configuration.get('dependencies')
+        if not isinstance(dependencies, dict):
+            return False
+        if dependencies.get('profile') == bundled.PROFILE:
+            if dependencies != bundled.profile(bundled.load_manifest()):
+                raise ValueError('support_dependency_recovery_required')
+        elif dependencies.get('profile') == PROFILE and receipt['state'] == 'servicing':
+            verify_prior_cleanup(self.root, configuration.get('device_id'), receipt, receipt_digest)
+        else:
+            return False
+
+        # Publish a protected continuation before any removal. The servicing
+        # receipt and worker folder remain untouched even after configuration is gone.
+        pending = authorization.with_suffix('.pending')
+        atomic_write(pending, json.dumps(expected, sort_keys=True))
+        WindowsSupportOps().protect(pending)
+        os.replace(pending, authorization)
+        return True
+
+    def _read_receipt(self, *, legacy_uninstall=False):
         from .support_access_native import assert_private, reject_links
         reject_links(self.path)
         if not self.path.exists():
             return None
         assert_private(self.path)
-        if self.path.stat().st_size > 8192:
+        try:
+            with self.path.open('rb') as stream:
+                value = read_json(stream.read(8193), 8192)
+        except (OSError, ValueError):
+            raise ValueError('support_dependency_recovery_required') from None
+        if type(value.get('schema_version')) is not int or value['schema_version'] not in (1, 2):
             raise ValueError('support_dependency_recovery_required')
-        value = json.loads(self.path.read_text(encoding='utf-8'))
-        if not isinstance(value, dict) or value.get('schema_version') not in (1, 2):
-            raise ValueError('support_dependency_recovery_required')
+        # Legacy uninstall also accepted minimal v1 terminal receipts.
+        # Servicing retries still require an operation binding.
+        if (legacy_uninstall and value['schema_version'] == 1
+                and set(value) == {'schema_version', 'state'}
+                and isinstance(value['state'], str) and value['state'] in _UNINSTALL_TERMINAL):
+            return value
         if not isinstance(value.get('operation_id'),str) or not re.fullmatch('[0-9a-f]{32}',value['operation_id']):
             raise ValueError('support_dependency_recovery_required')
+        if 'worker_create_winerror' in value or (value['schema_version'] == 2 and value.get('state') == 'failed'):
+            self._verify_failed_operation(value)
         self._metadata=value
         return value
+
+    def _verify_failed_operation(self, receipt):
+        from .support_access_native import assert_private
+        # A v2 failure without the launch marker must have actual worker
+        # completion. Removing the marker cannot turn missing proof into retry.
+        if 'worker_create_winerror' not in receipt:
+            if self.completed_operation(receipt) == {
+                    'completed': False, 'restart_needed': False, 'boundary_preserved': True}:
+                return
+            raise ValueError('support_dependency_recovery_required')
+
+        code = receipt['worker_create_winerror']
+        if (set(receipt) != {'schema_version', 'operation_id', 'nonce', 'boot_id', 'capabilities', 'state',
+                             'firewall_reservation_name', 'firewall_reservation_description',
+                             'worker_create_winerror'}
+                or receipt['schema_version'] != 2 or receipt['state'] != 'failed'
+                or type(code) is not int or not 0 < code < 2**32
+                or not isinstance(receipt['boot_id'], str)
+                or not _BOOT_ID.fullmatch(receipt['boot_id'])
+                or receipt['firewall_reservation_name'] != _STOCK_RULE_ID
+                or receipt['firewall_reservation_description'] !=
+                    'Endpoint Support OpenSSH preparation ' + receipt['operation_id']):
+            raise ValueError('support_dependency_recovery_required')
+
+        operation = self.operation_root(receipt)
+        try:
+            assert_private(operation)
+            if operation.is_dir() and next(operation.iterdir(), None) is None:
+                return
+        except (OSError, ValueError):
+            pass
+        raise ValueError('support_dependency_recovery_required')
 
     def write_receipt(self, value):
         from .support_access_native import atomic_write, WindowsSupportOps
@@ -429,6 +718,14 @@ $out=@();foreach($name in @('OpenSSH.Client~~~~0.0.1.0','OpenSSH.Server~~~~0.0.1
             root = self.operation_root(receipt)
             assert_private(root)
             lock = root/'worker.lock'
+            try:
+                lock.lstat()
+            except FileNotFoundError as error:
+                # ERROR_FILE_NOT_FOUND names this leaf. ERROR_PATH_NOT_FOUND
+                # can instead mean its operation directory disappeared.
+                if error.winerror == 2:
+                    raise MissingServicingWorkerLock() from None
+                raise
             assert_private(lock)
             # An orphan may publish then still own its cleanup interval.
             handle = win32file.CreateFile(str(lock), win32con.GENERIC_READ, 0, None,
@@ -460,6 +757,8 @@ $out=@();foreach($name in @('OpenSSH.Client~~~~0.0.1.0','OpenSSH.Server~~~~0.0.1
                     raise ValueError()
                 return proof['result']
             finally:handle.Close()
+        except MissingServicingWorkerLock:
+            raise
         except Exception:
             raise ValueError('support_dependency_recovery_required') from None
 

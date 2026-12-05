@@ -26,11 +26,15 @@ from .support_bootstrap import (
 _PAYLOAD_PUBLISHER = '4D4C23389F5FF77BC4EB32044761019EAE8FB776'
 
 
+class DeferredPreparationCompensated(RuntimeError):
+    """The fresh service and image are confirmed removed before registration."""
+
+
 def _windows_build() -> int:
     return sys.getwindowsversion().build
 
 
-def atomic_write(path: Path, text: str):
+def atomic_write(path: Path, text: str, *, protect=None):
     reject_links(path)
     temporary = path.with_suffix(path.suffix+'.new')
     reject_links(temporary)
@@ -38,6 +42,8 @@ def atomic_write(path: Path, text: str):
         stream.write(text)
         stream.flush()
         os.fsync(stream.fileno())
+    if protect is not None:
+        protect(temporary)
     os.replace(temporary,path)
 
 
@@ -339,6 +345,29 @@ class PayloadActivation:
                 raise RuntimeError(f'support_activation_{phase}_restored') from error
             raise
 
+    def apply_deferred(self):
+        """Create a passive service only when no service or image predated Setup."""
+        if self.old is not None or self.state is not None or self.target.exists():
+            raise ValueError('support_preparation_conflict')
+        os.rename(self.pending, self.target)
+        try:
+            self.ops.install_service(self.target, require_absent=True)
+        except DeferredPreparationCompensated as error:
+            try:
+                if self.ops.capture_service(self.target) is not None:
+                    raise ValueError()
+                self.ops.private(self.target)
+                with self.target.open('rb') as stream:
+                    if hashlib.file_digest(stream, 'sha256').hexdigest() != self.candidate['sha256']:
+                        raise ValueError()
+                self.target.unlink()
+            except Exception:
+                raise RuntimeError('support_deferred_preparation_recovery_required') from error
+            raise
+        except Exception as error:
+            raise RuntimeError('support_deferred_preparation_recovery_required') from error
+        self.applied = True
+
     def stop(self):
         self.ops.stop_for_update(self.target)
         self.stopped=True
@@ -425,6 +454,39 @@ $v=(Get-Item -LiteralPath $p).VersionInfo
         try:return {'config':win32service.QueryServiceConfig(service),
             'running':win32serviceutil.QueryServiceStatus(SERVICE_NAME)[1]==win32service.SERVICE_RUNNING}
         finally:win32service.CloseServiceHandle(service);win32service.CloseServiceHandle(manager)
+
+    def deferred_service_identity(self, target):
+        """Read SCM state and the running process generation without starting anything."""
+        import win32process
+        import win32service
+        from .support_access import SERVICE_NAME
+
+        manager = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_CONNECT)
+        service = None
+        try:
+            service = win32service.OpenService(manager, SERVICE_NAME,
+                win32service.SERVICE_QUERY_CONFIG | win32service.SERVICE_QUERY_STATUS)
+            config = win32service.QueryServiceConfig(service)
+            validate_service_config(config, target)
+            state = win32service.QueryServiceStatusEx(service)
+            pid = state['ProcessId']
+            if (config[1] != win32service.SERVICE_AUTO_START or config[6]
+                    or state['CurrentState'] != win32service.SERVICE_RUNNING or not pid):
+                raise ValueError('support_preparation_changed')
+            with OwnedImageProcesses(target, only_pids={pid}) as processes:
+                if len(processes.handles) != 1:
+                    raise ValueError('support_preparation_changed')
+                process = processes.handles[0]
+                if win32process.GetExitCodeProcess(process) != 259 or win32process.GetProcessId(process) != pid:
+                    raise ValueError('support_preparation_changed')
+                created = win32process.GetProcessTimes(process)['CreationTime'].isoformat()
+            if win32service.QueryServiceStatusEx(service) != state:
+                raise ValueError('support_preparation_changed')
+            return {'pid': pid, 'created_at': created}
+        finally:
+            if service is not None:
+                win32service.CloseServiceHandle(service)
+            win32service.CloseServiceHandle(manager)
 
     def prepare_readiness(self,target,candidate,config_path):
         from uuid import uuid4
@@ -584,17 +646,33 @@ $v=(Get-Item -LiteralPath $p).VersionInfo
             descriptor.GetSecurityDescriptorOwner(),None,descriptor.GetSecurityDescriptorDacl(),None)
         assert_private(path)
 
-    def dependencies(self, *, previous=None, existing=False):
+    def dependencies(self, *, previous=None, existing=False, allow_servicing=True):
         from . import support_access_bundle as bundled
+        from .support_access_external_audit import AUDIT_NAME, verify_prior_activation
         from .support_access_os import PROFILE,WindowsFOD,ensure_inbox_openssh
         if previous and previous.get('profile') not in {None,PROFILE,bundled.PROFILE}:
             raise ValueError('support_dependency_migration_unsupported')
         if previous and previous.get('profile') == bundled.PROFILE:
             bundled.verify_profile(previous)  # Retain the exact old compensation input.
+            if not allow_servicing:
+                self._keygen = previous['keygen']
+                return previous
         build = _windows_build()
         legacy_server = build == 9600 and sys.getwindowsversion().product_type in (2, 3)
-        result = ensure_inbox_openssh(WindowsFOD(production_roots()[0]),
-            unavailable_fallback=bundled.install if build == 14393 or legacy_server else None)
+        root = production_roots()[0]
+        fod = WindowsFOD(root)
+        audit = root / AUDIT_NAME
+        reject_links(audit)
+        if existing and previous and previous.get('profile') == PROFILE and audit.exists():
+            receipt = fod.read_receipt()
+            if receipt and receipt.get('state') == 'servicing':
+                result = verify_prior_activation(root)
+                self._keygen = result['keygen']
+                return result
+        result = ensure_inbox_openssh(fod,
+            unavailable_fallback=bundled.install if build == 14393 or legacy_server else None,
+            isolated_fallback=bundled.install if build >= 19045 and sys.getwindowsversion().product_type == 1 else None,
+            allow_servicing=allow_servicing)
         self._keygen=result['keygen']
         return result
 
@@ -653,13 +731,14 @@ ConvertTo-Json -InputObject @($items) -Compress
         self.protect(root/(name+'.pub'))
         return canonical
 
-    def install_service(self, executable: Path):
+    def install_service(self, executable: Path, *, require_absent=False):
         import win32service
         import win32serviceutil
         from .support_access import SERVICE_NAME
         assert_private(executable)
         manager = win32service.OpenSCManager(None,None,win32service.SC_MANAGER_CONNECT|win32service.SC_MANAGER_CREATE_SERVICE)
         service = None
+        created_config = None
         try:
             try:
                 service = win32service.OpenService(manager,SERVICE_NAME,win32service.SERVICE_ALL_ACCESS)
@@ -668,25 +747,83 @@ ConvertTo-Json -InputObject @($items) -Compress
                     raise
                 service = win32service.CreateService(manager,SERVICE_NAME,'Endpoint Support Access',
                     win32service.SERVICE_ALL_ACCESS,win32service.SERVICE_WIN32_OWN_PROCESS,
-                    win32service.SERVICE_AUTO_START,win32service.SERVICE_ERROR_NORMAL,
+                    win32service.SERVICE_DEMAND_START if require_absent else win32service.SERVICE_AUTO_START,
+                    win32service.SERVICE_ERROR_NORMAL,
                     '"'+str(executable)+'"',None,0,None,'LocalSystem',None)
+                if require_absent:
+                    created_config = win32service.QueryServiceConfig(service)
             else:
+                if require_absent:
+                    raise ValueError('support_preparation_conflict')
                 validate_service_config(win32service.QueryServiceConfig(service),executable)
                 win32service.ChangeServiceConfig(service,win32service.SERVICE_WIN32_OWN_PROCESS,
                     win32service.SERVICE_AUTO_START,win32service.SERVICE_ERROR_NORMAL,
                     '"'+str(executable)+'"',None,0,[], 'LocalSystem',None,'Endpoint Support Access')
+            recovery = {'ResetPeriod':86400,'RebootMsg':'','Command':'',
+                'Actions':[(win32service.SC_ACTION_RESTART,5000),(win32service.SC_ACTION_RESTART,30000)]}
             # No Core/observer/updater dependencies. SCM crash recovery owns restart.
-            win32service.ChangeServiceConfig2(service,win32service.SERVICE_CONFIG_FAILURE_ACTIONS,
-                {'ResetPeriod':86400,'RebootMsg':'','Command':'','Actions':[(win32service.SC_ACTION_RESTART,5000),(win32service.SC_ACTION_RESTART,30000)]})
+            if not require_absent:
+                win32service.ChangeServiceConfig2(service,win32service.SERVICE_CONFIG_FAILURE_ACTIONS,recovery)
             try:
                 win32service.StartService(service,None)
             except Exception as error:
                 if getattr(error,'winerror',None) != 1056:
                     raise
+            if require_absent:
+                self.prove_service_ready(executable)
+                config = win32service.QueryServiceConfig(service)
+                validate_service_config(config, executable)
+                if config[1] != win32service.SERVICE_DEMAND_START:
+                    raise ValueError('support_preparation_changed')
+                win32service.ChangeServiceConfig2(service,win32service.SERVICE_CONFIG_FAILURE_ACTIONS,recovery)
+                win32service.ChangeServiceConfig(service,win32service.SERVICE_NO_CHANGE,
+                    win32service.SERVICE_AUTO_START,win32service.SERVICE_NO_CHANGE,
+                    None,None,0,None,None,None,None)
+        except Exception as error:
+            if created_config is not None:
+                try:
+                    self._remove_failed_deferred_service(service, executable, created_config)
+                except Exception:
+                    raise RuntimeError('support_deferred_preparation_recovery_required') from error
+                raise DeferredPreparationCompensated('support_deferred_preparation_failed') from error
+            raise
         finally:
             if service is not None:
                 win32service.CloseServiceHandle(service)
             win32service.CloseServiceHandle(manager)
+
+    def _remove_failed_deferred_service(self, service, executable, created_config):
+        import win32process
+        import win32service
+
+        def state():
+            if win32service.QueryServiceConfig(service) != created_config:
+                raise ValueError('support_preparation_changed')
+            return win32service.QueryServiceStatusEx(service)
+
+        before = state()
+        with OwnedImageProcesses(executable) as processes:
+            if before['CurrentState'] != win32service.SERVICE_STOPPED:
+                if not before['ProcessId'] or before['ProcessId'] not in {
+                    win32process.GetProcessId(process) for process in processes.handles
+                }:
+                    raise ValueError('support_preparation_changed')
+                if before['CurrentState'] != win32service.SERVICE_STOP_PENDING:
+                    try:
+                        win32service.ControlService(service, win32service.SERVICE_CONTROL_STOP)
+                    except Exception as error:
+                        if getattr(error, 'winerror', None) != 1062:
+                            raise
+            deadline = time.monotonic() + 15
+            while state()['CurrentState'] != win32service.SERVICE_STOPPED:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('support_process_exit_timeout')
+                time.sleep(.25)
+            processes.wait(timeout=15)
+        with OwnedImageProcesses(executable) as processes:
+            if processes.handles or state()['CurrentState'] != win32service.SERVICE_STOPPED:
+                raise ValueError('support_preparation_changed')
+            win32service.DeleteService(service)
 
 
 class _ProcessEntry(ctypes.Structure):

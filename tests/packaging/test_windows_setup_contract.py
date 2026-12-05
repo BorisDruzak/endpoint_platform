@@ -136,6 +136,57 @@ catch {{ $overflow = $_.Exception.Message }}
     assert "16-bit" in str(result["overflow"]).lower()
 
 
+def test_setup_wrapper_revision_keeps_the_native_version_and_requires_reused_media() -> None:
+    from endpoint_contracts.setup_updates import SetupReleaseManifestV1
+
+    body = """
+$original = Resolve-SetupReleaseId -AgentVersion '3.2.290' -Revision 0
+$revised = Resolve-SetupReleaseId -AgentVersion '3.2.290' -Revision 1 -HasNativeMedia $true -IsolatedOutput $true -RetainedSetupSha256 ('a' * 64)
+try { Resolve-SetupReleaseId -AgentVersion '3.2.290' -Revision 1 -IsolatedOutput $true | Out-Null; $missingMedia = '' }
+catch { $missingMedia = $_.Exception.Message }
+try { Resolve-SetupReleaseId -AgentVersion '3.2.290' -Revision 1 -HasNativeMedia $true | Out-Null; $sharedOutput = '' }
+catch { $sharedOutput = $_.Exception.Message }
+try { Resolve-SetupReleaseId -AgentVersion '3.2.290' -Revision 1 -HasNativeMedia $true -IsolatedOutput $true | Out-Null; $missingPin = '' }
+catch { $missingPin = $_.Exception.Message }
+@{ original = $original; revised = $revised; missingMedia = $missingMedia; sharedOutput = $sharedOutput; missingPin = $missingPin } | ConvertTo-Json -Compress
+"""
+    result = _run_setup_functions(["Resolve-SetupReleaseId"], body)
+    assert result["original"] == "3.2.290"
+    assert result["revised"] == "3.2.290-setup.1"
+    console = SetupReleaseManifestV1(schema_version="windows_setup_release_v1",
+        release_identifier="windows-setup-" + result["revised"], version="3.2.290",
+        artifact_name=f"EndpointAgentSetup-{result['revised']}-x64.exe", size=1024, sha256="d" * 64,
+        msi_sha256="e" * 64, source_revision="f" * 40, tray_sha256="a" * 64, sensor_sha256="b" * 64)
+    assert console.version == result["original"]
+    assert "existing" in str(result["missingMedia"]).lower()
+    assert "output" in str(result["sharedOutput"]).lower()
+    assert "sha-256" in str(result["missingPin"]).lower()
+
+
+def test_setup_revision_reuses_exact_legacy_wrapper_bytes(tmp_path: Path) -> None:
+    reviewed = tmp_path / "reviewed.ps1"
+    original = tmp_path / "Install-EndpointAgentCanary.ps1"
+    original_bytes = b"'line1'\r\n'line2'\r\n"
+    reviewed.write_bytes(original_bytes.replace(b"\r\n", b"\n"))
+    original.write_bytes(original_bytes)
+    body = f"""
+$reviewed = {json.dumps(str(reviewed))}
+$original = {json.dumps(str(original))}
+$selected = Resolve-SetupRecoveryWrapper -Reviewed $reviewed -Existing $original -Revision 4
+try {{ Resolve-SetupRecoveryWrapper -Reviewed $reviewed -Revision 4 | Out-Null; $missing = '' }}
+catch {{ $missing = $_.Exception.Message }}
+[IO.File]::AppendAllText($reviewed, 'different')
+try {{ Resolve-SetupRecoveryWrapper -Reviewed $reviewed -Existing $original -Revision 4 | Out-Null; $different = '' }}
+catch {{ $different = $_.Exception.Message }}
+@{{ selected = $selected; missing = $missing; different = $different }} | ConvertTo-Json -Compress
+"""
+    result = _run_setup_functions(["Resolve-SetupRecoveryWrapper"], body)
+    assert Path(str(result["selected"])) == original
+    assert original.read_bytes() == original_bytes
+    assert "recovery wrapper" in str(result["missing"]).lower()
+    assert "differs" in str(result["different"]).lower()
+
+
 def test_setup_version_resource_has_source_bound_numeric_and_display_versions(tmp_path: Path) -> None:
     resource = tmp_path / "setup-version-info.txt"
     body = f"""
@@ -254,6 +305,8 @@ def test_setup_builder_requires_and_embeds_canonical_msi_release_manifest() -> N
 def test_setup_spec_places_release_evidence_and_wrapper_in_payload(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
+    from pc_agent.platform.windows import support_access_bundle
+
     names = {
         "ENDPOINT_SETUP_MSI": "EndpointAgent.msi",
         "ENDPOINT_SETUP_CORE_ARCHIVE": "EndpointCore.zip",
@@ -261,11 +314,19 @@ def test_setup_spec_places_release_evidence_and_wrapper_in_payload(
         "ENDPOINT_SETUP_CONFIG": "setup-config.json",
         "ENDPOINT_SETUP_MSI_RELEASE_MANIFEST": "EndpointAgent.release.json",
         "ENDPOINT_SETUP_VERSION_FILE": "setup-version-info.txt",
+        "ENDPOINT_SUPPORT_OPENSSH_ZIP": "OpenSSH-Win64.zip",
     }
     for env_name, filename in names.items():
         file_path = tmp_path / filename
         file_path.write_bytes(b"fixture")
         monkeypatch.setenv(env_name, str(file_path))
+    # This test executes the spec with fixture bytes. The dedicated archive
+    # tests verify the Microsoft ZIP against its manifest.
+    def validate_fixture(archive, manifest):
+        assert archive == tmp_path / "OpenSSH-Win64.zip"
+        assert manifest["runtime_files"]
+
+    monkeypatch.setattr(support_access_bundle, "validate_archive", validate_fixture)
     collected: dict[str, object] = {}
 
     def analysis(*_args: object, **kwargs: object) -> SimpleNamespace:
@@ -285,6 +346,9 @@ def test_setup_spec_places_release_evidence_and_wrapper_in_payload(
     })
 
     datas = collected["datas"]
+    assert {Path(source).name for source, target in datas if target == "support-openssh"} == {
+        "OpenSSH-Win64.zip", "manifest.json", "LICENSE.txt", "NOTICE.txt", "QUALIFICATION.md",
+    }
     assert {Path(source).name for source, target in datas if target == "payload"} == {
         "EndpointAgent.msi", "EndpointCore.zip", "endpoint-ca.crt", "setup-config.json",
         "EndpointAgent.release.json", "Install-EndpointAgentCanary.ps1",

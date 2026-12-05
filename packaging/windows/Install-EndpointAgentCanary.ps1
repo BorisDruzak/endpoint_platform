@@ -2136,7 +2136,7 @@ function Read-OwnedInstallationRetryTask {
     $settings = $definition.Settings
     if ($Task.Path -ine ('\'+$Name) -or $user -cne 'S-1-5-18' -or $principal.LogonType -ne 5 -or
         $principal.RunLevel -ne 1 -or !$Task.Enabled -or $definition.Actions.Count -ne 1 -or
-        $definition.Triggers.Count -ne 2 -or $settings.ExecutionTimeLimit -cne 'PT1M' -or
+        $definition.Triggers.Count -ne 2 -or $settings.ExecutionTimeLimit -cnotin @('PT1M','PT5M') -or
         $settings.MultipleInstances -ne 2 -or !$settings.StartWhenAvailable -or
         $settings.DisallowStartIfOnBatteries -or $settings.StopIfGoingOnBatteries) {
         throw 'INSTALLATION_RETRY_TASK_CONFLICT'
@@ -2212,7 +2212,8 @@ function Register-InstallationEventRetry {
             $definition.Principal.RunLevel = 1
             $settings = $definition.Settings
             $settings.Enabled = $true
-            $settings.ExecutionTimeLimit = 'PT1M'
+            # The ACK worker can also replace and verify an existing Support service.
+            $settings.ExecutionTimeLimit = 'PT5M'
             $settings.MultipleInstances = 2
             $settings.StartWhenAvailable = $true
             $settings.DisallowStartIfOnBatteries = $false
@@ -2243,9 +2244,11 @@ function Register-InstallationEventRetry {
                 # verified incumbent in place without deleting its schedule.
                 $owned.Action.Path = $helperPath
                 $owned.Action.WorkingDirectory = $launchDirectory
+                $owned.Definition.Settings.ExecutionTimeLimit = 'PT5M'
                 $folder.RegisterTaskDefinition($name,$owned.Definition,4,'SYSTEM',$null,5,$taskSecurity) | Out-Null
                 $owned = Read-OwnedInstallationRetryTask ($folder.GetTask($name)) $name $mode $launchDirectory
-                if ($owned.Action.Path -ine $helperPath -or $owned.Action.WorkingDirectory -ine $launchDirectory) {
+                if ($owned.Action.Path -ine $helperPath -or $owned.Action.WorkingDirectory -ine $launchDirectory -or
+                    $owned.Definition.Settings.ExecutionTimeLimit -cne 'PT5M') {
                     throw 'INSTALLATION_RETRY_TASK_CONFLICT'
                 }
             }
