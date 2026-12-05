@@ -21,6 +21,7 @@ PROFILE_FIELDS = ("os_name", "os_build", "os_edition", "architecture", "core_ver
 INVENTORY_FIELDS = ("observed_at", "os_name", "os_version", "os_build", "os_edition", "architecture")
 RUNTIME_FIELDS = ("core_version", "foundation_version", "setup_client_version", "support_version")
 ROUTE_STEPS = {"direct": 0, "observer_bootstrap": 1, "legacy_bridge_return": 2}
+WINDOWS_QUALIFICATION_PROFILE = ("source_msi_sha256", "windows_edition", "windows_build")
 
 
 def _observed_at(record, now):
@@ -114,6 +115,26 @@ def _partial_profile(row):
     return observed, missing
 
 
+def _windows_qualification_profile(profile, native):
+    return native.get("msi_sha256"), profile.get("os_edition"), profile.get("os_build")
+
+
+def _windows_source_profile_issue(row, profile, decision):
+    if "source_profile" not in decision and decision["safe_code"] != "windows_profile_not_qualified":
+        return None  # The earlier preview contract did not report this observation.
+    reported = decision.get("source_profile") or {}
+    wss, observer = reported.get("wss") or {}, reported.get("setup_hello") or {}
+    exact = tuple(reported.get(field) for field in WINDOWS_QUALIFICATION_PROFILE)
+    if (reported.get("code") != "current_exact_setup_hello" or not all(exact)
+            or wss.get("current") is not True or observer.get("current") is not True):
+        return "windows_profile_unknown"
+    if (exact != _windows_qualification_profile(profile, row["native"])
+            or (wss.get("foundation_version"), wss.get("core_version"), observer.get("observer_version"))
+            != (profile["foundation_version"], profile["core_version"], profile["setup_client_version"])):
+        return "windows_source_profile_mismatch"
+    return None
+
+
 def _case(row, target, decision, evidence):
     platform = target["platform"]
     case = {"device_id": row["device_id"], "source": row["native"],
@@ -153,11 +174,13 @@ def _case(row, target, decision, evidence):
     elif platform == "windows" and not decision:
         reason = "windows_preview_missing"
     elif decision and (decision["status"], decision["safe_code"]) not in (
-            ("eligible", "eligible"), ("blocked", "source_not_qualified")):
+            ("eligible", "eligible"), ("blocked", "source_not_qualified"), ("blocked", "windows_profile_not_qualified")):
         reason = decision["safe_code"]
     elif platform == "windows" and profile["foundation_version"] != row["native"]["version"]:
         reason = "native_foundation_mismatch"
-    elif decision and "native_route" in decision and decision["native_route"] is None:
+    elif platform == "windows" and (issue := _windows_source_profile_issue(row, profile, decision)):
+        reason = issue
+    elif decision and ("native_route" in decision or "source_profile" in decision) and decision.get("native_route") is None:
         reason = "native_route_unconfirmed"
     else:
         if decision and "native_route" in decision:
@@ -229,11 +252,17 @@ def _reuse_windows_evidence(cases, planning, target, preview, reviewed, environm
     if target["platform"] != "windows" or preview is None or not SHA256.fullmatch(environment or ""):
         raise ValueError("Windows Lab evidence requires an exact Windows preview and qualification environment SHA-256")
     _observed_at(reviewed, now)
-    active = {row["qualification_id"]: row for row in _array(planning, "windows_qualifications")
-              if row["release_id"] == preview["release_id"] and row["sha256"] == target["sha256"]
-              and datetime.fromisoformat(row["qualified_at"]) <= now <= datetime.fromisoformat(row["expires_at"])}
+    exact_preview = any("source_profile" in row for row in _array(preview["response"], "data"))
+    active = {}
+    for row in _array(planning, "windows_qualifications"):
+        if (row["release_id"] != preview["release_id"] or row["sha256"] != target["sha256"]
+                or not datetime.fromisoformat(row["qualified_at"]) <= now <= datetime.fromisoformat(row["expires_at"])):
+            continue
+        if row["qualification_id"] in active:
+            raise ValueError("Provider returned duplicate Setup qualification IDs")
+        active[row["qualification_id"]] = row
     reviewed_ids = set()
-    by_foundation = {}
+    by_source = {}
     for row in _array(reviewed, "qualifications"):
         qualification_id = row["qualification_id"]
         if qualification_id in reviewed_ids or any(str(UUID(row[key])) != row[key]
@@ -248,16 +277,27 @@ def _reuse_windows_evidence(cases, planning, target, preview, reviewed, environm
                 or row["target_sha256"] != target["sha256"] or row["environment_sha256"] != environment):
             continue
         foundation = current["source_foundation"]
-        if foundation in by_foundation:
+        if any(field in current for field in WINDOWS_QUALIFICATION_PROFILE):
+            exact = tuple(current.get(field) for field in WINDOWS_QUALIFICATION_PROFILE)
+            if not all(exact) or exact != _windows_qualification_profile(row["profile"], row["source"]):
+                continue
+            source_key = (foundation, current["source_core"], *exact)
+        elif not exact_preview:
+            source_key = (foundation,)
+        else:
+            continue
+        if source_key in by_source:
             raise ValueError("Provider returned multiple current qualifications for the same Setup source")
-        by_foundation[foundation] = current, row
+        by_source[source_key] = current, row
 
     for case in cases:
         if (case.get("native_route") != {"kind": "direct", "steps": []}
                 or case["console"] != {"status": "eligible", "safe_code": "eligible"}):
             continue
         profile = case["profile"]
-        match = by_foundation.get(profile["foundation_version"])
+        source_key = (profile["foundation_version"], profile["core_version"],
+                      *_windows_qualification_profile(profile, case["source"]))
+        match = by_source.get(source_key) or by_source.get((profile["foundation_version"],))
         if match is None:
             continue
         current, review = match

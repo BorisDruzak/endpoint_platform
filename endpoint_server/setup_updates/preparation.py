@@ -13,8 +13,9 @@ from endpoint_contracts.setup_updates import LEGACY_SETUP_CLIENT_VERSION, QUALIF
 from endpoint_server.db.models import DeviceInstance, DeviceSession, UpdateBuild, UpdateTarget, UpdateRollout
 from endpoint_server.db.instance_order import latest_instance_order
 from endpoint_server.updates.service import create_rollout, create_rollback_rollout
-from .models import SetupPreparation, SetupRelease, SetupClientPresence, SetupFleetDecision, SetupFleetQualification
-from .service import SetupConflict, assign_setup, lock_device, locked_assignment, now_utc, utc, audit, qualified_presence
+from .models import SetupPreparation, SetupRelease, SetupClientPresence, SetupFleetDecision
+from .service import (SetupConflict, assign_setup, lock_device, locked_assignment, now_utc, utc, audit,
+                      qualified_presence, setup_platform_unsupported)
 
 ACTIVE_PREPARATIONS = ('preparing_client', 'restoring_core', 'recovering_client', 'recovering_source')
 BRIDGE = 'endpoint-windows-core-3.2.163-setup-client'
@@ -174,6 +175,8 @@ async def request_setup(session, device_id, release_id, reason, *, actor, reques
     from endpoint_server.installation_lifecycle.service import removed
     if await removed(session, device_id):
         raise SetupConflict('installation removed')
+    if await setup_platform_unsupported(session, device_id):
+        raise SetupConflict('Windows Setup is unavailable for this platform')
     reason = validate_public_update_prose(reason, field_name='reason', max_length=256, required=True)
     release = await session.get(SetupRelease, release_id)
     if release is None:
@@ -214,6 +217,17 @@ async def request_setup(session, device_id, release_id, reason, *, actor, reques
     return prep
 
 
+async def automatic_profile_block(session, prep, presence, *, now):
+    from .policy import qualifications, windows_qualification_code
+    automatic = await session.scalar(select(SetupFleetDecision.id).where(
+        SetupFleetDecision.job_id == prep.id, SetupFleetDecision.device_id == prep.device_id,
+        SetupFleetDecision.release_id == prep.release_id))
+    if automatic is None:
+        return None
+    proofs = await qualifications(session, prep.release_id, now=now)
+    return windows_qualification_code(proofs, presence.foundation_version, presence.core_version, presence, now)
+
+
 async def advance_preparations(session, *, now=None):
     now = now_utc(now)
     builds = await lock_builds(session)
@@ -239,6 +253,9 @@ async def advance_preparations(session, *, now=None):
             UpdateTarget.rollout_id == rollout_id, UpdateTarget.device_id == device_id))
         if target is None or target.status in ('failed', 'rolled_back', 'cancelled'):
             prep.status, prep.safe_code = 'blocked', 'core_preparation_failed'
+        elif (target.status == 'applied' and prep.status in ('preparing_client', 'restoring_core')
+              and await setup_platform_unsupported(session, device_id)):
+            prep.status, prep.safe_code = 'blocked', 'platform_unsupported'
         elif target.status == 'applied':
             presence = await session.scalar(select(SetupClientPresence).where(SetupClientPresence.device_id == device_id))
             if prep.return_build_id is None:
@@ -254,16 +271,8 @@ async def advance_preparations(session, *, now=None):
                 elif not await matching_bootstrap_observer(session, device_id, presence, now):
                     continue
                 else:
-                    automatic = await session.scalar(select(SetupFleetDecision.id).where(
-                        SetupFleetDecision.job_id == prep.id, SetupFleetDecision.device_id == device_id,
-                        SetupFleetDecision.release_id == prep.release_id))
-                    qualified = await session.scalar(select(SetupFleetQualification.id).where(
-                        SetupFleetQualification.release_id == release.id,
-                        SetupFleetQualification.sha256 == release.sha256,
-                        SetupFleetQualification.source_foundation == presence.foundation_version,
-                        SetupFleetQualification.qualified_at <= now, SetupFleetQualification.expires_at > now))
-                    if automatic and qualified is None:
-                        prep.status, prep.safe_code = 'blocked', 'source_not_qualified'
+                    if code := await automatic_profile_block(session, prep, presence, now=now):
+                        prep.status, prep.safe_code = 'blocked', code
                     else:
                         prep.status = 'handoff'; await session.flush()
                         job = await assign_setup(session, device_id, prep.release_id, prep.reason,
@@ -310,6 +319,8 @@ async def advance_preparations(session, *, now=None):
                         prep.return_build_id, [device_id], prep.reason, prep.requested_by,
                         f'setup_{prep.id.hex}', now=now)
                     prep.return_rollout_id, prep.status = child.id, 'restoring_core'
+            elif code := await automatic_profile_block(session, prep, presence, now=now):
+                prep.status, prep.safe_code = 'blocked', code
             else:
                 prep.status = 'handoff'
                 await session.flush()

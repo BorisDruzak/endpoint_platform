@@ -40,6 +40,14 @@ class ModuleOperationNotFound(ModuleOperationError):
     code = "endpoint_module_operation_not_found"
 
 
+class ModuleOperationUnavailable(ModuleOperationError):
+    code = "endpoint_module_operation_unavailable"
+
+    def __init__(self, reason_code: str) -> None:
+        super().__init__(reason_code)
+        self.reason_code = reason_code
+
+
 def _require_uuid(value: UUID | str, name: str) -> UUID:
     try:
         return value if isinstance(value, UUID) else UUID(value)
@@ -114,12 +122,18 @@ async def _matching_existing_operation(
     )
     if existing is None:
         return None
+    expected_parameters = {"execution_mode": execution_mode}
+    if execution_mode == "lab" and isinstance(existing.parameters, dict):
+        # Gateway stamps the authenticated agent platform on the first Lab dispatch.
+        platform = existing.parameters.get("execution_platform")
+        if platform in ("linux_amd64", "windows_amd64"):
+            expected_parameters["execution_platform"] = platform
     if (
         existing.capability != "endpoint.module.recipe"
         or existing.device_id != device_id
         or existing.module_version_id != module_version_id
         or existing.module_inputs != inputs
-        or existing.parameters != {"execution_mode": execution_mode}
+        or existing.parameters != expected_parameters
         or not await _exact_existing_step_sequences(
             session, existing, expected_step_count=expected_step_count
         )
@@ -147,6 +161,7 @@ async def create_module_parent_operation(
     inputs: Mapping[str, object],
     idempotency_key: str,
     network_policy: NetworkTargetPolicyV1,
+    unavailable_capabilities: Mapping[str, str] | None = None,
     execution_mode: Literal["published", "lab"] = "published",
     now: datetime | None = None,
 ) -> tuple[EndpointOperation, bool]:
@@ -192,7 +207,7 @@ async def create_module_parent_operation(
         raise ModuleOperationError("module operation inputs are invalid") from error
     try:
         for item in plan:
-            if item.capability not in {"dns.resolve", "network.ping", "tcp.connect", "route.get"}:
+            if item.capability not in {"dns.resolve", "network.ping", "tcp.connect", "route.get", "https.head"}:
                 continue
             target = item.parameters.get("target")
             if not isinstance(target, str):
@@ -217,6 +232,11 @@ async def create_module_parent_operation(
     )
     if existing is not None:
         return existing, False
+    if unavailable_capabilities:
+        for item in plan:
+            reason = unavailable_capabilities.get(item.capability)
+            if reason:
+                raise ModuleOperationUnavailable(reason)
 
     operation = EndpointOperation(
         id=uuid4(),
@@ -300,5 +320,6 @@ __all__ = [
     "ModuleOperationConflict",
     "ModuleOperationError",
     "ModuleOperationNotFound",
+    "ModuleOperationUnavailable",
     "create_module_parent_operation",
 ]

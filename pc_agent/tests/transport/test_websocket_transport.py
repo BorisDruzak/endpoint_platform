@@ -226,6 +226,37 @@ async def test_command_journal_hello_requires_upgrade_echo(monkeypatch, tmp_path
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("supports_elapsed", [False, True])
+async def test_collection_elapsed_is_sent_only_after_upgrade_echo(monkeypatch, tmp_path, supports_elapsed):
+    from pc_agent.transport import websocket
+
+    header = "x-endpoint-collection-elapsed"
+    socket = _HandshakeSocket(_gateway_hello_body())
+    socket._response.headers = {header: "1"} if supports_elapsed else {}
+    session = _HandshakeSession(socket)
+    monkeypatch.setattr(websocket.ssl, "create_default_context", lambda **_: object())
+    monkeypatch.setattr(websocket.aiohttp, "TCPConnector", lambda **_: object())
+    monkeypatch.setattr(websocket.aiohttp, "ClientSession", lambda **_: session)
+    transport = websocket.WebSocketGatewayTransport(ca_file=tmp_path / "ca.pem", credential=_TOKEN)
+    await transport.connect(_agent_hello())
+    assert session.calls[0]["headers"][header] == "1"
+    result = AgentResultV1(
+        schema_version="agent_result_v1",
+        command_id=_SESSION_ID,
+        device_id=_DEVICE_ID,
+        status="succeeded",
+        completed_at=datetime.now(UTC),
+        collection_elapsed_ms=0,
+    )
+    await transport.send_result(result)
+    payload = socket.sent[-1]["payload"]
+    assert ("collection_elapsed_ms" in payload) is supports_elapsed
+    if supports_elapsed:
+        assert payload["collection_elapsed_ms"] == 0
+    assert result.collection_elapsed_ms == 0
+
+
+@pytest.mark.asyncio
 async def test_connect_sends_exact_agent_hello_and_accepts_exact_gateway_hello(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -297,7 +328,10 @@ async def test_connect_sends_exact_agent_hello_and_accepts_exact_gateway_hello(
     assert session.calls == [
         {
             "url": _WSS_URL,
-            "headers": {"Authorization": f"Bearer {_TOKEN}"},
+            "headers": {
+                "Authorization": f"Bearer {_TOKEN}",
+                "x-endpoint-collection-elapsed": "1",
+            },
             "ssl": tls_context,
             "max_msg_size": 1024 * 1024,
         }

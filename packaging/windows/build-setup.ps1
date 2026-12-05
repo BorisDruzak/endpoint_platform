@@ -5,6 +5,10 @@ param(
     [ValidateSet("x64")]
     [string]$Platform = "x64",
     [string]$Version,
+    [ValidateRange(1, 65535)]
+    [int]$SetupRevision,
+    [string]$RetainedSetupSha256,
+    [string]$ExistingRecoveryWrapper,
     [Parameter(Mandatory)][string]$EndpointOrigin,
     [Parameter(Mandatory)][string]$EndpointCaFile,
     [string]$InitialRuntimeManifest,
@@ -82,6 +86,40 @@ VSVersionInfo(
 )
 "@
     [IO.File]::WriteAllText($Path, $content, [Text.UTF8Encoding]::new($false))
+}
+
+function Resolve-SetupReleaseId {
+    param([string]$AgentVersion, [int]$Revision, [bool]$HasNativeMedia, [bool]$IsolatedOutput,
+          [string]$RetainedSetupSha256)
+    if ($Revision -eq 0) { return $AgentVersion }
+    if (-not $HasNativeMedia) {
+        throw 'A Setup revision requires the existing MSI, MSI manifest, and Core archive.'
+    }
+    if (-not $IsolatedOutput) {
+        throw 'A Setup revision requires its own empty output directory.'
+    }
+    if ($RetainedSetupSha256 -cnotmatch '^[0-9a-f]{64}$') {
+        throw 'A Setup revision requires the original signed recovery EXE SHA-256.'
+    }
+    return "$AgentVersion-setup.$Revision"
+}
+
+function Resolve-SetupRecoveryWrapper {
+    param([string]$Reviewed, [string]$Existing, [int]$Revision)
+    if ($Revision -eq 0) { return $Reviewed }
+    if ([string]::IsNullOrWhiteSpace($Existing)) {
+        throw 'A Setup revision requires the original embedded recovery wrapper.'
+    }
+    $resolved = [IO.Path]::GetFullPath($Existing)
+    if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+        throw 'The original embedded recovery wrapper is unavailable.'
+    }
+    $original = [IO.File]::ReadAllText($resolved).Replace("`r`n", "`n")
+    $current = [IO.File]::ReadAllText($Reviewed).Replace("`r`n", "`n")
+    if ($original -cne $current) {
+        throw 'The original recovery wrapper differs from reviewed source.'
+    }
+    return $resolved
 }
 
 function Assert-SetupSigningInputs {
@@ -214,6 +252,7 @@ function Resolve-VerifiedExistingMsi {
     return [pscustomobject]@{
         Path = [IO.Path]::GetFullPath($MsiPath)
         SourceCommit = [string]$manifest.source_revision
+        PackageSha256 = $actualSha256
     }
 }
 
@@ -232,6 +271,22 @@ if ($LASTEXITCODE -ne 0 -or $sourceCommit -notmatch '^[0-9a-f]{40}$') {
 $Version = Resolve-SetupSourceVersion `
     -SourcePath (Join-Path $repositoryRoot 'pc_agent\version.py') `
     -ExplicitVersion $Version
+$effectiveWixBuildRoot = if ($WixBuildRoot) {
+    [IO.Path]::GetFullPath($WixBuildRoot)
+} else {
+    Join-Path ([IO.Path]::GetPathRoot($repositoryRoot)) "endpoint-platform-wix-build\$Configuration-$Platform"
+}
+$hasExistingMsi = -not [string]::IsNullOrWhiteSpace($ExistingMsi)
+$hasExistingMsiManifest = -not [string]::IsNullOrWhiteSpace($ExistingMsiReleaseManifest)
+if ($hasExistingMsi -ne $hasExistingMsiManifest) {
+    throw "Existing MSI and release manifest must be supplied together."
+}
+$releaseId = Resolve-SetupReleaseId -AgentVersion $Version -Revision $SetupRevision `
+    -HasNativeMedia ($hasExistingMsi -and -not [string]::IsNullOrWhiteSpace($ExistingCoreArchive)) `
+    -IsolatedOutput (-not [string]::IsNullOrWhiteSpace($WixBuildRoot) -and -not (Test-Path -LiteralPath $effectiveWixBuildRoot)) `
+    -RetainedSetupSha256 $RetainedSetupSha256
+$recoveryWrapperSource = Resolve-SetupRecoveryWrapper -Reviewed $setupWrapperSource `
+    -Existing $ExistingRecoveryWrapper -Revision $SetupRevision
 if (-not (Test-Path -LiteralPath $EndpointCaFile -PathType Leaf)) {
     throw "Endpoint CA file is missing."
 }
@@ -258,19 +313,12 @@ if ($ApproveInitialRuntimeTransition) { $msiParameters.ApproveInitialRuntimeTran
 if ($ApproveInitialRuntimeSourceChange) { $msiParameters.ApproveInitialRuntimeSourceChange = $true }
 if ($ReusePythonBuild) { $msiParameters.ReusePythonBuild = $true }
 
-$effectiveWixBuildRoot = if ($WixBuildRoot) {
-    [IO.Path]::GetFullPath($WixBuildRoot)
-} else {
-    Join-Path ([IO.Path]::GetPathRoot($repositoryRoot)) "endpoint-platform-wix-build\$Configuration-$Platform"
+if ($SetupRevision) {
+    New-Item -ItemType Directory -Path $effectiveWixBuildRoot | Out-Null
 }
 $msiPath = Join-Path $effectiveWixBuildRoot "output\EndpointAgent-$Version-x64.msi"
 $releaseRoot = Join-Path $effectiveWixBuildRoot 'releases'
 New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
-$hasExistingMsi = -not [string]::IsNullOrWhiteSpace($ExistingMsi)
-$hasExistingMsiManifest = -not [string]::IsNullOrWhiteSpace($ExistingMsiReleaseManifest)
-if ($hasExistingMsi -ne $hasExistingMsiManifest) {
-    throw "Existing MSI and release manifest must be supplied together."
-}
 $msiSourceCommit = $sourceCommit
 if ($hasExistingMsi) {
     $verifiedExistingMsi = Resolve-VerifiedExistingMsi `
@@ -315,12 +363,23 @@ if (
 ) {
     throw "MSI release manifest is invalid."
 }
-$releaseMsiManifest.package_sha256 = $releaseMsiSha256
-Write-Utf8NoBom $releaseMsiManifestPath ($releaseMsiManifest | ConvertTo-Json -Compress)
+if ($hasExistingMsi) {
+    if ($releaseMsiSha256 -cne $verifiedExistingMsi.PackageSha256 -or
+        $releaseMsiManifest.package_sha256 -cne $verifiedExistingMsi.PackageSha256 -or
+        $releaseMsiManifest.source_revision -cne $verifiedExistingMsi.SourceCommit) {
+        throw 'Copied MSI or manifest differs from the verified inputs.'
+    }
+} else {
+    $releaseMsiManifest.package_sha256 = $releaseMsiSha256
+    Write-Utf8NoBom $releaseMsiManifestPath ($releaseMsiManifest | ConvertTo-Json -Compress)
+}
 $msiSourceCommit = [string]$releaseMsiManifest.source_revision
 
 $setupRoot = Join-Path $effectiveWixBuildRoot 'setup'
-if (Test-Path -LiteralPath $setupRoot) { Remove-Item -LiteralPath $setupRoot -Recurse -Force }
+if (Test-Path -LiteralPath $setupRoot) {
+    if ($SetupRevision) { throw 'The Setup revision workspace already exists.' }
+    Remove-Item -LiteralPath $setupRoot -Recurse -Force
+}
 $payloadRoot = Join-Path $setupRoot 'payload'
 $distRoot = Join-Path $setupRoot 'dist'
 $workRoot = Join-Path $setupRoot 'work'
@@ -350,23 +409,30 @@ if ($ExistingCoreArchive) {
 $setupCa = Join-Path $payloadRoot 'endpoint-ca.crt'
 $setupConfig = Join-Path $payloadRoot 'setup-config.json'
 $setupMsiReleaseManifest = Join-Path $payloadRoot 'EndpointAgent.release.json'
+$setupRecoveryWrapper = Join-Path $payloadRoot 'Install-EndpointAgentCanary.ps1'
 $setupVersionFile = Join-Path $setupRoot 'setup-version-info.txt'
 Write-SetupVersionResource -Version $Version -Path $setupVersionFile
 Copy-Item -LiteralPath $msiPath -Destination $setupMsi -Force
 Copy-Item -LiteralPath $EndpointCaFile -Destination $setupCa -Force
 Copy-Item -LiteralPath $releaseMsiManifestPath -Destination $setupMsiReleaseManifest -Force
-Write-Utf8NoBom $setupConfig (@{
+Copy-Item -LiteralPath $recoveryWrapperSource -Destination $setupRecoveryWrapper
+$setupConfigValues = @{
     schema_version = 'endpoint_windows_setup_config_v1'
     endpoint_origin = $EndpointOrigin.TrimEnd('/')
     installer_version = $Version
-    installer_release_id = $Version
-} | ConvertTo-Json -Compress)
+    installer_release_id = $releaseId
+}
+if ($SetupRevision) {
+    $setupConfigValues['retained_setup_sha256'] = $RetainedSetupSha256
+}
+Write-Utf8NoBom $setupConfig ($setupConfigValues | ConvertTo-Json -Compress)
 
 $previousMsi = $env:ENDPOINT_SETUP_MSI
 $previousCoreArchive = $env:ENDPOINT_SETUP_CORE_ARCHIVE
 $previousCa = $env:ENDPOINT_SETUP_CA_FILE
 $previousConfig = $env:ENDPOINT_SETUP_CONFIG
 $previousMsiReleaseManifest = $env:ENDPOINT_SETUP_MSI_RELEASE_MANIFEST
+$previousRecoveryWrapper = $env:ENDPOINT_SETUP_RECOVERY_WRAPPER
 $previousVersionFile = $env:ENDPOINT_SETUP_VERSION_FILE
 try {
     $env:ENDPOINT_SETUP_MSI = $setupMsi
@@ -374,6 +440,7 @@ try {
     $env:ENDPOINT_SETUP_CA_FILE = $setupCa
     $env:ENDPOINT_SETUP_CONFIG = $setupConfig
     $env:ENDPOINT_SETUP_MSI_RELEASE_MANIFEST = $setupMsiReleaseManifest
+    $env:ENDPOINT_SETUP_RECOVERY_WRAPPER = $setupRecoveryWrapper
     $env:ENDPOINT_SETUP_VERSION_FILE = $setupVersionFile
     & $python -m PyInstaller --noconfirm --clean --distpath $distRoot --workpath $workRoot (Join-Path $repositoryRoot 'pc_agent\pyinstaller_windows_setup.spec')
     if ($LASTEXITCODE -ne 0) { throw "Windows Setup PyInstaller build failed." }
@@ -384,13 +451,14 @@ finally {
     $env:ENDPOINT_SETUP_CA_FILE = $previousCa
     $env:ENDPOINT_SETUP_CONFIG = $previousConfig
     $env:ENDPOINT_SETUP_MSI_RELEASE_MANIFEST = $previousMsiReleaseManifest
+    $env:ENDPOINT_SETUP_RECOVERY_WRAPPER = $previousRecoveryWrapper
     $env:ENDPOINT_SETUP_VERSION_FILE = $previousVersionFile
 }
 $setupExe = Join-Path $distRoot 'EndpointAgentSetup.exe'
 if (-not (Test-Path -LiteralPath $setupExe -PathType Leaf)) { throw "Windows Setup executable is missing." }
 & $python (Join-Path $repositoryRoot 'tools\canary\privileged_bootstrap_contract.py') $setupExe --output (Join-Path $releaseRoot 'setup-bootstrap-inspection.json')
 if ($LASTEXITCODE -ne 0) { throw "Windows Setup bootstrap inspection failed." }
-$releaseSetup = Join-Path $releaseRoot "EndpointAgentSetup-$Version-x64.exe"
+$releaseSetup = Join-Path $releaseRoot "EndpointAgentSetup-$releaseId-x64.exe"
 Copy-Item -LiteralPath $setupExe -Destination $releaseSetup -Force
 Assert-SecretFreeSetupArtifact -Path $releaseSetup
 Set-SetupAuthenticodeSignature -Path $releaseSetup -Thumbprint $CodeSigningCertificateThumbprint -Timestamp $TimestampServer
@@ -418,9 +486,9 @@ $msiAuthenticodePublisher = if ($msiSignature.SignerCertificate) {
 }
 $setupSha256 = (Get-FileHash -LiteralPath $releaseSetup -Algorithm SHA256).Hash.ToLowerInvariant()
 $msiSha256 = (Get-FileHash -LiteralPath $releaseMsi -Algorithm SHA256).Hash.ToLowerInvariant()
-Write-Utf8NoBom (Join-Path $releaseRoot "EndpointAgentSetup-$Version-x64.release.json") (@{
+Write-Utf8NoBom (Join-Path $releaseRoot "EndpointAgentSetup-$releaseId-x64.release.json") (@{
     schema_version = 'endpoint_windows_setup_release_v1'
-    version = $Version
+    version = $releaseId
     agent_version = $Version
     source_commit = $sourceCommit
     msi_source_commit = $msiSourceCommit

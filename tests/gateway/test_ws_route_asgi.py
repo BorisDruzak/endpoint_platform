@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from starlette.websockets import WebSocketDisconnect
 
-from endpoint_contracts.gateway_ws import COMMAND_JOURNAL_FEATURE, COMMAND_JOURNAL_HEADER
+from endpoint_contracts.gateway_ws import COLLECTION_ELAPSED_HEADER, COMMAND_JOURNAL_FEATURE, COMMAND_JOURNAL_HEADER
 from endpoint_server.context.models import ContextCollection
 from endpoint_server.context.scheduler import schedule_due_collections
 from endpoint_server.db.models import Command, DeviceSession
@@ -301,10 +301,11 @@ def test_route_sends_negotiated_command_start_or_cancel(gateway_route_harness, e
     app = create_app(gateway_route_harness.settings, provider)
     hello = _hello_envelope(device.id, ["context.baseline.collect"])
     hello["payload"]["protocol_features"] = [COMMAND_JOURNAL_FEATURE]
-    headers = {**_headers(), COMMAND_JOURNAL_HEADER: "1"}
+    headers = {**_headers(), COMMAND_JOURNAL_HEADER: "1", COLLECTION_ELAPSED_HEADER: "1"}
     with TestClient(FixedWebSocketPeerApp(app)) as client:
         with client.websocket_connect("/agent/v1/connect", headers=headers) as socket:
             assert (COMMAND_JOURNAL_HEADER.encode(), b"1") in socket.extra_headers
+            assert (COLLECTION_ELAPSED_HEADER.encode(), b"1") in socket.extra_headers
             socket.send_json(hello)
             assert socket.receive_json()["payload"]["protocol_features"] == [COMMAND_JOURNAL_FEATURE]
             command = socket.receive_json()["payload"]

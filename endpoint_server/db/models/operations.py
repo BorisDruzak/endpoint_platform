@@ -20,6 +20,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID as PostgreSQLUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from endpoint_contracts.capabilities import MODULE_CAPABILITY_REGISTRY
+from endpoint_contracts.commands import MAX_COLLECTION_ELAPSED_MS
 from endpoint_contracts.cups_actions import CUPS_ACTION_PARAMETERS
 from endpoint_server.db.base import Base
 
@@ -137,6 +138,7 @@ class EndpointOperation(OwnershipRecord, Base):
         DateTime(timezone=True), nullable=False
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delivery_transition_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error_code: Mapped[str | None] = mapped_column(String(64))
     action_result: Mapped[dict[str, object] | None] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql")
@@ -168,6 +170,10 @@ class ModuleOperationStep(OwnershipRecord, Base):
         ),
         UniqueConstraint("command_id", name="uq_endpoint_operation_steps_command"),
         CheckConstraint("sequence >= 0", name="ck_endpoint_operation_steps_sequence"),
+        CheckConstraint(
+            f"collection_elapsed_ms BETWEEN 0 AND {MAX_COLLECTION_ELAPSED_MS}",
+            name="ck_endpoint_operation_steps_collection_elapsed",
+        ),
         CheckConstraint(
             _MODULE_STEP_CAPABILITY_CHECK,
             name="ck_endpoint_operation_steps_capability",
@@ -205,6 +211,8 @@ class ModuleOperationStep(OwnershipRecord, Base):
     error_code: Mapped[str | None] = mapped_column(String(64))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delivery_transition_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    collection_elapsed_ms: Mapped[int | None] = mapped_column()
 
 
 class OperationEvidence(OwnershipRecord, Base):

@@ -293,13 +293,21 @@ def test_first_start_waits_for_win32_missing_readiness_before_accepting(tmp_path
         assert len(checks)==2
 
 
-@pytest.mark.parametrize('state',['complete','installed_unverified','servicing'])
-def test_uninstall_cleans_new_owned_metadata_but_preserves_uncertain_servicing(tmp_path,monkeypatch,state):
-    from pc_agent.platform.windows import support_access as support,support_access_native as native
+@pytest.mark.parametrize('receipt, removable', [
+    ({'schema_version': 1, 'state': state}, True)
+    for state in ('complete', 'failed', 'reboot_required', 'conflict', 'installed_unverified')
+] + [
+    ({'schema_version': 1, 'state': 'servicing'}, False),
+    ({'schema_version': 1, 'state': 'complete', 'worker_create_winerror': 5}, False),
+    ({'schema_version': 2, 'state': 'complete'}, False),
+])
+def test_uninstall_cleans_new_owned_metadata_but_preserves_uncertain_servicing(tmp_path, monkeypatch, receipt, removable):
+    from pc_agent.platform.windows import support_access as support, support_access_native as native
+    from pc_agent.platform.windows.support_access_os import WindowsFOD
     from pc_agent.tests.windows.test_support_access import _PayloadTestOps
     root=tmp_path/'Support';root.mkdir()
     for name in ['credential','readiness-request.json','readiness.json']:(root/name).write_text('owned fixture')
-    journal=root/'os-servicing.json';journal.write_text(json.dumps({'schema_version':1,'state':state}))
+    journal=root/'os-servicing.json';journal.write_text(json.dumps(receipt))
     calls=[]
     class Client:
         def unregister(self):calls.append('unregister')
@@ -308,8 +316,10 @@ def test_uninstall_cleans_new_owned_metadata_but_preserves_uncertain_servicing(t
         def remove_payload(self,program):return False
     monkeypatch.setattr(native,'production_roots',lambda:(root,tmp_path/'ProgramSupport'))
     monkeypatch.setattr(native,'assert_private',lambda _:None)
-    if state=='servicing':
-        with pytest.raises(RuntimeError,match='support_dependency_recovery_required'):
+    with pytest.raises(ValueError, match='^support_dependency_recovery_required$'):
+        WindowsFOD(root).read_receipt()
+    if not removable:
+        with pytest.raises(RuntimeError, match='^support_dependency_recovery_required$'):
             support.uninstall_support_access(_ops=Ops(),_client=Client())
         assert journal.exists() and (root/'credential').exists() and not calls
     else:

@@ -55,3 +55,20 @@ def test_module_operation_detail_rejects_non_exact_or_non_contiguous_steps(
         ModuleOperationDetailV1.model_validate(
             _detail(expected_step_count=expected_step_count, sequences=sequences)
         )
+
+@pytest.mark.parametrize(
+    ("model_name", "field_name", "item_name", "size"),
+    [
+        ("NetworkServicePathResultV1", "steps", "NetworkServicePathStepV1", 5),
+        ("SystemResourceSeriesResultV1", "samples", "SystemResourceSnapshotResultV1", 3),
+    ],
+)
+def test_module_result_arrays_publish_one_item_schema_with_exact_length(
+    model_name: str, field_name: str, item_name: str, size: int,
+) -> None:
+    definitions = ModuleOperationDetailV1.model_json_schema()["$defs"]
+    field = definitions[model_name]["properties"][field_name]
+
+    assert field["items"] == {"$ref": f"#/$defs/{item_name}"}
+    assert (field["minItems"], field["maxItems"]) == (size, size)
+    assert "prefixItems" not in field

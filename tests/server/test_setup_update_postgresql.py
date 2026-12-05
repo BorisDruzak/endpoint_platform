@@ -8,13 +8,14 @@ from endpoint_server.db.session import AsyncSessionProvider
 from endpoint_server.setup_updates.models import SetupRelease, SetupAssignment
 from endpoint_server.setup_updates.service import lock_device
 from endpoint_server.db.models import Device
+from tests.server.test_update_postgresql import isolated_update_migration_database_urls
 from tests.server.test_update_postgresql import update_migration_database_urls, _alembic_config, _fetch, _insert_historical_device
 
 
 def test_setup_migration_preserves_populated_previous_revision_and_downgrades(
-    update_migration_database_urls, preserve_migration_loggers,
+    isolated_update_migration_database_urls, preserve_migration_loggers,
 ):
-    url, plain = update_migration_database_urls
+    url, plain = isolated_update_migration_database_urls
     config = _alembic_config(url)
     command.upgrade(config, '0042_worktime_companion')
     async def seed():
@@ -24,14 +25,14 @@ def test_setup_migration_preserves_populated_previous_revision_and_downgrades(
             await session.commit()
         await provider.close()
     asyncio.run(seed())
-    command.upgrade(config, 'head')
+    command.upgrade(config, '0058_setup_windows_profile')
     rows = asyncio.run(_fetch(plain, "SELECT device_identifier FROM devices WHERE device_identifier='setup-migration-preserved'"))
     assert len(rows) == 1
     assert asyncio.run(_fetch(plain, "SELECT to_regclass('setup_update_preparations') AS t"))[0]['t'] is not None
     command.downgrade(config, '0042_worktime_companion')
     assert len(asyncio.run(_fetch(plain, "SELECT device_identifier FROM devices WHERE device_identifier='setup-migration-preserved'"))) == 1
     assert asyncio.run(_fetch(plain, "SELECT to_regclass('setup_update_assignments') AS t"))[0]['t'] is None
-    command.upgrade(config, 'head')
+    command.upgrade(config, '0058_setup_windows_profile')
 
 
 @pytest.fixture(scope="module")

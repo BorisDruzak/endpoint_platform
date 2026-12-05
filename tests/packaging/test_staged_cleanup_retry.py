@@ -235,6 +235,9 @@ if($Case -ceq 'new' -and ($task.Definition.Actions.Item(1).Arguments -cne $mode 
 if($Case -cin @('previous-helper','settled-prior-helper') -and $task.Definition.Actions.Item(1).Path -cne $helper){
  throw 'handed-over task still runs the previous sender'
 }
+if($Case -cin @('new','previous-helper','settled-prior-helper') -and $task.Definition.Settings.ExecutionTimeLimit -cne 'PT5M'){
+ throw 'retry task cannot complete bounded Support activation'
+}
 'passed'
 ''', encoding='utf-8')
     result = subprocess.run(

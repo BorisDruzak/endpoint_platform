@@ -87,7 +87,7 @@ def _placeholder_for_input(descriptor: EndpointCapabilityParameterDescriptorV1) 
         return descriptor.enum_values[0]
     if descriptor.value_type == "integer":
         return descriptor.default_literal if descriptor.default_literal is not None else descriptor.minimum or 1
-    return descriptor.default_literal if descriptor.default_literal is not None else "Example"
+    return descriptor.default_literal if descriptor.default_literal is not None else "example"
 
 
 __all__ = ["RecipeValidationError", "validate_recipe_spec"]

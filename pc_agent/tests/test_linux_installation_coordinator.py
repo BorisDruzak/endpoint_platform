@@ -279,6 +279,112 @@ def test_preflight_refusal_keeps_receipt_without_reserving_unknown_native_owner(
     assert backend.calls == ['prepare', 'rpm', 'retry']
 
 
+@pytest.mark.parametrize(('mode', 'uid', 'gid'), [
+    (0o040700, 0, 0),
+    (0o040755, 1, 0),
+    (0o040755, 0, 1),
+    (0o120777, 0, 0),
+    (0o100755, 0, 0),
+])
+def test_unsafe_config_directory_refuses_native_install_before_preparation(monkeypatch, mode, uid, gid):
+    from types import SimpleNamespace
+
+    from pc_agent.platform.linux import installation_coordinator as setup
+    from pc_agent.platform.linux.installation_lifecycle import InstallationPending, LifecycleJournal
+
+    directory = SimpleNamespace(lstat=lambda: SimpleNamespace(st_mode=mode, st_uid=uid, st_gid=gid))
+    monkeypatch.setattr(setup, 'CONFIG_DIRECTORY', directory, raising=False)
+    store = MemoryStore()
+    journal = LifecycleJournal(store)
+    backend = setup.RPMBackend(store)
+    monkeypatch.setattr(backend, 'prepare', lambda *_: pytest.fail('native preparation must not start'))
+    monkeypatch.setattr(backend, 'execute', lambda *_: pytest.fail('RPM must not run'))
+
+    with pytest.raises(InstallationPending, match='native_configuration_directory_invalid'):
+        setup.NativeCoordinator(journal, backend).operate('install', source(), [], device_id=None)
+
+    assert journal.state()['operation'] is None
+    assert any(name.startswith('refused-') for name in store.data)
+
+
+@pytest.mark.parametrize(('action', 'mode'), [
+    ('install', None),
+    ('install', 0o040755),
+    ('upgrade', 0o040755),
+    ('remove', 0o040700),
+])
+def test_native_preflight_preserves_supported_config_directory_states(monkeypatch, action, mode):
+    from types import SimpleNamespace
+
+    from pc_agent.platform.linux import installation_coordinator as setup
+
+    def lstat():
+        if mode is None:
+            raise FileNotFoundError
+        return SimpleNamespace(st_mode=mode, st_uid=0, st_gid=0)
+
+    monkeypatch.setattr(setup, 'CONFIG_DIRECTORY', SimpleNamespace(lstat=lstat))
+    setup.RPMBackend(MemoryStore()).preflight(action, source())
+
+
+@pytest.mark.parametrize('action', ['install', 'upgrade'])
+@pytest.mark.parametrize('selected_version', ['3.2.176', '3.2.177'])
+def test_native_preflight_leaves_live_ota_selection_and_services_untouched(monkeypatch, tmp_path, action, selected_version):
+    import json
+    from types import SimpleNamespace
+
+    from pc_agent.platform.linux import installation_coordinator as setup
+    from pc_agent.platform.linux.installation_lifecycle import InstallationPending, LifecycleJournal
+
+    @contextmanager
+    def snapshot(path, **_):
+        yield path, None
+
+    current = tmp_path / 'current.json'
+    installed = tmp_path / 'current.json.initial'
+    current.write_text(json.dumps({'schema_version': 1, 'version': selected_version, 'source_revision': 'a' * 40}))
+    installed.write_text(json.dumps({'schema_version': 1, 'version': '3.2.176', 'source_revision': 'b' * 40}))
+    original = current.read_bytes()
+    monkeypatch.setattr(setup, 'ACTIVE_SELECTOR', current, raising=False)
+    monkeypatch.setattr(setup, 'PACKAGED_SELECTOR', installed, raising=False)
+    monkeypatch.setattr(setup, 'snapshot', snapshot)
+    monkeypatch.setattr(setup, 'CONFIG_DIRECTORY', SimpleNamespace(lstat=lambda: SimpleNamespace(
+        st_mode=0o040755, st_uid=0, st_gid=0)))
+    journal = LifecycleJournal(MemoryStore())
+    backend = setup.RPMBackend(journal.store)
+    monkeypatch.setattr(backend, 'prepare', lambda *_: pytest.fail('must keep active services running'))
+    monkeypatch.setattr(backend, 'execute', lambda *_: pytest.fail('must leave installed RPMs unchanged'))
+
+    with pytest.raises(InstallationPending, match='native_ota_selector_requires_return'):
+        setup.NativeCoordinator(journal, backend).operate(action, source(), [], device_id=None)
+
+    assert current.read_bytes() == original
+    assert journal.state()['operation'] is None
+    assert any(name.startswith('refused-') for name in journal.store.data)
+
+
+@pytest.mark.parametrize('select_target', [False, True])
+def test_native_preflight_admits_packaged_or_exact_target_selector(monkeypatch, tmp_path, select_target):
+    import json
+    from types import SimpleNamespace
+
+    from pc_agent.platform.linux import installation_coordinator as setup
+
+    current = tmp_path / 'current.json'
+    installed = tmp_path / 'current.json.initial'
+    packaged = {'schema_version': 1, 'source_revision': 'c' * 40, 'version': '3.2.176'}
+    target = {'schema_version': 1, **{key: source()[key] for key in ('version', 'source_revision')}}
+    installed.write_text(json.dumps(packaged))
+    current.write_text(json.dumps(target if select_target else packaged))
+    monkeypatch.setattr(setup, 'ACTIVE_SELECTOR', current)
+    monkeypatch.setattr(setup, 'PACKAGED_SELECTOR', installed)
+    monkeypatch.setattr(setup, 'snapshot', lambda path, **_: nullcontext((path, None)))
+    monkeypatch.setattr(setup, 'CONFIG_DIRECTORY', SimpleNamespace(lstat=lambda: SimpleNamespace(
+        st_mode=0o040755, st_uid=0, st_gid=0)))
+
+    setup.RPMBackend(MemoryStore()).preflight('upgrade', source())
+
+
 def test_preparation_interruption_recovers_owned_state_without_rpm_and_preserves_receipt():
     from pc_agent.platform.linux.installation_coordinator import NativeCoordinator
     from pc_agent.platform.linux.installation_lifecycle import LifecycleJournal

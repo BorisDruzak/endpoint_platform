@@ -133,6 +133,7 @@ class ProvisioningResult:
     claim_removed: bool
     support_access_status: str = 'unavailable'
     support_access_error: str | None = None
+    support_access_prerequisite_reason: str | None = None
 
 
 # Only fixed component codes may leave its process boundary. Never forward
@@ -147,12 +148,19 @@ _SUPPORT_ERROR_CODES = frozenset({
     'unsafe_support_path','invalid_support_origin','support_signature_invalid',
     'support_payload_recovery_required','support_service_not_ready','support_install_busy',
     'support_bundle_invalid','support_bundle_signature_invalid','support_dependency_migration_unsupported'})
-_SUPPORT_ERROR_CODES = _SUPPORT_ERROR_CODES | {'support_dependency_recovery_required'}
+_SUPPORT_ERROR_CODES = _SUPPORT_ERROR_CODES | {'support_dependency_recovery_required', 'support_registration_conflict'}
 
 
 def safe_support_error_code(value) -> str:
     from .support_access import RESTORED_ACTIVATION_CODES
     return value if isinstance(value,str) and value in (_SUPPORT_ERROR_CODES | RESTORED_ACTIVATION_CODES) else 'support_install_failed'
+
+
+def safe_support_prerequisite_reason(value, *, installed, error_code) -> str | None:
+    if (installed is False and error_code == 'support_dependency_recovery_required'
+            and isinstance(value, str) and value == 'worker_lock_missing'):
+        return value
+    return None
 
 
 def install_enrolled_support(data_root: Path) -> dict:
@@ -181,7 +189,13 @@ def install_enrolled_support(data_root: Path) -> dict:
                 if result.returncode==0 and value.get('installed') is True:
                     return {'installed':True}
                 if result.returncode==1 and value.get('installed') is False:
-                    return {'installed':False,'error':safe_support_error_code(value.get('error'))}
+                    error_code = safe_support_error_code(value.get('error'))
+                    failure = {'installed': False, 'error': error_code}
+                    reason = safe_support_prerequisite_reason(
+                        value.get('prerequisite_reason'), installed=False, error_code=error_code)
+                    if reason is not None:
+                        failure['prerequisite_reason'] = reason
+                    return failure
         except Exception:
             pass
         return {'installed':False,'error':'support_install_failed'}
@@ -319,6 +333,7 @@ class WindowsProvisioner:
                 raise RuntimeError("permanent enrollment credential proof failed")
             if native_outbox is not None:
                 native_outbox.bind_installation(transaction, str(device_id))
+        support_prerequisite_reason = None
         try:
             from .installation_notification import sync_enrolled_installation
             if sync_enrolled_installation(data_root) not in {'delivered', 'not_applicable'}:
@@ -326,6 +341,8 @@ class WindowsProvisioner:
             support = self._support_installer()
             support_status = 'installed' if support.get('installed') is True else 'unavailable'
             support_error = None if support_status=='installed' else safe_support_error_code(support.get('error'))
+            support_prerequisite_reason = safe_support_prerequisite_reason(
+                support.get('prerequisite_reason'), installed=support.get('installed'), error_code=support_error)
         except Exception:
             support_status = 'unavailable'
             support_error = 'support_install_failed'
@@ -333,7 +350,7 @@ class WindowsProvisioner:
         claim_path.unlink()
         _flush_directory(data_root)
         return ProvisioningResult(device_id=device_id, claim_removed=True,support_access_status=support_status,
-            support_access_error=support_error)
+            support_access_error=support_error, support_access_prerequisite_reason=support_prerequisite_reason)
 
 
 def _claim_from_text(raw: str) -> str:
@@ -487,10 +504,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         # exceptions may otherwise contain claims, tokens, or local paths.
         _report_provisioning(f"Windows provisioning failed: {type(error).__name__}", error=True)
         return 1
-    _report_provisioning(json.dumps({
+    payload = {
         "support_access_status": result.support_access_status,
         "support_access_error": result.support_access_error,
-    }))
+    }
+    reason = getattr(result, "support_access_prerequisite_reason", None)
+    if reason is not None:
+        payload["support_access_prerequisite_reason"] = reason
+    _report_provisioning(json.dumps(payload))
     return 0
 
 

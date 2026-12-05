@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from dataclasses import dataclass
-from typing import Iterable
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .destinations import ServiceDestination, parse_service_destinations
 
 
 _HOSTNAME_PATTERN = re.compile(
@@ -43,12 +46,23 @@ def _suffixes(values: Iterable[str]) -> tuple[str, ...]:
 class AgentNetworkProbePolicy:
     allowed_cidrs: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]
     allowed_suffixes: tuple[str, ...]
+    service_destinations: Mapping[str, ServiceDestination] = field(default_factory=lambda: parse_service_destinations(None))
+    service_ca_file: Path | None = None
 
     @classmethod
     def from_values(
-        cls, *, allowed_cidrs: Iterable[str], allowed_suffixes: Iterable[str]
+        cls, *, allowed_cidrs: Iterable[str], allowed_suffixes: Iterable[str],
+        service_destinations: dict[str, object] | str | None = None,
+        service_ca_file: Path | None = None,
     ) -> "AgentNetworkProbePolicy":
-        return cls(_networks(allowed_cidrs), _suffixes(allowed_suffixes))
+        return cls(
+            _networks(allowed_cidrs), _suffixes(allowed_suffixes),
+            parse_service_destinations(service_destinations), service_ca_file,
+        )
+
+    @property
+    def service_path_configured(self) -> bool:
+        return bool(self.service_destinations and self.allowed_cidrs and self.allowed_suffixes)
 
     def require_allowed(self, target: str) -> None:
         if not self.allowed_cidrs and not self.allowed_suffixes:

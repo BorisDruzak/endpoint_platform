@@ -27,18 +27,18 @@ from endpoint_server.gateway.presence_service import PresenceService
 from endpoint_server.main import create_app
 from tests.gateway.conftest import agent_hello
 from tests.server.test_enrollment_request_api import PEPPER, _settings
-from tests.server.test_update_postgresql import _alembic_config, update_migration_database_urls
+from tests.server.test_update_postgresql import _alembic_config, isolated_update_migration_database_urls
 
 
 pytestmark = pytest.mark.usefixtures("preserve_migration_loggers")
 
 
-def test_inventory_assignment_has_one_claim_owner_and_returns_connected_device(update_migration_database_urls):
-    url, _ = update_migration_database_urls
+def test_inventory_assignment_has_one_claim_owner_and_returns_connected_device(isolated_update_migration_database_urls):
+    url, _ = isolated_update_migration_database_urls
     config = _alembic_config(url)
-    command.upgrade(config, "head")
+    command.upgrade(config, "0058_setup_windows_profile")
     command.downgrade(config, "0051_staging_linux_worktime")
-    command.upgrade(config, "head")
+    command.upgrade(config, "0058_setup_windows_profile")
 
     async def scenario():
         provider = AsyncSessionProvider(url)

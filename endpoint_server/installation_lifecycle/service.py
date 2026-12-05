@@ -2,12 +2,15 @@
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 from sqlalchemy import select
-from endpoint_contracts.installation_lifecycle import InstallationEventAckV1
+from endpoint_contracts.installation_lifecycle import InstallationEventAckV1, InstallationNativeProof
 from endpoint_server.audit.service import append_audit_event
 from endpoint_server.db.models import AuditEvent, Device, WindowsSetupRelease
 from endpoint_server.support_access.models import SupportAccess
+from endpoint_server.support_access.platforms import WINDOWS
 from endpoint_server.support_access.service import utc
 from .models import InstallationEvent, InstallationState
+
+SUPPORT_REBIND_WINDOW = timedelta(minutes=15)
 
 
 class InstallationConflict(ValueError):
@@ -60,21 +63,63 @@ async def support_snapshot(session, projection, credential_id):
             and e.created_at >= grant.created_at for e in events)
 
 
-async def resolve_windows_source(session,proof):
-    from endpoint_contracts.installation_lifecycle import InstallationNativeProof
+async def resolve_windows_source(session, proof, *, setup_sha256=None):
     if not isinstance(proof,InstallationNativeProof):
         raise InstallationConflict('Windows native proof required')
-    release = await session.scalar(select(WindowsSetupRelease).where(
+    query = select(WindowsSetupRelease).where(
         WindowsSetupRelease.agent_version == proof.version,
         WindowsSetupRelease.msi_sha256 == proof.msi_sha256,
         WindowsSetupRelease.msi_source_commit == proof.source_revision,
         WindowsSetupRelease.product_code == proof.product_code,
         WindowsSetupRelease.authenticode_status == 'valid',
         WindowsSetupRelease.msi_authenticode_status == 'valid',
-        WindowsSetupRelease.retired_at.is_(None)).limit(1))
+        WindowsSetupRelease.retired_at.is_(None))
+    if setup_sha256 is not None:
+        query = query.where(WindowsSetupRelease.setup_sha256 == setup_sha256)
+    release = await session.scalar(query.limit(1))
     if release is None:
         raise InstallationConflict('Native source is not an exact registered Windows release')
     return release
+
+
+async def windows_return_rebind_source(session, projection, event, proof, now):
+    """Keep the live reinstall deadline for the next exact return to removed Windows media."""
+    if (not isinstance(proof, InstallationNativeProof) or projection.support_rebind_until is None
+            or utc(projection.support_rebind_until) <= now
+            or projection.support_credential_id != event.source_credential_id
+            or event.previous_event_id is None):
+        return None
+    source = await session.get(InstallationEvent, event.previous_event_id)
+    if (source is None or source.action != 'installed' or source.previous_event_id is None
+            or utc(projection.support_rebind_until) != utc(source.received_at) + SUPPORT_REBIND_WINDOW):
+        return None
+    removal = await session.get(InstallationEvent, source.previous_event_id)
+    if (removal is None or removal.action != 'removed' or removal.sequence + 1 != source.sequence
+            or any((item.device_id, item.generation_id, item.source_credential_id) != (
+                event.device_id, event.generation_id, event.source_credential_id) for item in (source, removal))
+            or any(item.payload.get('schema_version') != 'endpoint_installation_event_v1'
+                   for item in (source, removal))
+            or removal.payload.get('native') != proof.model_dump(mode='json')
+            or removal.payload.get('cleanup', {}).get('support') != 'complete'):
+        return None
+    installed = InstallationNativeProof.model_validate(source.payload['native'])
+    if tuple(map(int, installed.version.split('.'))) >= tuple(map(int, proof.version.split('.'))):
+        return None
+    row = await session.scalar(select(SupportAccess).where(
+        SupportAccess.device_id == event.device_id).with_for_update())
+    if (row is None or row.platform != WINDOWS or row.enabled or row.revoked_at is None
+            or row.reset_registration_allowed or row.source_credential_id != event.source_credential_id
+            or (row.revision, row.generation) != (projection.support_revision, projection.support_generation)):
+        return None
+    removed_audit = await session.scalar(select(AuditEvent).where(
+        AuditEvent.object_kind == 'support_access', AuditEvent.object_identifier == str(row.id),
+        AuditEvent.action == 'support_access.component_removed', AuditEvent.actor_kind == 'device',
+        AuditEvent.actor_identifier == str(event.device_id), AuditEvent.created_at >= row.revoked_at,
+        AuditEvent.created_at <= removal.received_at,
+    ).order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc()).limit(1))
+    if removed_audit is None or removed_audit.details.get('revision') != row.revision:
+        return None
+    return source.id
 
 
 async def accept_event(session, principal, body, *, request_id, now=None, source_resolver=None):
@@ -113,19 +158,25 @@ async def accept_event(session, principal, body, *, request_id, now=None, source
     else:
         projection.sequence=body.sequence; projection.event_id=body.event_id
         projection.state=body.action; projection.received_at=now
+    rebind_source = None
     if body.action == 'removed':
         await support_snapshot(session, projection, principal.credential.id)
     elif previous_state == 'removed' and projection.support_credential_id == principal.credential.id:
         row = await session.scalar(select(SupportAccess).where(SupportAccess.device_id == body.device_id).with_for_update())
         if row and row.revision == projection.support_revision and row.generation == projection.support_generation and not row.reset_registration_allowed:
-            projection.support_rebind_until = now + timedelta(minutes=15)
+            projection.support_rebind_until = now + SUPPORT_REBIND_WINDOW
     elif body.action == 'installed':
-        projection.support_rebind_until = None
-    # Ordinary installed polling or upgrades never renew an outstanding ticket.
+        rebind_source = await windows_return_rebind_source(session, projection, event, proof, now)
+        if rebind_source is None:
+            projection.support_rebind_until = None
+        else:
+            projection.support_auto_eligible = False
+    # A return can spend the remaining window once, without starting a new one.
     await append_audit_event(session, actor_kind='device',actor_identifier=str(body.device_id),
         action='installation.'+body.action,object_kind='installation_event',object_identifier=str(body.event_id),
         request_id=request_id,details={'device_id':str(body.device_id),'generation_id':str(body.generation_id),
-            'sequence':body.sequence,'version':proof.version,'cleanup':body.cleanup.model_dump()},occurred_at=now)
+            'sequence':body.sequence,'version':proof.version,'cleanup':body.cleanup.model_dump(),
+            **({'support_rebind_source_event_id': str(rebind_source)} if rebind_source is not None else {})},occurred_at=now)
     await session.flush()
     return ack
 

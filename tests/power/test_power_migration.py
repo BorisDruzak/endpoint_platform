@@ -9,7 +9,7 @@ from alembic.script import ScriptDirectory
 pytestmark = pytest.mark.usefixtures("preserve_migration_loggers")
 
 
-def test_power_source_postgresql_sql():
+def test_power_source_postgresql_sql_and_single_head():
     output = io.StringIO()
     config = Config(Path("alembic.ini"), output_buffer=output)
     config.set_main_option(

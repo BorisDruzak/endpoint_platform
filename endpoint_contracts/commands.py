@@ -26,6 +26,8 @@ CommandStatusV1 = Literal[
     "canceled",
     "expired",
 ]
+MAX_COLLECTION_ELAPSED_MS = 3_600_000
+CollectionElapsedMsV1 = Annotated[int, Field(strict=True, ge=0, le=MAX_COLLECTION_ELAPSED_MS)]
 LegacyAgentCapabilityV1 = Literal[
     "agent.status.read",
     "gateway.echo",
@@ -116,6 +118,9 @@ class AgentResultV1(ContractModelV1):
     )
     message: Annotated[str | None, Field(max_length=4096)] = None
     completed_at: AwareDatetime
+    collection_elapsed_ms: CollectionElapsedMsV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def validate_result_items(self) -> "AgentResultV1":

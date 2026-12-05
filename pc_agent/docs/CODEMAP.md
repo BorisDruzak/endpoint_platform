@@ -675,6 +675,20 @@ from the Agent's unchanged bounded request timeout and recovery supervision.
 ALT software inventory scans up to 8192 records, fails on overflow, and no longer
 silently discards installed packages after record 2048.
 
+`runtime/diagnostic_preflight.py` records bounded local diagnostic evidence.
+The WSS capability negotiation gates workstation extensions and collection
+duration. Linux journal diagnostics distinguish access denial from an empty
+result. HTTPS and peripheral summaries are registered on both platforms.
+The Linux native Setup verifier reuses exact retained inputs after verifying
+their identity. The previous Core also preserves the original OTA terminal
+report when resuming after rollback.
+
+Windows Setup's signed wrapper and native lifecycle receipt bind the retained
+Support ACK to the exact Console assignment and installed event. The retained
+sender completes the existing Support helper's activation only after the
+verified native observer has exited. The Setup and Support flows keep their
+separate recovery ownership.
+
 | Surface | Location | Responsibility |
 | --- | --- | --- |
 | Runtime | `pc_agent/runtime/` | headless lifecycle, local state, verification |

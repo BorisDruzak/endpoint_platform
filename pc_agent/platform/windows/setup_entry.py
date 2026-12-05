@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Sequence
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -149,13 +150,20 @@ def _read_public_setup_config(path: Path) -> dict[str, str]:
         "installer_version",
         "installer_release_id",
     }
-    if not isinstance(payload, dict) or set(payload) != required:
+    if not isinstance(payload, dict) or not required <= payload.keys() <= required | {"retained_setup_sha256"}:
         raise ValueError("Windows Setup configuration is invalid")
     if payload.get("schema_version") != "endpoint_windows_setup_config_v1":
         raise ValueError("Windows Setup configuration is invalid")
     values = {name: payload[name] for name in required if name != "schema_version"}
     if not all(isinstance(value, str) and value for value in values.values()):
         raise ValueError("Windows Setup configuration is invalid")
+    if "retained_setup_sha256" in payload:
+        retained = payload["retained_setup_sha256"]
+        if (not isinstance(retained, str) or re.fullmatch(r"[0-9a-f]{64}", retained) is None
+                or not re.fullmatch(re.escape(values["installer_version"]) + r"-setup\.[1-9][0-9]{0,4}",
+                                    values["installer_release_id"])):
+            raise ValueError("Windows Setup configuration is invalid")
+        values["retained_setup_sha256"] = retained
     return values
 
 
@@ -235,6 +243,50 @@ def _embedded_recovery_operation(msi_path: Path) -> str | None:
     return None
 
 
+@contextmanager
+def _recovery_setup_image(msi_path: Path, manifest_path: Path, *, recover_failed_core: bool):
+    """Keep the original pinned recovery EXE when a revised wrapper reuses its MSI."""
+    from pc_agent.platform.windows import durable_state, installer_fence
+
+    image = Path(sys.executable).absolute()
+    if recover_failed_core:
+        yield image
+        return
+    expected = _read_public_setup_config(msi_path.with_name("setup-config.json")).get("retained_setup_sha256")
+    if expected is not None:
+        digest = json.loads(manifest_path.read_bytes())["package_sha256"]
+        if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+            raise SetupInstallError("MSI_RELEASE_INVALID")
+        paths = WindowsUpdatePaths.production()
+        retained = paths.install_root.parent / "installer-cache" / ("msi-" + digest) / "EndpointAgentSetup.exe"
+        if os.path.lexists(retained):
+            try:
+                installer_fence.assert_state_security(retained, secret=True)
+            except (OSError, ValueError) as error:
+                raise SetupInstallError("PROVENANCE_CONFLICT") from error
+            with durable_state._pinned_copy_source(retained) as descriptor:
+                size = os.fstat(descriptor).st_size
+                if 0 < size <= MAX_ARTIFACT_BYTES:
+                    try:
+                        durable_state._verify_copy_bytes(descriptor, size, expected)
+                    except ValueError:
+                        pass  # The native cache still requires the live wrapper's exact bytes.
+                    else:
+                        from pc_agent.platform.windows.authenticode_timestamp import has_verified_timestamp
+                        from pc_agent.platform.windows.native_setup_observer import _PUBLISHER
+
+                        try:
+                            durable_state._checked_path(image, image.parent)
+                        except ValueError as error:
+                            raise SetupInstallError("SETUP_PUBLISHER_UNTRUSTED") from error
+                        with durable_state._pinned_copy_source(image):
+                            if not has_verified_timestamp(image, _PUBLISHER, cache_only=True):
+                                raise SetupInstallError("SETUP_PUBLISHER_UNTRUSTED")
+                            yield retained
+                            return
+    yield image
+
+
 def _install_embedded_msi(
     msi_path: Path, *, inventory_fresh_only: bool = False, recover_failed_core: bool = False,
 ) -> int:
@@ -251,8 +303,6 @@ def _install_embedded_msi(
     core_archive = msi_path.with_name('EndpointCore.zip')
     if core_archive.is_file():
         operation += ['-CoreArchivePath', str(core_archive)]
-    if getattr(sys, "frozen", False):
-        operation += ["-SetupImagePath", str(Path(sys.executable).absolute())]
     windows_powershell = (
         Path(os.environ.get("SystemRoot", r"C:\Windows"))
         / "System32" / "WindowsPowerShell" / "v1.0"
@@ -262,20 +312,27 @@ def _install_embedded_msi(
     # A frozen Python process can inherit PowerShell 7's module path. Windows
     # PowerShell 5.1 then cannot autoload its own Get-FileHash/JSON modules.
     environment["PSModulePath"] = str(windows_powershell / "Modules")
+    setup_image = (
+        _recovery_setup_image(msi_path, manifest_path, recover_failed_core=recover_failed_core)
+        if getattr(sys, "frozen", False) else nullcontext()
+    )
     try:
-        completed = subprocess.run(
-            [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive",
-             "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File",
-             str(wrapper_path), "-MsiPath", str(msi_path),
-             "-ReleaseManifest", str(manifest_path), *operation],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-            shell=False,
-            env=environment,
-            creationflags=_windowless_creation_flags(),
-        )
+        with setup_image as image:
+            if image is not None:
+                operation += ["-SetupImagePath", str(image)]
+            completed = subprocess.run(
+                [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive",
+                 "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File",
+                 str(wrapper_path), "-MsiPath", str(msi_path),
+                 "-ReleaseManifest", str(manifest_path), *operation],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                shell=False,
+                env=environment,
+                creationflags=_windowless_creation_flags(),
+            )
     except OSError as error:
         raise SetupInstallError("MSI_EVIDENCE_FAILED") from error
     if completed.returncode == 61:
@@ -1279,14 +1336,17 @@ def _run_provisioner(
                 str(completed.stdout or ""), str(completed.stderr or "")
             ),
         )
+    support_details = {}
     try:
         support_result=json.loads(str(completed.stdout or ''))
         installed=support_result['support_access_status']=='installed'
         support_error=support_result.get('support_access_error')
+        if support_result['support_access_status'] == 'unavailable' and 'support_access_prerequisite_reason' in support_result:
+            support_details['prerequisite_reason'] = support_result['support_access_prerequisite_reason']
     except (ValueError,KeyError,TypeError):
         installed=False
         support_error=None
-    _write_support_install_result(installed,support_error)
+    _write_support_install_result(installed,support_error,**support_details)
 
 
 def _emit_preflight(value: dict[str, object]) -> None:
@@ -1316,58 +1376,85 @@ def _inventory_slot_clean(data_root: Path) -> bool:
     )
 
 
-def _install_support_after_native(data_root: Path) -> None:
-    from pc_agent.platform.windows.installation_notification import sync_enrolled_installation
-    from pc_agent.platform.windows.offline_reinstall import schedule_retry
+def _install_support_after_native(data_root: Path) -> bool:
+    pending = False
     try:
-        delivered = sync_enrolled_installation(data_root) in {'delivered', 'not_applicable'}
+        from pc_agent.platform.windows.installation_notification import sync_enrolled_installation
+
+        delivery = sync_enrolled_installation(data_root)
+        if delivery in {'delivered', 'not_applicable'}:
+            if _activate_enrolled_support(data_root):
+                return False
+        else:
+            pending = delivery == 'pending'
+            _write_support_install_result(False, 'support_install_failed')
     except Exception:
-        delivered = False
-    if delivered:
-        if _activate_enrolled_support(data_root):
-            return
-    else:
+        # Unexpected optional-component failures must replace a previous
+        # success receipt without altering the accepted native outcome.
         _write_support_install_result(False, 'support_install_failed')
     try:
+        from pc_agent.platform.windows.offline_reinstall import schedule_retry
+
         schedule_retry(data_root)
     except Exception:
         pass
+    return pending
 
 
 def _activate_enrolled_support(data_root: Path) -> bool:
-    from pc_agent.platform.windows.provision import install_enrolled_support
-    activation_retry=None
+    support_details = {}
     try:
+        from pc_agent.platform.windows.provision import install_enrolled_support
+
         result=install_enrolled_support(data_root)
         installed = result.get('installed') is True
         support_error=result.get('error')
-        activation_retry=result.get('activation_retry')
+        if result.get('activation_retry') is not None:
+            support_details['activation_retry'] = result['activation_retry']
+        if result.get('installed') is False and 'prerequisite_reason' in result:
+            support_details['prerequisite_reason'] = result['prerequisite_reason']
     except Exception:
         installed = False
         support_error=None
-    if activation_retry is not None:
-        _write_support_install_result(installed,support_error,activation_retry=activation_retry)
-    else:
-        _write_support_install_result(installed,support_error)
+    _write_support_install_result(installed,support_error,**support_details)
     return installed
 
 
-def _write_support_install_result(installed: bool, error_code=None, *, activation_retry=None) -> None:
-    from pc_agent.platform.windows.provision import safe_support_error_code
-    from pc_agent.platform.windows.support_access import RESTORED_ACTIVATION_CODES
+def _write_support_install_result(installed: bool, error_code=None, *, activation_retry=None,
+                                  prerequisite_reason=None) -> None:
+    from pc_agent.platform.windows.provision import safe_support_error_code, safe_support_prerequisite_reason
+
+    code = None if installed else 'support_install_failed'
+    if not installed and isinstance(error_code, str) and error_code != code:
+        code = safe_support_error_code(error_code)
+    root = None
     try:
-        path = _prepare_diagnostics_root()/'support-install-result.json'
+        root = _prepare_diagnostics_root()
+        path = root / 'support-install-result.json'
         temporary = path.with_suffix('.tmp')
         record={'schema_version':'endpoint_support_install_result_v1',
             'installed':installed,'status':'installed' if installed else 'unavailable',
-            'error_code':None if installed else safe_support_error_code(error_code),
-            'updated_at':datetime.now(UTC).isoformat()}
-        if isinstance(activation_retry,str) and activation_retry in RESTORED_ACTIVATION_CODES:
-            record['activation_retry']=activation_retry
+            'error_code':code,'updated_at':datetime.now(UTC).isoformat()}
+        reason = safe_support_prerequisite_reason(prerequisite_reason, installed=installed, error_code=code)
+        if reason is not None:
+            record['prerequisite_reason'] = reason
+        if isinstance(activation_retry, str):
+            from pc_agent.platform.windows.support_access import RESTORED_ACTIVATION_CODES
+
+            if activation_retry in RESTORED_ACTIVATION_CODES:
+                record['activation_retry'] = activation_retry
         temporary.write_text(json.dumps(record),encoding='utf-8')
         temporary.replace(path)
-    except OSError:
-        pass
+    except Exception:
+        if root is not None:
+            try:
+                # A locked receipt can leave an older result in place. Record
+                # the current bounded evidence through the independent log.
+                _write_install_log(root / 'install.log', step='SUPPORT',
+                                   status='RECEIPT_UNAVAILABLE', code=1,
+                                   detail=(code or 'support_installed').upper())
+            except Exception:
+                pass
 
 
 def _install_fresh(
@@ -1713,7 +1800,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     stage="MSI",
                     detail="MSI_INSTALL_FAILED",
                 )
-            _install_support_after_native(data_root)
+            support_pending = _install_support_after_native(data_root)
             if not _wait_for_agent_service_running():
                 return _complete(
                     args,
@@ -1723,6 +1810,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     stage="SERVICE",
                     detail="SERVICE_NOT_RUNNING",
                 )
+            if support_pending and not args.recover_failed_core and recovery_operation is None:
+                from pc_agent.platform.windows.support_upgrade_ack import arm
+
+                arm(paths, msi_path)
             detail = _service_ready_detail()
             return _complete(
                 args,

@@ -333,6 +333,20 @@
   },
   "additionalProperties": false,
   "properties": {
+    "collection_elapsed_ms": {
+      "anyOf": [
+        {
+          "maximum": 3600000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Collection Elapsed Ms"
+    },
     "command_id": {
       "format": "uuid",
       "title": "Command Id",

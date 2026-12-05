@@ -15,6 +15,7 @@ from endpoint_server.enrollment.credentials import device_token_digest
 from endpoint_server.main import create_app
 from endpoint_server.support_access.models import SupportAccess
 from tests.server.test_support_install_access import configured, registration
+from tests.server.test_update_postgresql import isolated_update_migration_database_urls
 from tests.server.test_update_postgresql import update_migration_database_urls, _alembic_config
 
 pytestmark = pytest.mark.usefixtures('preserve_migration_loggers')
@@ -133,10 +134,10 @@ def test_manual_cancellation_races_status_and_cannot_be_rearmed(update_migration
     asyncio.run(scenario())
 
 
-def test_nullable_migration_roundtrip_preserves_existing_rows(update_migration_database_urls):
-    url, _ = update_migration_database_urls
+def test_nullable_migration_roundtrip_preserves_existing_rows(isolated_update_migration_database_urls):
+    url, _ = isolated_update_migration_database_urls
     cfg = _alembic_config(url)
-    command.upgrade(cfg, 'head')
+    command.upgrade(cfg, '0058_setup_windows_profile')
 
     async def populate():
         from endpoint_server.support_access.service import register

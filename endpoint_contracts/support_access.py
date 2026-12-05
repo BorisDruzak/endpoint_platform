@@ -82,6 +82,13 @@ class SupportPolicy(StrictModel):
     poll_after_seconds: Literal[30] = 30
 
 
+class SupportAcceptedUpgradeRegistration(SupportRegistration):
+    """Complete component installation for one acknowledged Console upgrade."""
+    installation_event_id: UUID
+    assignment_id: UUID
+    attempt_id: UUID
+
+
 class SupportRegistrationResult(StrictModel):
     device_id: UUID
     credential_id: UUID

@@ -27,10 +27,13 @@ class SetupClientPresence(OwnershipRecord, Base):
     device_id: Mapped[UUID] = mapped_column(ForeignKey('devices.id', ondelete='CASCADE'), unique=True)
     client_version: Mapped[str] = mapped_column(String(32))
     foundation_version: Mapped[str | None] = mapped_column(String(64))
+    foundation_msi_sha256: Mapped[str | None] = mapped_column(String(64))
     core_version: Mapped[str | None] = mapped_column(String(64))
     ready: Mapped[bool] = mapped_column(Boolean)
     safe_code: Mapped[str | None] = mapped_column(String(128))
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    windows_edition: Mapped[str | None] = mapped_column(String(64))
+    windows_build: Mapped[str | None] = mapped_column(String(19))
 
 
 class SetupAssignment(OwnershipRecord, Base):
@@ -53,7 +56,10 @@ class SetupAssignment(OwnershipRecord, Base):
     last_report: Mapped[dict | None] = mapped_column(JSON)
     source_foundation_version: Mapped[str | None] = mapped_column(String(64))
     source_core_version: Mapped[str | None] = mapped_column(String(64))
+    source_msi_sha256: Mapped[str | None] = mapped_column(String(64))
     source_client_version: Mapped[str | None] = mapped_column(String(32))
+    windows_edition: Mapped[str | None] = mapped_column(String(64))
+    windows_build: Mapped[str | None] = mapped_column(String(19))
 
 
 class SetupPreparation(OwnershipRecord, Base):
@@ -77,10 +83,15 @@ class SetupPreparation(OwnershipRecord, Base):
 class SetupFleetQualification(OwnershipRecord, Base):
     """An exact artifact/source proof; enrollment publication alone is insufficient."""
     __tablename__ = 'setup_fleet_qualifications'
-    __table_args__ = (UniqueConstraint('release_id', 'sha256', 'source_foundation', name='uq_setup_fleet_qualification'),)
+    __table_args__ = (UniqueConstraint('release_id', 'sha256', 'source_foundation', 'source_core', 'source_msi_sha256',
+        'windows_edition', 'windows_build', name='uq_setup_fleet_qualification_profile'),)
     release_id: Mapped[UUID] = mapped_column(ForeignKey('setup_update_releases.id'))
     sha256: Mapped[str] = mapped_column(String(64))
     source_foundation: Mapped[str] = mapped_column(String(64))
+    source_core: Mapped[str | None] = mapped_column(String(64))
+    source_msi_sha256: Mapped[str | None] = mapped_column(String(64))
+    windows_edition: Mapped[str | None] = mapped_column(String(64))
+    windows_build: Mapped[str | None] = mapped_column(String(19))
     evidence_assignment_id: Mapped[UUID] = mapped_column(ForeignKey('setup_update_assignments.id'))
     qualified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

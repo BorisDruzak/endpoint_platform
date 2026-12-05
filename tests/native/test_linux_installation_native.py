@@ -68,6 +68,41 @@ def test_native_snapshot_detects_mutation_replacement_and_symlink(root):
             pass
 
 
+def test_native_digest_refuses_unsafe_or_replaced_retained_input(root, monkeypatch):
+    from tools.release.linux_native_verifier import VerificationError, verified_input_digest
+
+    retained = root / 'retained.rpm'
+    retained.write_bytes(b'protected input')
+    retained.chmod(0o400)
+    assert verified_input_digest(retained) == hashlib.sha256(b'protected input').hexdigest()
+
+    link = root / 'link'
+    link.symlink_to(retained)
+    with pytest.raises(OSError):
+        verified_input_digest(link)
+    link.unlink()
+    os.link(retained, link)
+    with pytest.raises(VerificationError, match='unsafe_native_input'):
+        verified_input_digest(retained)
+    link.unlink()
+    with pytest.raises(VerificationError, match='unsafe_native_input'):
+        verified_input_digest(retained, max_bytes=1)
+
+    replacement = root / 'replacement.rpm'
+    replacement.write_bytes(retained.read_bytes())
+    replacement.chmod(0o400)
+    file_digest = hashlib.file_digest
+
+    def replace_before_returning_digest(stream, algorithm):
+        digest = file_digest(stream, algorithm)
+        replacement.replace(retained)
+        return digest
+
+    monkeypatch.setattr(hashlib, 'file_digest', replace_before_returning_digest)
+    with pytest.raises(VerificationError, match='native_input_changed'):
+        verified_input_digest(retained)
+
+
 @pytest.mark.parametrize('existing_target', [False, True])
 def test_native_executor_successful_real_exec_leaves_no_verification_snapshots(root, existing_target):
     snapshots = root/'snapshots'
@@ -92,12 +127,21 @@ def test_native_executor_successful_real_exec_leaves_no_verification_snapshots(r
         target.write_bytes(payload)
         target.chmod(0o500)
     runner = '''\
-import sys, tempfile
+import errno, sys, tempfile
+from pathlib import Path
 from pc_agent.platform.linux import installation_coordinator as c
 from pc_agent.platform.linux.installation_lifecycle import InstallationStore
 store = InstallationStore(sys.argv[2])
 store.prepare()
 tempfile.tempdir = sys.argv[3]
+temporary_directory = tempfile.TemporaryDirectory
+
+def single_verification_copy(*args, **kwargs):
+    if any(Path(tempfile.tempdir).glob('endpoint-native-verified-*')):
+        raise OSError(errno.ENOSPC, 'no room for a second Setup snapshot')
+    return temporary_directory(*args, **kwargs)
+
+tempfile.TemporaryDirectory = single_verification_copy
 sys.frozen = True
 sys.executable = sys.argv[1]
 sys.argv = [sys.executable, sys.argv[3]]

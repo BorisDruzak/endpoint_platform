@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from zipfile import ZipFile
 
 import pytest
 
@@ -17,6 +18,36 @@ ENTRYPOINTS = (
     "windows_provision", "windows_browser_policy_service", "launcher_win", "windows_installer_host",
 )
 BUILD_MODULES = {"setuptools", "pkg_resources", "_distutils_hack"}
+
+
+def _bind_test_support_archive(tmp_path, monkeypatch):
+    from pc_agent.platform.windows import support_access_bundle
+
+    # Keep the spec's real resource validation. Pin the test-only ZIP and
+    # manifest to the bundled public notices without shipping vendor binaries.
+    resources = ROOT / "packaging/windows/support-openssh"
+    release_manifest = support_access_bundle.load_manifest()
+    notice_rows = [row for row in release_manifest["runtime_files"] if row["path"] in {"LICENSE.txt", "NOTICE.txt"}]
+    archive = tmp_path / "OpenSSH-Win64.zip"
+    members = []
+    with ZipFile(archive, "w") as bundle:
+        for row in notice_rows:
+            path = f"OpenSSH-Win64/{row['path']}"
+            data = (resources / row["path"]).read_bytes()
+            bundle.writestr(path, data)
+            members.append({"path": path, "size": len(data), "sha256": row["sha256"]})
+
+    manifest = json.dumps({
+        **release_manifest,
+        "runtime_files": notice_rows,
+        "archive_members": members,
+        "archive_size": archive.stat().st_size,
+        "archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+    }).encode("utf-8")
+    (tmp_path / "manifest.json").write_bytes(manifest)
+    monkeypatch.setattr(support_access_bundle, "resources", lambda: tmp_path)
+    monkeypatch.setattr(support_access_bundle, "MANIFEST_SHA256", hashlib.sha256(manifest).hexdigest())
+    monkeypatch.setenv("ENDPOINT_SUPPORT_OPENSSH_ZIP", str(archive))
 
 
 def _analyze_spec(name, tmp_path, monkeypatch, *, bad_module=None, bad_script=None, timezone_rows=False):
@@ -32,6 +63,8 @@ def _analyze_spec(name, tmp_path, monkeypatch, *, bad_module=None, bad_script=No
         path = tmp_path / filename
         path.write_bytes(b"public fixture for spec evaluation only")
         monkeypatch.setenv(variable, str(path))
+    if name == "windows_setup":
+        _bind_test_support_archive(tmp_path, monkeypatch)
     if name in {'endpoint_core_windows', 'windows_installer_host'}:
         # Exercise normal staging with a public, test-scoped digest.
         import hashlib

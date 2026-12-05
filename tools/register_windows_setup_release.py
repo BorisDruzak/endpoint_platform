@@ -19,13 +19,14 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from endpoint_contracts.setup_qualification import SUPPORT_QUALIFICATION_FROM
 from endpoint_server.audit.service import append_audit_event
 from endpoint_server.console.installer import _sha256
 from endpoint_server.db.models import WindowsSetupRelease
 from endpoint_server.db.session import create_session_provider
 from endpoint_server.enrollment.default_campaign import include_windows_release, preview_windows_release_inclusion
 from endpoint_server.setup_updates.models import SetupAssignment, SetupFleetQualification, SetupRelease
-from endpoint_server.setup_updates.policy import valid_qualification
+from endpoint_server.setup_updates.policy import valid_qualification, version
 from endpoint_server.setup_updates.service import now_utc
 
 
@@ -104,13 +105,21 @@ async def _require_promotion_qualification(session, candidate: WindowsSetupRelea
     if proof is None:
         raise ValueError('Native Setup qualification was not found in this provider')
     qualification, target, assignment = proof
+    applied_source = (
+        assignment.source_foundation_version, assignment.source_core_version, assignment.source_msi_sha256,
+        assignment.windows_edition, assignment.windows_build,
+    )
+    qualified_source = (
+        qualification.source_foundation, qualification.source_core, qualification.source_msi_sha256,
+        qualification.windows_edition, qualification.windows_build,
+    )
     if (not valid_qualification(qualification, target, now_utc())
             or (target.artifact_name, target.sha256, target.version, target.msi_sha256, target.source_revision) != (
                 candidate.filename, candidate.setup_sha256, candidate.agent_version,
                 candidate.msi_sha256, candidate.msi_source_commit)
             or assignment.release_id != target.id or assignment.status != 'applied'
             or assignment.finished_at is None or assignment.attempt_id is None
-            or assignment.source_foundation_version != qualification.source_foundation):
+            or applied_source != qualified_source):
         raise ValueError('An active qualification for this exact Setup and its applied native source is required')
     return target, qualification
 
@@ -201,6 +210,9 @@ async def register_release(metadata: SetupSidecar, setup: Path, *, database_url:
                 return existing
             if promotion_qualification_id is not None:
                 raise ValueError('Promotion requires an existing installer candidate')
+            release_version = max(version(metadata.version) or (), version(metadata.agent_version) or ())
+            if not candidate_only and release_version >= SUPPORT_QUALIFICATION_FROM:
+                raise ValueError('Register this Setup as a hidden candidate first')
             target = root / metadata.filename
             if target.exists():
                 if not target.is_file() or target.is_symlink() or _sha256(target) != metadata.setup_sha256:

@@ -13,7 +13,10 @@ WindowsVersion = Annotated[str, StringConstraints(pattern=r'^(0|[1-9][0-9]*)\.(0
 SourceRevision = Annotated[str, StringConstraints(pattern=r'^[0-9a-f]{40}$')]
 
 QUALIFIED_SETUP_CLIENT_VERSION = '1.0.6'
-QUALIFIED_SETUP_CLIENT_VERSIONS = ('1.0.5', QUALIFIED_SETUP_CLIENT_VERSION, '1.0.7', '1.0.8', '1.0.11', '1.0.13')
+INTERRUPTED_SOURCE_RECOVERY_OBSERVER_VERSIONS = ('1.0.17', '1.0.18')
+PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS = ('1.0.14', '1.0.15', '1.0.16', *INTERRUPTED_SOURCE_RECOVERY_OBSERVER_VERSIONS)
+LEGACY_BROWSER_BLOCK_CODES = ('setup_legacy_browser_active', 'setup_legacy_browser_state_unknown')
+QUALIFIED_SETUP_CLIENT_VERSIONS = ('1.0.5', QUALIFIED_SETUP_CLIENT_VERSION, '1.0.7', '1.0.8', '1.0.11', '1.0.13', *PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS)
 LEGACY_SETUP_CLIENT_VERSION = '1.0.4'
 ACTIVE_SETUP_PHASES = ('assigned', 'downloading', 'verified', 'installing', 'verifying', 'recovery_required')
 TERMINAL_SETUP_PHASES = ('applied', 'failed', 'rolled_back', 'blocked', 'cancelled', 'already_current')
@@ -88,6 +91,21 @@ class SetupSourceRecoveryV1(ContractModelV1):
     source_product_code: Annotated[str, StringConstraints(pattern=r'^\{[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}\}$')]
 
 
+class SetupInterruptedSourceV1(ContractModelV1):
+    """Attestation of a separately restored source after interrupted MSI."""
+    schema_version: Literal['windows_setup_interrupted_source_v1']
+    operation_id: UUID
+    native_attempt_id: UUID
+    scope_sha256: Sha256V1
+    restore_receipt_sha256: Sha256V1
+    native_outcome: Literal['unconfirmed']
+    target_version: WindowsVersion
+    target_source_revision: SourceRevision
+    target_msi_sha256: Sha256V1
+    target_setup_sha256: Sha256V1
+    source_product_code: Annotated[str, StringConstraints(pattern=r'^\{[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}\}$')]
+
+
 class SetupNativeProofV1(ContractModelV1):
     foundation_version: WindowsVersion
     core_version: WindowsVersion
@@ -103,7 +121,7 @@ class SetupNativeProofV1(ContractModelV1):
     companions_restored: Annotated[bool, Field(strict=True)]
     private: SetupPrivateProofV1
     soak: SetupSoakProofV1 | None = None
-    source_recovery: SetupSourceRecoveryV1 | None = None
+    source_recovery: SetupSourceRecoveryV1 | SetupInterruptedSourceV1 | None = None
 
     @property
     def healthy(self):
@@ -129,9 +147,13 @@ class SetupProgressV1(ContractModelV1):
 
     @model_validator(mode='after')
     def require_real_completion(self):
+        if self.safe_code in LEGACY_BROWSER_BLOCK_CODES and (self.phase != 'blocked' or self.proof is not None):
+            raise ValueError('legacy browser reason requires a pre-native block without proof')
         source_restored = self.safe_code == 'native_failed_source_restored'
-        if source_restored:
-            if (self.phase != 'failed' or self.proof is None or self.proof.source_recovery is None
+        interrupted_source = self.safe_code == 'native_interrupted_source_restored'
+        if source_restored or interrupted_source:
+            descriptor_type = SetupInterruptedSourceV1 if interrupted_source else SetupSourceRecoveryV1
+            if (self.phase != 'failed' or self.proof is None or not isinstance(self.proof.source_recovery, descriptor_type)
                     or self.proof.soak is None or self.proof.soak.sensor_count < 1):
                 raise ValueError('source recovery descriptor and real active sensor required')
         elif self.proof is not None and self.proof.source_recovery is not None:
@@ -147,11 +169,12 @@ class SetupProgressV1(ContractModelV1):
         elif self.proof is not None and (self.proof.native_phase, self.proof.exit_code) == ('accepted', 21):
             raise ValueError('accepted native exit 21 requires the recovered-target failure diagnostic')
         if self.phase == 'failed' and self.proof is not None and not target_recovered:
+            source_exit = None if interrupted_source else 21
             if (not self.proof.healthy or self.proof.native_phase != 'unchanged'
-                    or self.proof.exit_code != 21 or self.proof.soak is None
+                    or self.proof.exit_code != source_exit or self.proof.soak is None
                     or not self.proof.soak.services_stable
                     or not self.proof.soak.companions_stable or not self.proof.soak.connected):
-                raise ValueError('verified unchanged source after native rejection required')
+                raise ValueError('verified unchanged source and matching exit evidence required')
         if self.phase in ('applied', 'rolled_back', 'already_current'):
             if self.proof is None or not self.proof.healthy:
                 raise ValueError('healthy native proof is required')
@@ -167,9 +190,24 @@ class SetupProgressV1(ContractModelV1):
 class SetupClientHelloV1(ContractModelV1):
     client_version: Annotated[str, StringConstraints(pattern=r'^1\.0\.[0-9]+$')]
     foundation_version: WindowsVersion | None = None
+    foundation_msi_sha256: Sha256V1 | None = None
     core_version: WindowsVersion | None = None
     ready: Annotated[bool, Field(strict=True)]
     safe_code: SafeCodeV1 | None = None
+    windows_edition: Annotated[str, StringConstraints(pattern=r'^[A-Za-z0-9]{1,64}$')] | None = None
+    windows_build: Annotated[str, StringConstraints(pattern=r'^[1-9][0-9]{0,8}\.(0|[1-9][0-9]{0,8})$')] | None = None
+
+    @model_validator(mode='after')
+    def complete_windows_profile(self):
+        if self.foundation_msi_sha256 is not None and (
+            self.foundation_version is None or self.client_version not in PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS
+        ):
+            raise ValueError('Foundation MSI digest requires a version and a capable Setup observer')
+        if (self.windows_edition is None) != (self.windows_build is None):
+            raise ValueError('Windows edition and full build must be supplied together')
+        if self.windows_edition is not None and self.client_version not in PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS:
+            raise ValueError('Windows profile requires a profile-capable Setup observer')
+        return self
 
 
 class SetupAssignmentRequestV1(ContractModelV1):

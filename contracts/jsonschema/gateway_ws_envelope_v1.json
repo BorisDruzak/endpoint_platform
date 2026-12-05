@@ -401,6 +401,20 @@
     "AgentResultV1": {
       "additionalProperties": false,
       "properties": {
+        "collection_elapsed_ms": {
+          "anyOf": [
+            {
+              "maximum": 3600000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Collection Elapsed Ms"
+        },
         "command_id": {
           "format": "uuid",
           "title": "Command Id",
@@ -2788,6 +2802,207 @@
           "if": {
             "properties": {
               "capability": {
+                "const": "https.head"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "target": {
+                    "maxLength": 253,
+                    "minLength": 1,
+                    "pattern": "^(?![\\s\\S]*://)[\\s\\S]*$",
+                    "title": "Target",
+                    "type": "string"
+                  },
+                  "timeout_ms": {
+                    "maximum": 5000,
+                    "minimum": 100,
+                    "title": "Timeout Ms",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "target",
+                  "timeout_ms"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "capability": {
+                "const": "peripheral.summary"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "audio",
+                      "camera",
+                      "display",
+                      "imaging",
+                      "usb"
+                    ],
+                    "title": "Kind",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "capability": {
+                "const": "network.service_path"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "destination_key": {
+                    "maxLength": 48,
+                    "minLength": 1,
+                    "pattern": "^[a-z][a-z0-9_-]*$",
+                    "title": "Destination Key",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "destination_key"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "capability": {
+                "const": "eventlog.metadata"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "lookback_minutes": {
+                    "maximum": 60,
+                    "minimum": 1,
+                    "title": "Lookback Minutes",
+                    "type": "integer"
+                  },
+                  "max_events": {
+                    "maximum": 32,
+                    "minimum": 1,
+                    "title": "Max Events",
+                    "type": "integer"
+                  },
+                  "profile": {
+                    "enum": [
+                      "system",
+                      "application",
+                      "print",
+                      "endpoint"
+                    ],
+                    "title": "Profile",
+                    "type": "string"
+                  },
+                  "severity": {
+                    "enum": [
+                      "error",
+                      "warning",
+                      "information"
+                    ],
+                    "title": "Severity",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile",
+                  "lookback_minutes",
+                  "severity",
+                  "max_events"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "capability": {
+                "const": "printer.queue.inspect"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "printer_name": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                    "title": "Printer Name",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "printer_name"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "capability": {
+                "const": "system.resource_series"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {},
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "capability": {
                 "const": "printer.cups.queue.configure"
               }
             }
@@ -2923,6 +3138,7 @@
                 "dns.resolve",
                 "network.ping",
                 "tcp.connect",
+                "network.service_path",
                 "route.get",
                 "adapter.list",
                 "system.service_status",
@@ -2934,13 +3150,18 @@
                 "printer.list",
                 "printer.status",
                 "printer.queue.summary",
+                "printer.queue.inspect",
                 "software.list",
                 "software.find",
                 "filesystem.free_space",
                 "filesystem.path_exists",
                 "filesystem.file_metadata",
                 "eventlog.query",
-                "eventlog.recent_errors"
+                "eventlog.recent_errors",
+                "https.head",
+                "peripheral.summary",
+                "eventlog.metadata",
+                "system.resource_series"
               ],
               "type": "string"
             },
