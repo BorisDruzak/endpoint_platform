@@ -12,6 +12,7 @@ from endpoint_contracts import AgentCommandV1, AgentResultV1
 from endpoint_contracts.network_primitives import (
     DnsResolveParametersV1,
     DnsResolveResultV1,
+    HttpsHeadParametersV1,
     NetworkPingParametersV1,
     NetworkPingResultV1,
     TcpConnectParametersV1,
@@ -20,6 +21,7 @@ from endpoint_contracts.network_primitives import (
 from endpoint_contracts.network_service_path import NetworkServicePathParametersV1
 
 from .handlers import ping_host, resolve_dns, tcp_connect
+from .https_probe import https_head
 from .policy import AgentNetworkProbePolicy, NetworkProbeDenied
 from .service_path import probe_service_path
 
@@ -31,6 +33,7 @@ _NETWORK_COMMANDS: dict[
     "dns.resolve": ("dns_resolve_parameters_v1", DnsResolveParametersV1, resolve_dns),
     "network.ping": ("network_ping_parameters_v1", NetworkPingParametersV1, ping_host),
     "tcp.connect": ("tcp_connect_parameters_v1", TcpConnectParametersV1, tcp_connect),
+    "https.head": ("https_head_parameters_v1", HttpsHeadParametersV1, https_head),
     "network.service_path": ("network_service_path_parameters_v1", NetworkServicePathParametersV1, probe_service_path),
 }
 
@@ -54,6 +57,7 @@ def execute_network_agent_command(
         "dns.resolve": dns_handler,
         "network.ping": ping_handler,
         "tcp.connect": tcp_handler,
+        "https.head": lambda parameters: https_head(parameters, policy=policy),
     }
     try:
         parameters = parameters_type.model_validate(

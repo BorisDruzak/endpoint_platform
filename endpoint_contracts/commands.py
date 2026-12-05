@@ -15,6 +15,8 @@ from .json_types import (
     BoundedJsonValueV1,
     validate_bounded_json,
 )
+from .network_primitives import HttpsHeadParametersV1
+from .peripheral_primitives import PeripheralSummaryParametersV1
 
 CommandStatusV1 = Literal[
     "queued",
@@ -38,7 +40,14 @@ LegacyAgentCapabilityV1 = Literal[
     "context.inventory.collect",
     "context.session.collect",
 ]
-AgentCapabilityV1 = LegacyAgentCapabilityV1 | ModuleCapabilityNameV1 | CupsCapabilityV1
+AgentDiagnosticCapabilityV1 = Literal["https.head", "peripheral.summary"]
+AGENT_DIAGNOSTIC_PARAMETERS = {
+    "https.head": ("https_head_parameters_v1", HttpsHeadParametersV1),
+    "peripheral.summary": ("peripheral_summary_parameters_v1", PeripheralSummaryParametersV1),
+}
+AgentCapabilityV1 = (
+    LegacyAgentCapabilityV1 | ModuleCapabilityNameV1 | CupsCapabilityV1 | AgentDiagnosticCapabilityV1
+)
 
 
 class CommandCorrelationV1(ContractModelV1):
@@ -89,6 +98,11 @@ class AgentCommandV1(ContractModelV1):
             validate_module_capability_parameters(self.capability, self.parameters)
         if self.capability in CUPS_ACTION_PARAMETERS:
             CUPS_ACTION_PARAMETERS[self.capability].model_validate(self.parameters)
+        if self.capability in AGENT_DIAGNOSTIC_PARAMETERS:
+            if "schema_version" in self.parameters:
+                raise ValueError("Gateway diagnostic parameters cannot include a schema version")
+            schema_version, parameters = AGENT_DIAGNOSTIC_PARAMETERS[self.capability]
+            parameters.model_validate({**self.parameters, "schema_version": schema_version})
         return self
 
 

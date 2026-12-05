@@ -60,3 +60,16 @@ def test_compatibility_hello_reports_only_fixed_read_only_capabilities() -> None
 
     assert {"route.get", "adapter.list", "system.service_status"} <= set(capabilities)
     assert not any("shell" in capability or "exec" in capability for capability in capabilities)
+
+
+@pytest.mark.parametrize(("capability", "parameters", "forbidden"), [
+    ("https.head", {"target": "helpdesk.example.test", "timeout_ms": 1000}, {"port": 8443}),
+    ("peripheral.summary", {"kind": "display"}, {"include_serial": True}),
+])
+def test_alt_announces_catalog_diagnostics_and_validates_their_input(
+    capability: str, parameters: dict[str, object], forbidden: dict[str, object],
+) -> None:
+    assert capability in compatibility_agent_hello("linux_amd64").capabilities
+    assert GatewayCommandV1.model_validate(_gateway_command(capability, parameters)).capability == capability
+    with pytest.raises(ValidationError):
+        GatewayCommandV1.model_validate(_gateway_command(capability, {**parameters, **forbidden}))

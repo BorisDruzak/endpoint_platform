@@ -22,6 +22,13 @@ is 45 seconds for context, 10 for DNS, 25 for TCP, 35 for ping, 23 for service
 path, and 12 for other read-only commands. Timeout and cancellation terminate
 the owned process tree.
 
+The ALT runtime advertises the catalog probes `https.head` and
+`peripheral.summary` using the existing Gateway diagnostic command schemas.
+`primitives/network/https_probe.py` checks the allowed DNS name and resolved
+private address, verifies TLS and reads the status from a fixed `HEAD /` request.
+`primitives/peripheral.py` reports bounded counts for one class from local
+sysfs and returns an unavailable result if the source cannot be read.
+
 `primitives/system_process/handlers.py` scans process IDs and names before
 reading metrics for up to 20 exact case-insensitive matches. A complete scan
 can confirm absence. An unreadable name leaves the count as a lower bound and
