@@ -22,16 +22,28 @@ reported after an OTA to a newer Core.
 
 ### Windows native servicing tests in the hosted CI runner
 
-Open. The Windows job for diagnostics Core 3.2.301 failed 12 cases in
-the native Support Access servicing-recovery test. The same 12 cases failed in
-the preceding diagnostics Core 3.2.299 run. The targeted test passed all 14
-cases on the operator's Windows host. The 3.2.301 package passed the isolated
-Windows OTA and its post-restart handshake. The exact Core build does not
-contain the native Support Access servicing modules. The cause of the
-hosted-runner difference is unconfirmed. Verify the durable evidence fixture
-and host boundary in the Windows runner before changing servicing behavior.
+The 3.2.301 Windows job failed the same 12 native Support Access
+servicing-recovery cases on its first and second hosted runs. The fixture
+exercised the workstation fallback and inherited the operating system product
+type from the Windows Server runner. Overriding the product type to Server
+locally reproduced the same 12 failures. The test-only correction supplies
+the workstation product type and all 14 cases pass under the same simulation.
+The 3.2.301 signed Core passed its isolated OTA and post-restart handshake.
+Hosted verification of the corrected fixture is pending.
 [Windows 3.2.299 CI](https://github.com/BorisDruzak/endpoint_platform/actions/runs/47539934313/job/145735689278)
 [Windows 3.2.301 CI](https://github.com/BorisDruzak/endpoint_platform/actions/runs/47542016808/job/145742175583)
+
+### Provider and Linux runtime tests reach the hosted timeout
+
+Open. Both the Windows Core 3.2.301 and ALT Core 3.2.302 workflows twice
+reached the Linux suite's configured 20-minute limit and ended with exit 137.
+The thread dump includes idle Linux sensor threads. It does not establish which
+test is blocking. Both signed builds completed the six workstation checks and
+reported the local diagnostic preflight while their Lab links were down.
+Reproduce the full ordered Linux suite with test names and durations enabled
+before changing the timeout or classifying the failure.
+[Windows Core CI](https://github.com/BorisDruzak/endpoint_platform/actions/runs/47542016808)
+[ALT Core CI](https://github.com/BorisDruzak/endpoint_platform/actions/runs/47542201975)
 
 All 20 product acceptance criteria have passed in Lab or their previously
 documented environments. The final check covered recovery after error 109.
