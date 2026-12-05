@@ -153,7 +153,8 @@ def test_migration_history_has_exactly_one_head() -> None:
         _alembic_config("postgresql+asyncpg://unused@127.0.0.1/unused")
     )
 
-    assert script.get_heads() == ["0057_stability_cups_merge"]
+    assert script.get_heads() == ["0058_core_diagnostic_steps"]
+    assert script.get_revision("0058_core_diagnostic_steps").down_revision == "0057_stability_cups_merge"
     merged = script.get_revision("0057_stability_cups_merge")
     assert merged.is_merge_point
     assert merged.down_revision == ("0056_context_collection_history", "0040_cups_operations")
@@ -190,7 +191,7 @@ def test_stability_cups_merge_preserves_existing_rows(empty_database_url: str, s
 
     command.upgrade(config, "head")
     revisions = "SELECT version_num FROM alembic_version"
-    assert [row["version_num"] for row in asyncio.run(_fetch(plain_url, revisions))] == ["0057_stability_cups_merge"]
+    assert [row["version_num"] for row in asyncio.run(_fetch(plain_url, revisions))] == ["0058_core_diagnostic_steps"]
     assert asyncio.run(_fetch(plain_url, "SELECT id FROM devices"))[0]["id"] == device_id
     index_query = "SELECT to_regclass('ix_context_collections_device_profile_requested') AS history_index"
     assert asyncio.run(_fetch(plain_url, index_query))[0]["history_index"] is not None
@@ -202,7 +203,7 @@ def test_stability_cups_merge_preserves_existing_rows(empty_database_url: str, s
         "0056_context_collection_history", "0040_cups_operations",
     }
     command.upgrade(config, "head")
-    assert [row["version_num"] for row in asyncio.run(_fetch(plain_url, revisions))] == ["0057_stability_cups_merge"]
+    assert [row["version_num"] for row in asyncio.run(_fetch(plain_url, revisions))] == ["0058_core_diagnostic_steps"]
     assert asyncio.run(_fetch(plain_url, "SELECT action_result->>'job_id' AS job_id FROM endpoint_operations")) == results
 
 
@@ -701,11 +702,11 @@ def test_module_step_capability_repair_is_forward_only_and_complete() -> None:
     }
 
 
-def test_capability_platform_v2_migration_matches_canonical_registry() -> None:
+def test_workstation_step_migration_matches_canonical_registry() -> None:
     output = io.StringIO()
     config = Config(REPOSITORY_ROOT / "alembic.ini", output_buffer=output)
     config.set_main_option("sqlalchemy.url", "postgresql+asyncpg://unused@127.0.0.1/unused")
-    command.upgrade(config, "0027_context_observed_backfill:0028_capability_platform_v2", sql=True)
+    command.upgrade(config, "0057_stability_cups_merge:0058_core_diagnostic_steps", sql=True)
     rendered = " ".join(output.getvalue().split())
     assert "DROP CONSTRAINT ck_endpoint_operation_steps_capability" in rendered
     new_check = rendered.split("ADD CONSTRAINT ck_endpoint_operation_steps_capability CHECK ", 1)[1].split(";", 1)[0]
