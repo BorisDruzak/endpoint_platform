@@ -6,6 +6,33 @@ the verification needed for a fix. Label hypotheses and keep evidence and
 status current. Keep credentials, private keys and raw user telemetry out of
 this file.
 
+## Workstation diagnostics Core qualification on December 5, 2026
+
+### ALT launcher version in Gateway telemetry
+
+Open. Lab VM132 applied the signed ALT Core 3.2.302 OTA and reported a
+post-restart handshake. Gateway stored both agent and launcher version as
+3.2.302. The machine retained endpoint-agent and endpoint-agent-user-sensor
+3.2.296-alt6. The installed launcher still matched the RPM file digest.
+The Core runtime uses its own version when the launcher argument is absent.
+This fallback is consistent with the observation. Verify the child arguments on
+the installed ALT launcher before changing the version-reporting contract.
+An acceptance test should compare the unchanged RPM launcher with the versions
+reported after an OTA to a newer Core.
+
+### Windows native servicing tests in the hosted CI runner
+
+Open. The Windows job for diagnostics Core 3.2.301 failed 12 cases in
+the native Support Access servicing-recovery test. The same 12 cases failed in
+the preceding diagnostics Core 3.2.299 run. The targeted test passed all 14
+cases on the operator's Windows host. The 3.2.301 package passed the isolated
+Windows OTA and its post-restart handshake. The exact Core build does not
+contain the native Support Access servicing modules. The cause of the
+hosted-runner difference is unconfirmed. Verify the durable evidence fixture
+and host boundary in the Windows runner before changing servicing behavior.
+[Windows 3.2.299 CI](https://github.com/BorisDruzak/endpoint_platform/actions/runs/47539934313/job/145735689278)
+[Windows 3.2.301 CI](https://github.com/BorisDruzak/endpoint_platform/actions/runs/47542016808/job/145742175583)
+
 All 20 product acceptance criteria have passed in Lab or their previously
 documented environments. The final check covered recovery after error 109.
 VM535 reconnected on .205 with its original identity and single installation
