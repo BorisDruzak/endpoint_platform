@@ -40,11 +40,16 @@ fixture correction. Core 3.2.301 retains the original frozen source identity.
 
 Open. Both the Windows Core 3.2.301 and ALT Core 3.2.302 workflows twice
 reached the Linux suite's configured 20-minute limit and ended with exit 137.
-The thread dump includes idle Linux sensor threads. It does not establish which
-test is blocking. Both signed builds completed the six workstation checks and
-reported the local diagnostic preflight while their Lab links were down.
-Reproduce the full ordered Linux suite with test names and durations enabled
-before changing the timeout or classifying the failure.
+A staged Linux reproduction identified
+`test_default_runtime_wss_accepts_persisted_authoritative_device_id`. Gateway
+closed the session with 1011 before hello because the branch capability catalog
+referenced a missing `Settings.endpoint_diagnostic_extensions_enabled` field.
+The agent retried, which made the test wait until the workflow limit. The
+deployed provider 53c2cd6199 already defines the field. Porting the same
+fail-closed configuration to the qualification branch made all five WSS
+identity cases pass on Linux. Full CI on the corrected branch remains required.
+Both signed builds completed the six workstation checks and reported the local
+diagnostic preflight while their Lab links were down.
 [Windows Core CI](https://github.com/BorisDruzak/endpoint_platform/actions/runs/47542016808)
 [ALT Core CI](https://github.com/BorisDruzak/endpoint_platform/actions/runs/47542201975)
 
