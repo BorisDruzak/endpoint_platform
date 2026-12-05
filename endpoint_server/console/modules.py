@@ -263,6 +263,8 @@ async def console_module_capabilities(
 ) -> dict[str, object]:
     _require_platform(request)
     catalog = module_capability_catalog(
+        include_https_head=True,
+        include_peripheral_summary=True,
         include_service_path=request.app.state.settings.endpoint_network_service_path_enabled,
         include_diagnostic_extensions=request.app.state.settings.endpoint_diagnostic_extensions_enabled,
     ).model_dump(mode="json")

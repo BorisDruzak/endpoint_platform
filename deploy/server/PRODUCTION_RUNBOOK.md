@@ -361,6 +361,9 @@ None requires an automatic downgrade. Verify `/admin`, its hashed assets,
 session protection, and strict hostname/CA HTTPS from the workstation after
 the health check. Enable module execution feature flags only after a compatible
 test Agent, target policy, and actual lab operation have been verified.
+In the Console Module Workbench, confirm that the step editor offers
+`https.head` and `peripheral.summary`. Validate each recipe and accept its
+actual lab result on every declared platform before publishing.
 
 ### Release and artifact storage review
 
