@@ -136,10 +136,12 @@ class EndpointCapabilityAvailabilityV1(ContractModelV1):
         "dns.resolve",
         "network.ping",
         "tcp.connect",
+        "network.service_path",
         "route.get",
         "adapter.list",
         "system.service_status",
         "system.resource_snapshot",
+        "system.resource_series",
         "process.list",
         "process.find",
         "service.list",
@@ -147,6 +149,7 @@ class EndpointCapabilityAvailabilityV1(ContractModelV1):
         "printer.list",
         "printer.status",
         "printer.queue.summary",
+        "printer.queue.inspect",
         "software.list",
         "software.find",
         "filesystem.free_space",
@@ -154,6 +157,7 @@ class EndpointCapabilityAvailabilityV1(ContractModelV1):
         "filesystem.file_metadata",
         "eventlog.query",
         "eventlog.recent_errors",
+        "eventlog.metadata",
     ]
     available: StrictBool
     transport: Literal["gateway_wss"]
@@ -164,10 +168,12 @@ class EndpointCapabilityAvailabilityV1(ContractModelV1):
         "dns_resolve_parameters_v1",
         "network_ping_parameters_v1",
         "tcp_connect_parameters_v1",
+        "network_service_path_parameters_v1",
         "route_get_parameters_v1",
         "adapter_list_parameters_v1",
         "service_status_parameters_v1",
         "system_resource_snapshot_parameters_v1",
+        "system_resource_series_parameters_v1",
         "process_list_parameters_v1",
         "process_find_parameters_v1",
         "service_list_parameters_v1",
@@ -175,6 +181,7 @@ class EndpointCapabilityAvailabilityV1(ContractModelV1):
         "printer_list_parameters_v1",
         "printer_status_parameters_v1",
         "printer_queue_summary_parameters_v1",
+        "printer_queue_inspect_parameters_v1",
         "software_list_parameters_v1",
         "software_find_parameters_v1",
         "filesystem_free_space_parameters_v1",
@@ -182,6 +189,7 @@ class EndpointCapabilityAvailabilityV1(ContractModelV1):
         "filesystem_file_metadata_parameters_v1",
         "eventlog_query_parameters_v1",
         "eventlog_recent_errors_parameters_v1",
+        "eventlog_metadata_parameters_v1",
     ]
 
 

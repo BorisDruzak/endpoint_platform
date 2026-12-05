@@ -178,13 +178,16 @@ class Settings:
     trusted_proxy_cidrs: tuple[Network, ...] = ()
     endpoint_operations_api_enabled: bool = False
     endpoint_network_primitives_enabled: bool = False
+    endpoint_network_service_path_enabled: bool = False
     endpoint_read_only_primitives_enabled: bool = False
     endpoint_system_primitives_enabled: bool = False
     endpoint_process_primitives_enabled: bool = False
     endpoint_printer_primitives_enabled: bool = False
+    endpoint_peripheral_primitives_enabled: bool = False
     endpoint_software_primitives_enabled: bool = False
     endpoint_filesystem_primitives_enabled: bool = False
     endpoint_eventlog_primitives_enabled: bool = False
+    endpoint_diagnostic_extensions_enabled: bool = False
     endpoint_network_probe_allowed_cidrs: tuple[Network, ...] = ()
     endpoint_network_probe_allowed_suffixes: tuple[str, ...] = ()
     endpoint_module_platform_enabled: bool = False
@@ -318,6 +321,10 @@ class Settings:
             "ENDPOINT_NETWORK_PRIMITIVES_ENABLED",
             values.get("ENDPOINT_NETWORK_PRIMITIVES_ENABLED", ""),
         )
+        endpoint_network_service_path_enabled = _parse_optional_boolean(
+            "ENDPOINT_NETWORK_SERVICE_PATH_ENABLED",
+            values.get("ENDPOINT_NETWORK_SERVICE_PATH_ENABLED", ""),
+        )
         endpoint_read_only_primitives_enabled = _parse_optional_boolean(
             "ENDPOINT_READ_ONLY_PRIMITIVES_ENABLED",
             values.get("ENDPOINT_READ_ONLY_PRIMITIVES_ENABLED", ""),
@@ -334,6 +341,9 @@ class Settings:
             "ENDPOINT_PRINTER_PRIMITIVES_ENABLED",
             values.get("ENDPOINT_PRINTER_PRIMITIVES_ENABLED", ""),
         )
+        endpoint_peripheral_primitives_enabled = _parse_optional_boolean(
+            "ENDPOINT_PERIPHERAL_PRIMITIVES_ENABLED", values.get("ENDPOINT_PERIPHERAL_PRIMITIVES_ENABLED", ""),
+        )
         endpoint_software_primitives_enabled = _parse_optional_boolean(
             "ENDPOINT_SOFTWARE_PRIMITIVES_ENABLED",
             values.get("ENDPOINT_SOFTWARE_PRIMITIVES_ENABLED", ""),
@@ -345,6 +355,10 @@ class Settings:
         endpoint_eventlog_primitives_enabled = _parse_optional_boolean(
             "ENDPOINT_EVENTLOG_PRIMITIVES_ENABLED",
             values.get("ENDPOINT_EVENTLOG_PRIMITIVES_ENABLED", ""),
+        )
+        endpoint_diagnostic_extensions_enabled = _parse_optional_boolean(
+            "ENDPOINT_DIAGNOSTIC_EXTENSIONS_ENABLED",
+            values.get("ENDPOINT_DIAGNOSTIC_EXTENSIONS_ENABLED", ""),
         )
         endpoint_network_probe_allowed_cidrs = _parse_optional_network_probe_cidrs(
             "ENDPOINT_NETWORK_PROBE_ALLOWED_CIDRS",
@@ -411,13 +425,16 @@ class Settings:
             trusted_proxy_cidrs=trusted_proxy_cidrs,
             endpoint_operations_api_enabled=endpoint_operations_api_enabled,
             endpoint_network_primitives_enabled=endpoint_network_primitives_enabled,
+            endpoint_network_service_path_enabled=endpoint_network_service_path_enabled,
             endpoint_read_only_primitives_enabled=endpoint_read_only_primitives_enabled,
             endpoint_system_primitives_enabled=endpoint_system_primitives_enabled,
             endpoint_process_primitives_enabled=endpoint_process_primitives_enabled,
             endpoint_printer_primitives_enabled=endpoint_printer_primitives_enabled,
+            endpoint_peripheral_primitives_enabled=endpoint_peripheral_primitives_enabled,
             endpoint_software_primitives_enabled=endpoint_software_primitives_enabled,
             endpoint_filesystem_primitives_enabled=endpoint_filesystem_primitives_enabled,
             endpoint_eventlog_primitives_enabled=endpoint_eventlog_primitives_enabled,
+            endpoint_diagnostic_extensions_enabled=endpoint_diagnostic_extensions_enabled,
             endpoint_network_probe_allowed_cidrs=endpoint_network_probe_allowed_cidrs,
             endpoint_network_probe_allowed_suffixes=endpoint_network_probe_allowed_suffixes,
             endpoint_module_platform_enabled=endpoint_module_platform_enabled,

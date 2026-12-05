@@ -93,6 +93,16 @@ def _alembic_config(database_url: str) -> Config:
 
 @pytest.fixture(scope="module")
 def update_migration_database_urls() -> Iterator[tuple[str, str]]:
+    yield from _update_migration_database_urls()
+
+
+@pytest.fixture
+def isolated_update_migration_database_urls() -> Iterator[tuple[str, str]]:
+    """Use a fresh database for a historical migration round trip."""
+    yield from _update_migration_database_urls()
+
+
+def _update_migration_database_urls() -> Iterator[tuple[str, str]]:
     admin_url = os.environ.get("ENDPOINT_TEST_POSTGRES_URL")
     if not admin_url:
         pytest.skip(

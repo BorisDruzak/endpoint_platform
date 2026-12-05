@@ -11,6 +11,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endpoint_contracts import AgentResultV1, DeviceContextEnvelopeV1, validate_context_result_item
+from endpoint_contracts.context import DeviceContextSessionV1
 from endpoint_server.db.models import Command, CommandResult
 
 from .canonicalize import canonicalize_baseline, canonicalize_inventory, canonicalize_network, canonicalize_session
@@ -114,6 +115,7 @@ async def _advance_current_pointer(
     *,
     updated_at: datetime,
     lock_held: bool = False,
+    session_observation: DeviceContextSessionV1 | None = None,
 ) -> None:
     """Advance a device/profile pointer only for a strictly newer observation.
 
@@ -143,6 +145,7 @@ async def _advance_current_pointer(
                 snapshot_id=snapshot.id,
                 updated_at=updated_at,
                 last_observed_at=updated_at,
+                last_projection=session_observation.model_dump(mode="json") if session_observation else None,
             )
         )
         return
@@ -164,6 +167,16 @@ async def _advance_current_pointer(
         # SQLite drops tzinfo for DateTime(timezone=True); PostgreSQL preserves
         # it. Context snapshots are validated as UTC before persistence.
         current_collected_at = current_collected_at.replace(tzinfo=UTC)
+    if session_observation is not None:
+        latest_collected_at = current_collected_at
+        if current.last_projection is not None:
+            try:
+                latest = DeviceContextSessionV1.model_validate(current.last_projection)
+                latest_collected_at = max(latest_collected_at, latest.collected_at)
+            except ValidationError:
+                pass
+        if session_observation.collected_at > latest_collected_at:
+            current.last_projection = session_observation.model_dump(mode="json")
     candidate_at = snapshot.collected_at
     if candidate_at.tzinfo is None:
         candidate_at = candidate_at.replace(tzinfo=UTC)
@@ -257,6 +270,14 @@ async def _ingest_locked_context_result(
     collection.status = "validated"
     collection.validated_at = observed_at
     projection = envelope.model_dump(mode="json")
+    session_observation = None
+    if profile == "session_v1":
+        # Preserve confirmation of the session state across deduplication
+        # without copying the user login into the diagnostic projection.
+        session_observation = DeviceContextSessionV1.model_validate({
+            **projection,
+            "sections": {**projection["sections"], "current_user_login": None},
+        })
     snapshot_hash = _snapshot_semantic_hash(profile, projection)
     latest_snapshot: ContextSnapshot | None = None
     if snapshot_hash is not None:
@@ -277,6 +298,7 @@ async def _ingest_locked_context_result(
         if latest_snapshot is not None and latest_snapshot.semantic_hash == snapshot_hash:
             await _advance_current_pointer(
                 session, latest_snapshot, updated_at=observed_at, lock_held=True,
+                session_observation=session_observation,
             )
             collection.status = "completed"
             collection.completed_at = observed_at
@@ -306,6 +328,7 @@ async def _ingest_locked_context_result(
         snapshot,
         updated_at=observed_at,
         lock_held=snapshot_hash is not None,
+        session_observation=session_observation,
     )
     collection.status = "completed"
     collection.completed_at = observed_at

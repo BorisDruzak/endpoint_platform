@@ -9,6 +9,7 @@ from alembic import command
 import pytest
 from sqlalchemy import select, delete
 
+from endpoint_contracts.setup_qualification import NATIVE_QUALIFICATION_EVIDENCE, SUPPORT_QUALIFICATION_EVIDENCE
 from endpoint_server.db.session import AsyncSessionProvider
 from endpoint_server.db.models import EnrollmentCampaign, WindowsSetupRelease, AuditEvent, Device
 from endpoint_server.enrollment.default_campaign import include_windows_release, lock_campaign_set
@@ -144,13 +145,15 @@ async def qualify_candidate(url, meta, file, *, fault=None):
                 status='recovery_required' if fault == 'recovery_required' else 'applied', reason='Native fixture',
                 assigned_at=qualified_at-timedelta(minutes=10), started_at=qualified_at-timedelta(minutes=8),
                 finished_at=qualified_at-timedelta(minutes=2), updated_at=qualified_at, attempt_id=uuid4(),
-                source_foundation_version='3.2.156')
+                source_foundation_version='3.2.156', source_core_version='3.2.156',
+                source_msi_sha256='1' * 64, windows_edition='Professional', windows_build='19045.6456')
             session.add(job)
             await session.flush()
             qualification = SetupFleetQualification(id=uuid4(), release_id=target.id, sha256=target.sha256,
-                source_foundation=job.source_foundation_version, evidence_assignment_id=job.id,
-                qualified_by='fixture', qualified_at=qualified_at, expires_at=qualified_at+timedelta(days=30),
-                evidence_code='native0_sensor_source_verified')
+                source_foundation=job.source_foundation_version, source_core='3.2.156',
+                source_msi_sha256='1' * 64, windows_edition='Professional', windows_build='19045.6456',
+                evidence_assignment_id=job.id, qualified_by='fixture', qualified_at=qualified_at,
+                expires_at=qualified_at+timedelta(days=30), evidence_code=NATIVE_QUALIFICATION_EVIDENCE)
             session.add(qualification)
             await session.commit()
             return qualification.id
@@ -359,4 +362,103 @@ def test_exact_qualification_and_stored_artifact_required_before_visibility(publ
                 assert meta.version not in campaign_row.policy['allowed_installer_releases']
         finally:
             await provider.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(('field', 'value'), [
+    ('source_core_version', '3.2.157'), ('source_msi_sha256', '2' * 64),
+    ('windows_edition', 'Enterprise'), ('windows_build', '19045.7000'),
+])
+def test_promotion_rejects_mismatched_exact_assignment_source(publication_url, tmp_path, field, value):
+    from tools.register_windows_setup_release import preview_promotion
+
+    async def run():
+        cid = await fresh_campaign(publication_url)
+        meta, file = candidate_artifact(tmp_path)
+        store = tmp_path / 'store'
+        store.mkdir()
+        args = dict(database_url=publication_url, artifact_root=store, default_campaign_id=cid)
+        candidate = await register_release(meta, file, **args, candidate_only=True, include_in_auto_campaign=False)
+        qualification_id = await qualify_candidate(publication_url, meta, file)
+        provider = AsyncSessionProvider(publication_url)
+        try:
+            async with provider() as session:
+                qualification = await session.get(SetupFleetQualification, qualification_id)
+                assignment = await session.get(SetupAssignment, qualification.evidence_assignment_id)
+                setattr(assignment, field, value)
+                await session.commit()
+            with pytest.raises(ValueError, match='active qualification for this exact Setup'):
+                await preview_promotion(meta, **args, qualification_id=qualification_id)
+            with pytest.raises(ValueError, match='active qualification for this exact Setup'):
+                await register_release(meta, file, **args, promotion_qualification_id=qualification_id)
+            async with provider() as session:
+                assert not (await session.get(WindowsSetupRelease, candidate.id)).download_published
+                campaign = await session.get(EnrollmentCampaign, cid)
+                assert meta.version not in campaign.policy['allowed_installer_releases']
+        finally:
+            await provider.close()
+
+    asyncio.run(run())
+
+
+def test_setup_revision_requires_exact_support_backed_qualification(publication_url, tmp_path):
+    async def run():
+        await fresh_campaign(publication_url)
+        meta, file = artifact(tmp_path, '3.2.290-setup.5')
+        meta = meta.model_copy(update={
+            'agent_version': '3.2.290', 'product_code': '{12345678-1234-1234-1234-123456789ABC}',
+        })
+        store = tmp_path / 'store'
+        store.mkdir()
+        args = dict(database_url=publication_url, artifact_root=store, include_in_auto_campaign=False)
+        with pytest.raises(ValueError, match='Register this Setup as a hidden candidate first'):
+            await register_release(meta, file, **args)
+        candidate = await register_release(meta, file, **args, candidate_only=True)
+        with pytest.raises(ValueError, match='active native Setup qualification'):
+            await register_release(meta, file, **args)
+
+        now = datetime.now(UTC)
+        provider = AsyncSessionProvider(publication_url)
+        try:
+            async with provider() as session:
+                device = Device(id=uuid4(), device_identifier=uuid4().hex)
+                target = SetupRelease(
+                    id=uuid4(), release_identifier=uuid4().hex, version=meta.agent_version,
+                    artifact_name=meta.filename, sha256=meta.setup_sha256, size=file.stat().st_size,
+                    source_revision=meta.msi_source_commit, msi_sha256=meta.msi_sha256,
+                    tray_sha256='d' * 64, sensor_sha256='e' * 64,
+                )
+                session.add_all((device, target))
+                await session.flush()
+                job = SetupAssignment(
+                    id=uuid4(), release_id=target.id, device_id=device.id, status='applied',
+                    reason='Native fixture', assigned_at=now-timedelta(minutes=10),
+                    started_at=now-timedelta(minutes=8), finished_at=now-timedelta(minutes=2),
+                    updated_at=now, attempt_id=uuid4(), source_foundation_version='3.2.277',
+                    source_core_version='3.2.277', source_msi_sha256='1' * 64,
+                    windows_edition='Professional', windows_build='19045.6456',
+                )
+                session.add(job)
+                await session.flush()
+                qualification_id = uuid4()
+                session.add(SetupFleetQualification(
+                    id=qualification_id, release_id=target.id, sha256=target.sha256,
+                    source_foundation='3.2.277', source_core='3.2.277', source_msi_sha256='1' * 64,
+                    windows_edition='Professional', windows_build='19045.6456', evidence_assignment_id=job.id,
+                    qualified_by='fixture', qualified_at=now, expires_at=now+timedelta(days=30),
+                    evidence_code=NATIVE_QUALIFICATION_EVIDENCE,
+                ))
+                await session.commit()
+            with pytest.raises(ValueError, match='active qualification for this exact Setup'):
+                await register_release(meta, file, **args, promotion_qualification_id=qualification_id)
+            async with provider() as session:
+                assert not (await session.get(WindowsSetupRelease, candidate.id)).download_published
+                qualification = await session.get(SetupFleetQualification, qualification_id)
+                qualification.evidence_code = SUPPORT_QUALIFICATION_EVIDENCE
+                await session.commit()
+            published = await register_release(meta, file, **args, promotion_qualification_id=qualification_id)
+            assert published.id == candidate.id and published.download_published
+        finally:
+            await provider.close()
+
     asyncio.run(run())

@@ -117,6 +117,7 @@
             "dns.resolve",
             "network.ping",
             "tcp.connect",
+            "network.service_path",
             "route.get",
             "adapter.list",
             "system.service_status",
@@ -128,13 +129,18 @@
             "printer.list",
             "printer.status",
             "printer.queue.summary",
+            "printer.queue.inspect",
             "software.list",
             "software.find",
             "filesystem.free_space",
             "filesystem.path_exists",
             "filesystem.file_metadata",
             "eventlog.query",
-            "eventlog.recent_errors"
+            "eventlog.recent_errors",
+            "https.head",
+            "peripheral.summary",
+            "eventlog.metadata",
+            "system.resource_series"
           ],
           "title": "Capability",
           "type": "string"
@@ -173,13 +179,16 @@
         "feature_flag": {
           "enum": [
             "endpoint_network_primitives_enabled",
+            "endpoint_network_service_path_enabled",
             "endpoint_read_only_primitives_enabled",
             "endpoint_system_primitives_enabled",
             "endpoint_process_primitives_enabled",
             "endpoint_printer_primitives_enabled",
+            "endpoint_peripheral_primitives_enabled",
             "endpoint_software_primitives_enabled",
             "endpoint_filesystem_primitives_enabled",
-            "endpoint_eventlog_primitives_enabled"
+            "endpoint_eventlog_primitives_enabled",
+            "endpoint_diagnostic_extensions_enabled"
           ],
           "title": "Feature Flag",
           "type": "string"

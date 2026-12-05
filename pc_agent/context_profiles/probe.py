@@ -325,7 +325,7 @@ class SystemProbe:
         try:
             output = self.run(command, 2.0, 8192)
         except (OSError, ValueError, TimeoutError):
-            return {}
+            return _windows_session_from_wts()
         for line in output.splitlines():
             fields = line.lstrip("> ").split()
             if not fields or fields[0].upper() in {"USERNAME", "USER"}:
@@ -373,6 +373,39 @@ class SystemProbe:
         return output.decode("utf-8", errors="replace")
 
 
+def _windows_session_from_wts() -> dict[str, object]:
+    # quser returns a nonzero exit code both for an empty session list and for
+    # permission errors. Only a successful native enumeration confirms absence.
+    try:
+        import win32ts
+        from pywintypes import error as WindowsError
+    except ImportError:
+        return {}
+    try:
+        server = win32ts.WTS_CURRENT_SERVER_HANDLE
+        sessions = win32ts.WTSEnumerateSessions(server)
+        if len(sessions) > 256:
+            return {}
+        states = {win32ts.WTSActive, win32ts.WTSDisconnected}
+        incomplete = False
+        for session in sessions:
+            identifier = session["SessionId"]
+            if identifier <= 0 or session["State"] not in states:
+                continue
+            try:
+                login = win32ts.WTSQuerySessionInformation(server, identifier, win32ts.WTSUserName)
+            except (OSError, WindowsError):
+                incomplete = True
+                continue
+            if login:
+                return {"current_user_login": login[:256], "interactive_session_present": True}
+    except (OSError, WindowsError):
+        return {}
+    if incomplete:
+        return {}
+    return {"current_user_login": None, "interactive_session_present": False}
+
+
 async def _server_http_status(port: int, path: str, *, tls: ssl.SSLContext | None = None) -> int:
     timeout = aiohttp.ClientTimeout(total=_HTTP_PROBE_TIMEOUT)
     scheme = "https" if tls is not None else "http"
@@ -398,6 +431,7 @@ def _bounded_limit(max_bytes: int) -> int:
 def _execute_bounded_command(
     command: tuple[str, ...], timeout_seconds: float, limit: int, *,
     check_exit: bool = False,
+    permission_denied_markers: tuple[bytes, ...] = (),
     env: dict[str, str] | None = None,
 ) -> bytes:
     """Run a system command without materializing unbounded pipe streams."""
@@ -454,6 +488,8 @@ def _execute_bounded_command(
         if stdout.full.is_set() or stderr.full.is_set():
             raise ValueError("fixed command output exceeds bound")
         if process.returncode != 0:
+            if any(marker in stderr.output for marker in permission_denied_markers):
+                raise PermissionError("fixed command access denied")
             raise OSError("fixed command failed")
         return bytes(stdout.output)
     return (bytes(stdout.output) + bytes(stderr.output))[:limit]

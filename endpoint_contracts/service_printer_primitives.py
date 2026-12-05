@@ -119,3 +119,42 @@ class PrinterQueueSummaryResultV1(ContractModelV1):
         if self.status == "failed" and self.error_code is None:
             raise ValueError("failed queue summary requires an error code")
         return self
+
+
+class PrinterQueueInspectParametersV1(ContractModelV1):
+    schema_version: Literal["printer_queue_inspect_parameters_v1"]
+    printer_name: PrinterNameV1
+
+
+class PrinterQueueInspectResultV1(ContractModelV1):
+    schema_version: Literal["printer_queue_inspect_result_v1"]
+    printer_name: PrinterNameV1
+    source: Literal["windows_spooler", "cups_ipp", "unsupported"]
+    queue_exists: StrictBool | None = None
+    state: Literal["ready", "paused", "offline", "error", "unknown", "not_found"]
+    queued_count: Annotated[int, Field(strict=True, ge=0, le=128)] | None = None
+    held_count: Annotated[int, Field(strict=True, ge=0, le=128)] | None = None
+    oldest_job_age_seconds: Annotated[int, Field(strict=True, ge=0, le=31536000)] | None = None
+    completeness: Literal["complete", "truncated", "unavailable"]
+    status: Literal["succeeded", "failed"]
+    error_code: Literal[
+        "print_service_unavailable", "printer_queue_unsupported", "printer_queue_access_denied",
+        "printer_queue_timed_out", "printer_queue_inspect_failed",
+    ] | None = None
+    collected_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def validate_queue(self) -> "PrinterQueueInspectResultV1":
+        unavailable = self.completeness == "unavailable"
+        if unavailable != (self.status == "failed") or unavailable != (self.error_code is not None):
+            raise ValueError("queue status and completeness must match the source outcome")
+        counters = (self.queued_count, self.held_count)
+        if self.queue_exists is True and (unavailable or None in counters or self.state == "not_found"):
+            raise ValueError("observed queue requires its metadata counters")
+        if self.queue_exists is not True and (any(value is not None for value in counters) or self.oldest_job_age_seconds is not None):
+            raise ValueError("an unobserved queue must not contain workload claims")
+        if (self.queue_exists is None) != unavailable or (self.queue_exists is False) != (self.state == "not_found"):
+            raise ValueError("queue existence must match the observed state")
+        if self.completeness == "truncated" and (not self.queue_exists or self.oldest_job_age_seconds is not None):
+            raise ValueError("a truncated queue can only report lower-bound counts")
+        return self

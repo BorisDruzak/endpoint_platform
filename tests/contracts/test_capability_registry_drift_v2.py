@@ -29,14 +29,14 @@ def test_executable_registry_matches_runtime_and_model_check() -> None:
     for capability, (_, parameter_type, _) in command_bindings.items():
         assert parameter_type is MODULE_CAPABILITY_REGISTRY[capability].parameter_model
     for platform in ("linux_amd64", "windows_amd64"):
-        advertised = set(compatibility_agent_hello(platform=platform).capabilities)
+        advertised = set(compatibility_agent_hello(platform=platform, service_path_configured=True).capabilities)
         expected = {name for name, descriptor in MODULE_CAPABILITY_REGISTRY.items() if platform in descriptor.metadata.platforms}
         assert expected <= advertised
         assert not (catalog - expected) & advertised
 
 
 def test_latest_migration_installs_every_executable_capability() -> None:
-    migration = importlib.import_module("endpoint_server.db.migrations.versions.0028_capability_platform_v2")
+    migration = importlib.import_module("endpoint_server.db.migrations.versions.0061_workstation_diagnostic_steps")
     assert set(migration.CAPABILITY_NAMES) == set(MODULE_CAPABILITY_REGISTRY)
 
 

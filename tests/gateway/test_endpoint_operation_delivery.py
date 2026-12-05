@@ -35,6 +35,7 @@ from endpoint_server.db.models import (
     ModuleDefinition,
     ModuleOperationStep,
     ModuleVersion,
+    OperationEvidence,
     ServiceClient,
 )
 from endpoint_server.gateway.command_service import (
@@ -45,6 +46,7 @@ from endpoint_server.gateway.command_service import (
 )
 from endpoint_server.gateway.presence_service import GatewayPresence, PresenceService
 from endpoint_server.main import create_app
+from endpoint_server.operations.diagnostics import _project_step_observation, project_module_delivery
 from endpoint_server.operations.projection import project_diagnostic_result
 from endpoint_server.operations.service import create_operation_outcome
 from endpoint_server.modules.operation_service import create_module_parent_operation
@@ -108,9 +110,11 @@ async def _seed_module_operation(
     device_id: UUID,
     version_state: str = "published",
     execution_mode: str = "published",
+    recipe: EndpointRecipeModuleSpecV1 | None = None,
+    inputs: dict[str, object] | None = None,
     before_commit=None,
 ) -> EndpointOperation:
-    recipe = EndpointRecipeModuleSpecV1.model_validate(
+    recipe = recipe or EndpointRecipeModuleSpecV1.model_validate(
         {
             "schema_version": "endpoint_recipe_module_v1",
             "module_key": f"network.dnsping{uuid4().hex}",
@@ -168,7 +172,7 @@ async def _seed_module_operation(
             device_id=device_id,
             module_key=recipe.module_key,
             version="1.0.0",
-            inputs={"target": "probe.example.test"},
+            inputs=inputs if inputs is not None else {"target": "probe.example.test"},
             idempotency_key=f"module-operation-{uuid4().hex}",
             network_policy=NetworkTargetPolicyV1.from_values(
                 allowed_suffixes=(".example.test",),
@@ -638,6 +642,26 @@ async def test_module_child_ack_and_result_advance_the_next_typed_step(
     )
     first_payload = first[0].payload
     acknowledged_at = datetime.now(UTC)
+    async def trace():
+        async with session_provider() as session:
+            op = await session.get(EndpointOperation, operation.id)
+            children = list(await session.scalars(
+                select(ModuleOperationStep).where(ModuleOperationStep.operation_id == op.id)
+                .order_by(ModuleOperationStep.sequence)
+            ))
+            return await project_module_delivery(session, op, children)
+
+    ack = AgentCommandAckV1(
+        schema_version="agent_command_ack_v1",
+        command_id=first_payload.command_id,
+        device_id=device.id,
+        status="acknowledged",
+        acknowledged_at=acknowledged_at,
+    )
+    await CommandService(session_provider).record_ack(
+        device_id=device.id, session_id=presence.session_id, acknowledgement=ack,
+    )
+    first_trace = await trace()
     await CommandService(session_provider).record_ack(
         device_id=device.id,
         session_id=presence.session_id,
@@ -649,6 +673,15 @@ async def test_module_child_ack_and_result_advance_the_next_typed_step(
             acknowledged_at=acknowledged_at,
         ),
     )
+    running_trace = await trace()
+    assert running_trace.state == "running"
+    assert running_trace.last_transition_at > first_trace.last_transition_at
+    assert running_trace.steps[0].last_transition_at == running_trace.last_transition_at
+    await CommandService(session_provider).record_ack(
+        device_id=device.id, session_id=presence.session_id, acknowledgement=ack,
+    )
+    replay_trace = await trace()
+    assert replay_trace.last_transition_at == running_trace.last_transition_at
     dns_result = DnsResolveResultV1(
         schema_version="dns_resolve_result_v1",
         target="probe.example.test",
@@ -659,20 +692,35 @@ async def test_module_child_ack_and_result_advance_the_next_typed_step(
         error_code=None,
         collected_at=acknowledged_at,
     )
-    await CommandService(session_provider).record_result(
+    measured_result = AgentResultV1(
+        schema_version="agent_result_v1",
+        command_id=first_payload.command_id,
         device_id=device.id,
-        device_instance_id=presence.device_instance_id,
-        session_id=presence.session_id,
-        result_sequence=1,
-        result=AgentResultV1(
-            schema_version="agent_result_v1",
-            command_id=first_payload.command_id,
-            device_id=device.id,
-            status="succeeded",
-            result_items=[dns_result.model_dump(mode="json")],
-            completed_at=acknowledged_at,
-        ),
+        status="succeeded",
+        result_items=[dns_result.model_dump(mode="json")],
+        completed_at=acknowledged_at,
+        collection_elapsed_ms=175,
     )
+    for outcome in (measured_result, measured_result.model_copy(update={"collection_elapsed_ms": None})):
+        await CommandService(session_provider).record_result(
+            device_id=device.id,
+            device_instance_id=presence.device_instance_id,
+            session_id=presence.session_id,
+            result_sequence=1,
+            result=outcome,
+            durable_replay=True,
+        )
+    collected_trace = await trace()
+    assert collected_trace.steps[0].execution == "finished"
+    assert collected_trace.steps[0].gateway_elapsed_ms is not None
+    assert collected_trace.steps[0].collection_elapsed_ms == 175
+    assert "collection_elapsed_ms" not in collected_trace.steps[1].model_dump(mode="json")
+    observation = collected_trace.steps[0].observation
+    assert observation is not None
+    assert observation.collected_at == acknowledged_at
+    assert observation.source == "endpoint_agent"
+    assert observation.outcome == "negative"
+    assert observation.completeness == "complete"
     assert await CommandService(session_provider).scheduled_pending_devices({
         device.id: frozenset({"network.ping"}),
     }) == (device.id,)
@@ -718,20 +766,23 @@ async def test_module_child_ack_and_result_advance_the_next_typed_step(
         error_code=None,
         collected_at=acknowledged_at,
     )
-    await CommandService(session_provider).record_result(
+    legacy_result = AgentResultV1(
+        schema_version="agent_result_v1",
+        command_id=second_payload.command_id,
         device_id=device.id,
-        device_instance_id=presence.device_instance_id,
-        session_id=presence.session_id,
-        result_sequence=2,
-        result=AgentResultV1(
-            schema_version="agent_result_v1",
-            command_id=second_payload.command_id,
-            device_id=device.id,
-            status="succeeded",
-            result_items=[ping_result.model_dump(mode="json")],
-            completed_at=acknowledged_at,
-        ),
+        status="succeeded",
+        result_items=[ping_result.model_dump(mode="json")],
+        completed_at=acknowledged_at,
     )
+    for outcome in (legacy_result, legacy_result.model_copy(update={"collection_elapsed_ms": 90})):
+        await CommandService(session_provider).record_result(
+            device_id=device.id,
+            device_instance_id=presence.device_instance_id,
+            session_id=presence.session_id,
+            result_sequence=2,
+            result=outcome,
+            durable_replay=True,
+        )
     async with session_provider() as session:
         persisted = await session.get(EndpointOperation, operation.id)
         steps = (
@@ -751,6 +802,7 @@ async def test_module_child_ack_and_result_advance_the_next_typed_step(
     assert persisted.status == "succeeded"
     assert persisted.completed_at is not None
     assert [step.status for step in steps] == ["succeeded", "succeeded"]
+    assert [step.collection_elapsed_ms for step in steps] == [175, None]
     assert all(step.safe_result_json is not None for step in steps)
     assert audit is not None
 
@@ -1010,6 +1062,258 @@ def test_module_result_processing_accepts_every_read_only_registry_dto(
     assert result["schema_version"] == expected_schema_version
 
 
+@pytest.mark.parametrize(
+    ("present", "count", "outcome", "completeness"),
+    [(True, 1, "positive", "partial"), (False, 0, "unknown", "unavailable")],
+)
+def test_module_result_processing_retains_closed_partial_process_result(
+    present: bool, count: int, outcome: str, completeness: str,
+) -> None:
+    completed_at = datetime(2026, 8, 28, tzinfo=UTC)
+    payload = {
+        "schema_version": "process_find_result_v1",
+        "status": "failed",
+        "error_code": "process_find_timed_out",
+        "present": present,
+        "process_count": count,
+        "matches": [{"pid": 1, "name": "fixture", "state": "unknown"}] if present else [],
+        "collected_at": completed_at.isoformat(),
+    }
+    message = AgentResultV1(
+        schema_version="agent_result_v1",
+        command_id=UUID("11111111-1111-4111-8111-111111111111"),
+        device_id=UUID("22222222-2222-4222-8222-222222222222"),
+        status="failed",
+        result_items=[payload],
+        message="untrusted text ignored",
+        completed_at=completed_at,
+    )
+    step = ModuleOperationStep(capability="process.find", status="failed")
+
+    result, error_code = _safe_module_step_result(step, message)
+
+    assert error_code == "process_find_timed_out"
+    assert result is not None
+    assert result["status"] == "failed"
+    assert result["process_count"] == count
+    assert [item["name"] for item in result["matches"]] == (["fixture"] if present else [])
+    assert "untrusted text ignored" not in str(result)
+    observed = _project_step_observation(step, result)
+    assert observed is not None
+    assert observed.outcome == outcome
+    assert observed.completeness == completeness
+    assert observed.reason == "process_find_timed_out"
+    assert "fixture" not in observed.model_dump_json()
+
+    unsafe = message.model_copy(update={"result_items": [{**payload, "raw_log": "private"}]})
+    with pytest.raises(CommandStateRejected, match="module step result is unavailable"):
+        _safe_module_step_result(step, unsafe)
+    assert _project_step_observation(step, unsafe.result_items[0]) is None
+    step.status = "succeeded"
+    assert _project_step_observation(step, result) is None
+
+
+@pytest.mark.asyncio
+async def test_service_path_records_negative_http_observation_for_the_delivered_destination(
+    session_provider: async_sessionmaker[AsyncSession],
+) -> None:
+    device = await seed_device(session_provider)
+    recipe = EndpointRecipeModuleSpecV1.model_validate({
+        "schema_version": "endpoint_recipe_module_v1",
+        "module_key": "network.pathtest",
+        "supported_platforms": ["linux_amd64"],
+        "inputs": [{"name": "destination_key", "value_type": "string"}],
+        "steps": [{
+            "step_id": "path", "capability": "network.service_path",
+            "parameters": {"destination_key": {"kind": "input", "name": "destination_key"}},
+        }],
+    })
+    operation = await _seed_module_operation(
+        session_provider, device_id=device.id, recipe=recipe, inputs={"destination_key": "app"},
+    )
+    presence = await _open_session(
+        session_provider, device_id=device.id, capabilities=["network.service_path"],
+    )
+    service = CommandService(session_provider)
+    sent: list[CommandEnvelopeV1] = []
+    assert not await service.deliver_next(
+        device.id, presence.session_id, sent.append, allowed_capabilities=frozenset({"dns.resolve"}),
+    )
+    assert await service.deliver_next(
+        device.id, presence.session_id, sent.append, allowed_capabilities=frozenset({"network.service_path"}),
+    )
+    assert sent[0].payload.parameters == {"destination_key": "app"}
+
+    collected = datetime.now(UTC)
+    payload = {
+        "schema_version": "network_service_path_result_v1", "destination_key": "other",
+        "source": "endpoint_agent", "status": "succeeded", "outcome": "unhealthy",
+        "collected_at": collected.isoformat(), "http_status": 503,
+        "checked_address": {"family": "ipv4", "address": "192.0.2.5"},
+        "route_source_address": {"family": "ipv4", "address": "192.0.2.123"},
+        "steps": [
+            {"stage": name, "status": "succeeded", "collected_at": collected.isoformat(), "duration_ms": 1}
+            for name in ("dns", "route", "tcp", "tls")
+        ] + [{
+            "stage": "http", "status": "failed", "reason": "http_status_unhealthy",
+            "collected_at": collected.isoformat(), "duration_ms": 1,
+        }],
+    }
+
+    async def record(observation):
+        await service.record_result(
+            device_id=device.id, device_instance_id=presence.device_instance_id,
+            session_id=presence.session_id, result_sequence=1,
+            result=AgentResultV1(
+                schema_version="agent_result_v1", command_id=sent[0].payload.command_id,
+                device_id=device.id, status="succeeded", result_items=[observation], completed_at=collected,
+            ),
+        )
+
+    with pytest.raises(CommandStateRejected, match="destination does not match"):
+        await record(payload)
+    await record({**payload, "destination_key": "app"})
+    await record({**payload, "destination_key": "app"})
+    async with session_provider() as session:
+        step = await session.scalar(
+            select(ModuleOperationStep).where(ModuleOperationStep.operation_id == operation.id),
+        )
+        persisted = await session.get(EndpointOperation, operation.id)
+        report = await project_module_delivery(session, persisted, [step])
+        retained_payload = step.safe_result_json
+        evidence = await session.scalar(
+            select(OperationEvidence).where(OperationEvidence.operation_id == operation.id)
+        )
+        assert evidence is not None
+        evidence.expires_at = collected - timedelta(seconds=1)
+        await session.flush()
+        expired_report = await project_module_delivery(session, persisted, [step])
+        evidence.expires_at = None
+        evidence.pinned_at = collected
+        step.safe_result_json = None
+        await session.flush()
+        pinned_report = await project_module_delivery(session, persisted, [step])
+    assert persisted.status == "succeeded"
+    assert retained_payload["outcome"] == "unhealthy"
+    assert retained_payload["http_status"] == 503
+    observed = report.steps[0].observation
+    assert observed is not None
+    assert (observed.outcome, observed.reason) == ("negative", "http_status_unhealthy")
+    assert observed.completeness == "complete"
+    assert "192.0.2.5" not in report.model_dump_json()
+    assert expired_report.steps[0].evidence_state == "expired"
+    assert expired_report.steps[0].observation is None
+    assert pinned_report.steps[0].evidence_state == "available"
+    assert pinned_report.steps[0].observation == observed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mismatch", "rejection"),
+    [
+        ("printer_name", "printer queue name does not match"),
+        ("failed_printer_name", "printer queue name does not match"),
+        ("event_profile", "event log profile does not match"),
+        ("event_count", "event log result exceeds the requested limit"),
+        ("event_severity", "event log severity does not match"),
+        ("event_lookback", "event log timestamp is outside the requested window"),
+        ("event_future", "event log timestamp is outside the requested window"),
+    ],
+)
+async def test_diagnostic_result_must_match_the_delivered_query(
+    session_provider: async_sessionmaker[AsyncSession], mismatch: str, rejection: str,
+) -> None:
+    device = await seed_device(session_provider)
+    status = "failed" if mismatch == "failed_printer_name" else "succeeded"
+    if mismatch in {"printer_name", "failed_printer_name"}:
+        capability = "printer.queue.inspect"
+        parameters = {"printer_name": "Office"}
+    else:
+        capability = "eventlog.metadata"
+        parameters = {"profile": "application", "lookback_minutes": 10, "severity": "error", "max_events": 1}
+    recipe = EndpointRecipeModuleSpecV1.model_validate({
+        "schema_version": "endpoint_recipe_module_v1",
+        "module_key": "diagnostics.bindingtest",
+        "supported_platforms": ["linux_amd64"],
+        "steps": [{
+            "step_id": "check", "capability": capability,
+            "parameters": {key: {"kind": "literal", "value": value} for key, value in parameters.items()},
+        }],
+    })
+    operation = await _seed_module_operation(session_provider, device_id=device.id, recipe=recipe, inputs={})
+    presence = await _open_session(session_provider, device_id=device.id, capabilities=[capability])
+    service = CommandService(session_provider)
+    sent: list[CommandEnvelopeV1] = []
+    assert await service.deliver_next(
+        device.id, presence.session_id, sent.append, allowed_capabilities=frozenset({capability}),
+    )
+    assert sent[0].payload.parameters == parameters
+    command_id = sent[0].payload.command_id
+    collected_at = datetime.now(UTC)
+    common = {"status": status, "collected_at": collected_at.isoformat()}
+    if capability == "printer.queue.inspect":
+        correct = {
+            **common, "schema_version": "printer_queue_inspect_result_v1", "printer_name": "Office",
+            "source": "cups_ipp",
+        }
+        if status == "failed":
+            correct.update(state="unknown", completeness="unavailable", error_code="printer_queue_access_denied")
+        else:
+            correct.update(state="ready", completeness="complete", queue_exists=True, queued_count=0, held_count=0)
+        incorrect = {**correct, "printer_name": "Different queue"}
+    else:
+        event = {
+            "timestamp": (collected_at - timedelta(minutes=1)).isoformat(),
+            "severity": "error", "event_id": 0, "provider": "system-journal", "message_code": "journal_priority_3",
+        }
+        correct = {
+            **common, "schema_version": "eventlog_metadata_result_v1", "profile": "application",
+            "source": "systemd_journal", "events": [event], "event_count": 1, "completeness": "complete",
+        }
+        if mismatch == "event_profile":
+            incorrect = {**correct, "profile": "system"}
+        elif mismatch == "event_count":
+            incorrect = {**correct, "events": [event, event], "event_count": 2}
+        elif mismatch == "event_severity":
+            incorrect = {**correct, "events": [{**event, "severity": "warning"}]}
+        else:
+            offset = timedelta(minutes=2 if mismatch == "event_future" else -11)
+            incorrect = {**correct, "events": [{**event, "timestamp": (collected_at + offset).isoformat()}]}
+
+    async def record(observation):
+        await service.record_result(
+            device_id=device.id, device_instance_id=presence.device_instance_id,
+            session_id=presence.session_id, result_sequence=1,
+            result=AgentResultV1(
+                schema_version="agent_result_v1", command_id=command_id, device_id=device.id,
+                status=status, result_items=[observation], completed_at=collected_at,
+            ),
+        )
+
+    with pytest.raises(CommandStateRejected, match=rejection):
+        await record(incorrect)
+    async with session_provider() as session:
+        assert await session.scalar(select(CommandResult).where(CommandResult.command_id == command_id)) is None
+        pending_step = await session.scalar(
+            select(ModuleOperationStep).where(ModuleOperationStep.operation_id == operation.id)
+        )
+        assert pending_step.status == "delivered"
+        assert pending_step.safe_result_json is None
+
+    await record(correct)
+    await record(correct)
+    async with session_provider() as session:
+        step = await session.scalar(select(ModuleOperationStep).where(ModuleOperationStep.operation_id == operation.id))
+        persisted = await session.get(EndpointOperation, operation.id)
+        report = await project_module_delivery(session, persisted, [step])
+        assert persisted.status == status
+        assert step.safe_result_json["status"] == status
+        assert report.steps[0].observation is not None
+        assert await session.scalar(
+            select(func.count()).select_from(CommandResult).where(CommandResult.command_id == command_id)
+        ) == 1
+
+
 @pytest.mark.asyncio
 async def test_failed_module_child_stops_the_remaining_recipe_steps(
     session_provider: async_sessionmaker[AsyncSession],
@@ -1067,11 +1371,19 @@ async def test_failed_module_child_stops_the_remaining_recipe_steps(
                 AuditEvent.object_identifier == str(operation.id),
             )
         )
+        report = await project_module_delivery(session, persisted, list(steps))
     assert persisted is not None and persisted.status == "failed"
     assert [step.status for step in steps] == ["failed", "queued"]
     assert steps[0].safe_result_json is None
     assert steps[0].error_code == "module_step_failed"
     assert audit is not None
+    assert report.steps[0].execution == "finished"
+    assert report.steps[0].observation is None
+    skipped = report.steps[1]
+    assert skipped.execution == "skipped"
+    assert skipped.reason == "dependency_failed"
+    assert skipped.last_transition_at == report.last_transition_at
+    assert skipped.command_id is skipped.gateway_elapsed_ms is skipped.observation is None
 
 
 @pytest.mark.asyncio

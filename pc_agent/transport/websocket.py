@@ -23,6 +23,7 @@ from endpoint_contracts.sensor_health import PolicySensorHealthReportV1
 from endpoint_contracts.telemetry_results import TELEMETRY_RESULTS_FEATURE
 from endpoint_contracts.gateway_ws import (
     COMMAND_JOURNAL_FEATURE,
+    COLLECTION_ELAPSED_HEADER,
     COMMAND_JOURNAL_HEADER,
     ActivityObservationEnvelopeV1,
     BrowserStatusReportEnvelopeV1,
@@ -151,6 +152,7 @@ class WebSocketGatewayTransport:
         self._maximum_message_bytes = INITIAL_MAXIMUM_MESSAGE_BYTES
         self._outgoing_sequence = 0
         self._protocol_features: frozenset[str] = frozenset()
+        self._collection_elapsed_negotiated = False
 
     async def connect(self, hello: AgentHelloV1) -> GatewayHelloV1:
         origins = (self._endpoint_origin,)
@@ -206,7 +208,10 @@ class WebSocketGatewayTransport:
             trace_configs=[trace],
         )
         try:
-            headers = {"Authorization": f"Bearer {self._credential}"}
+            headers = {
+                "Authorization": f"Bearer {self._credential}",
+                COLLECTION_ELAPSED_HEADER: "1",
+            }
             if COMMAND_JOURNAL_FEATURE in hello.protocol_features:
                 headers[COMMAND_JOURNAL_HEADER] = "1"
             self._socket = await self._session.ws_connect(
@@ -246,6 +251,7 @@ class WebSocketGatewayTransport:
             self._maximum_message_bytes = parsed.payload.maximum_message_bytes
             self._outgoing_sequence = 0
             self._protocol_features = frozenset(parsed.payload.protocol_features) & frozenset(hello.protocol_features)
+            self._collection_elapsed_negotiated = getattr(response, "headers", {}).get(COLLECTION_ELAPSED_HEADER) == "1"
             if self._on_connected is not None:
                 outcome = self._on_connected(parsed.payload)
                 if inspect.isawaitable(outcome):
@@ -286,6 +292,8 @@ class WebSocketGatewayTransport:
         )
 
     async def send_result(self, result: AgentResultV1) -> int:
+        if result.collection_elapsed_ms is not None and not self._collection_elapsed_negotiated:
+            result = result.model_copy(update={"collection_elapsed_ms": None})
         return await self._send(
             CommandResultEnvelopeV1,
             kind="command_result",
@@ -424,6 +432,7 @@ class WebSocketGatewayTransport:
         return self._socket
 
     async def close(self) -> None:
+        self._collection_elapsed_negotiated = False
         if self._socket is not None:
             socket = self._socket
             self._socket = None

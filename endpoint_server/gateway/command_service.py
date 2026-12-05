@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import AbstractSet
 from uuid import UUID, uuid4
 
+from pydantic import BaseModel
 from sqlalchemy import ColumnElement, and_, case, func, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -26,7 +27,10 @@ from endpoint_contracts.capabilities import module_capability_descriptor
 from endpoint_contracts.cups_actions import (
     CUPS_ACTION_PARAMETERS, CupsActionResultV1, CupsQueueConfigureParametersV1,
 )
+from endpoint_contracts.eventlog_primitives import EventMetadataResultV1
 from endpoint_contracts.modules import EndpointRecipeModuleSpecV1
+from endpoint_contracts.network_service_path import NetworkServicePathResultV1
+from endpoint_contracts.service_printer_primitives import PrinterQueueInspectResultV1
 from endpoint_contracts.gateway_ws import (
     CommandCancelEnvelopeV1,
     CommandCancelV1,
@@ -67,6 +71,7 @@ from endpoint_server.operations.service import (
     expire_operation_if_due,
 )
 from endpoint_server.modules.recipe_engine import (
+    RecipeCommandPlanItem,
     RecipeExecutionError,
     build_recipe_command_plan,
 )
@@ -77,6 +82,12 @@ _DELIVERABLE_COLLECTION_STATUSES = ("requested", "delivered")
 _ACTIVE_MODULE_STEP_STATUSES = ("delivered", "acknowledged", "running")
 _ACTIVE_MODULE_STATUSES = ("queued", *_ACTIVE_MODULE_STEP_STATUSES)
 _MAX_AGENT_CLOCK_SKEW = timedelta(minutes=5)
+# Native Event Log and journald readers allow this much skew from the collection time.
+_EVENT_METADATA_CLOCK_SKEW = timedelta(minutes=1)
+_QUERY_BOUND_MODULE_CAPABILITIES = frozenset({
+    "network.service_path", "eventlog.metadata", "printer.queue.inspect",
+})
+_CUPS_QUEUE_FULL_ERROR = "agent_command_queue_full"
 _CAPABILITIES = {
     **{rule.profile: rule.capability for rule in SCHEDULE_RULES},
     "diagnostic_v1": "context.diagnostic.collect",
@@ -89,6 +100,33 @@ _MODULE_CAPABILITIES = frozenset(MODULE_OPERATION_STEP_CAPABILITIES)
 
 class CommandStateRejected(ValueError):
     pass
+
+
+def _is_cups_queue_refusal(result: AgentResultV1) -> bool:
+    return result.status == "failed" and result.message == "AGENT_COMMAND_QUEUE_FULL" and not result.result_items
+
+
+def _validated_cups_result(operation: EndpointOperation, result: AgentResultV1) -> CupsActionResultV1:
+    if len(result.result_items) != 1:
+        raise CommandStateRejected("CUPS result shape is invalid")
+    try:
+        action = CupsActionResultV1.model_validate(result.result_items[0])
+    except ValueError as error:
+        raise CommandStateRejected("CUPS result shape is invalid") from error
+    if (
+        action.capability != operation.capability
+        or action.queue != operation.parameters["queue"]
+        or result.status != ("succeeded" if action.error_code is None else "failed")
+    ):
+        raise CommandStateRejected("CUPS result does not match its operation")
+    if action.outcome == "configured":
+        desired = CupsQueueConfigureParametersV1.model_validate(operation.parameters)
+        if any(
+            change != "keep" and getattr(action.after, field) != (change == "on")
+            for field, change in (("enabled", desired.enabled), ("accepting", desired.accepting))
+        ):
+            raise CommandStateRejected("CUPS configuration result does not match the requested state")
+    return action
 
 
 def _command_payload(
@@ -134,6 +172,25 @@ def _command_payload(
         deadline_at=deadline_at,
         correlation=correlation,
     )
+
+
+def _planned_module_step(
+    module_version: ModuleVersion, operation: EndpointOperation, step: ModuleOperationStep,
+) -> RecipeCommandPlanItem:
+    if not isinstance(operation.module_inputs, dict):
+        raise CommandStateRejected("module recipe inputs are unavailable")
+    try:
+        recipe = EndpointRecipeModuleSpecV1.model_validate(module_version.recipe)
+        plan = build_recipe_command_plan(recipe, operation.module_inputs)
+    except (RecipeExecutionError, ValueError) as error:
+        raise CommandStateRejected("module recipe plan is unavailable") from error
+    plan_item = next(
+        (item for item in plan if item.sequence == step.sequence and item.step_id == step.recipe_step_key),
+        None,
+    )
+    if plan_item is None or plan_item.capability != step.capability:
+        raise CommandStateRejected("module step plan is unavailable")
+    return plan_item
 
 
 def _module_step_payload(
@@ -281,6 +338,7 @@ async def _next_pending_module_command(
             step.command_id = command.id
             step.status = "delivered"
             operation.status = "delivered"
+            step.delivery_transition_at = operation.delivery_transition_at = now
             session.add(
                 CommandDelivery(
                     id=uuid4(),
@@ -302,22 +360,7 @@ async def _next_pending_module_command(
                 **operation.parameters,
                 "execution_platform": agent_platform,
             }
-        try:
-            recipe = EndpointRecipeModuleSpecV1.model_validate(module_version.recipe)
-            plan = build_recipe_command_plan(recipe, operation.module_inputs)
-        except (RecipeExecutionError, ValueError) as error:
-            raise CommandStateRejected("module recipe plan is unavailable") from error
-        plan_item = next(
-            (
-                item
-                for item in plan
-                if item.sequence == step.sequence
-                and item.step_id == step.recipe_step_key
-            ),
-            None,
-        )
-        if plan_item is None or plan_item.capability != step.capability:
-            raise CommandStateRejected("module step plan is unavailable")
+        plan_item = _planned_module_step(module_version, operation, step)
         return _module_step_payload(
             command,
             operation,
@@ -341,7 +384,8 @@ def result_payload_digest(result: AgentResultV1) -> str:
         update={"completed_at": result.completed_at.astimezone(UTC)}
     )
     payload = json.dumps(
-        normalized.model_dump(mode="json"),
+        # A replay can pass through a Gateway that does not negotiate timing.
+        normalized.model_dump(mode="json", exclude={"collection_elapsed_ms"}),
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
@@ -385,38 +429,77 @@ async def resolve_module_step_relation(
     return step, operation
 
 
+def _require_matching_module_result(
+    result: BaseModel,
+    parameters: Mapping[str, str | int],
+) -> None:
+    if isinstance(result, NetworkServicePathResultV1):
+        if result.destination_key != parameters["destination_key"]:
+            raise CommandStateRejected("service path destination does not match the delivered step")
+    elif isinstance(result, PrinterQueueInspectResultV1):
+        if result.printer_name != parameters["printer_name"]:
+            raise CommandStateRejected("printer queue name does not match the delivered step")
+    elif isinstance(result, EventMetadataResultV1):
+        _require_matching_event_metadata(result, parameters)
+
+
+def _require_matching_event_metadata(
+    result: EventMetadataResultV1,
+    parameters: Mapping[str, str | int],
+) -> None:
+    if result.profile != parameters["profile"]:
+        raise CommandStateRejected("event log profile does not match the delivered step")
+    if result.event_count > int(parameters["max_events"]):
+        raise CommandStateRejected("event log result exceeds the requested limit")
+    start = result.collected_at - timedelta(minutes=int(parameters["lookback_minutes"]))
+    end = result.collected_at + _EVENT_METADATA_CLOCK_SKEW
+    for event in result.events:
+        if event.severity != parameters["severity"]:
+            raise CommandStateRejected("event log severity does not match the delivered step")
+        if not start <= event.timestamp <= end:
+            raise CommandStateRejected("event log timestamp is outside the requested window")
+
+
 def _safe_module_step_result(
     step: ModuleOperationStep,
     result: AgentResultV1,
+    *,
+    delivered_parameters: Mapping[str, str | int] | None = None,
 ) -> tuple[dict[str, object] | None, str | None]:
     """Accept only the declared result DTO; persist no raw agent message or trace."""
     try:
         result_model = module_capability_descriptor(step.capability).result_model
     except ValueError as error:
         raise CommandStateRejected("module step capability is unavailable") from error
-    if result.status == "succeeded":
-        if len(result.result_items) != 1:
-            raise CommandStateRejected("successful module step must contain one result")
-        try:
-            accepted = result_model.model_validate(result.result_items[0])
-        except ValueError as error:
-            raise CommandStateRejected("module step result is unavailable") from error
-        if accepted.status != "succeeded":
-            raise CommandStateRejected("successful module result is inconsistent")
-        return accepted.model_dump(mode="json"), None
-    if result.status == "failed" and result.result_items:
-        if len(result.result_items) != 1:
-            raise CommandStateRejected("failed module step result is unavailable")
-        try:
-            accepted = result_model.model_validate(result.result_items[0])
-        except ValueError as error:
-            raise CommandStateRejected("module step result is unavailable") from error
-        if accepted.status != "failed":
-            raise CommandStateRejected("failed module result is inconsistent")
-        return None, accepted.error_code or "module_step_failed"
-    if result.result_items:
+    if result.status == "succeeded" and len(result.result_items) != 1:
+        raise CommandStateRejected("successful module step must contain one result")
+    if not result.result_items:
+        return None, "module_step_failed"
+    if result.status not in {"succeeded", "failed"}:
         raise CommandStateRejected("terminal module step must not contain raw results")
-    return None, "module_step_failed"
+    if len(result.result_items) != 1:
+        raise CommandStateRejected("failed module step result is unavailable")
+    try:
+        accepted = result_model.model_validate(result.result_items[0])
+    except ValueError as error:
+        raise CommandStateRejected("module step result is unavailable") from error
+    if accepted.status != result.status:
+        label = "successful" if result.status == "succeeded" else "failed"
+        raise CommandStateRejected(f"{label} module result is inconsistent")
+    if delivered_parameters is not None:
+        _require_matching_module_result(accepted, delivered_parameters)
+    if result.status == "succeeded":
+        return accepted.model_dump(mode="json"), None
+    # These diagnostics carry closed stage observations even on failure.
+    safe_result = (
+        accepted.model_dump(mode="json")
+        if step.capability in {
+            "process.find", "network.service_path", "eventlog.metadata", "printer.queue.inspect",
+            "system.resource_series",
+        }
+        else None
+    )
+    return safe_result, accepted.error_code or "module_step_failed"
 
 
 async def _append_module_terminal_audit(
@@ -540,7 +623,15 @@ async def _record_module_step_result(
         or accepted_at >= deadline_at
     ):
         raise CommandStateRejected("module result timing is unavailable")
-    safe_result, error_code = _safe_module_step_result(step, result)
+    delivered_parameters = None
+    if step.capability in _QUERY_BOUND_MODULE_CAPABILITIES and result.result_items:
+        version = await session.get(ModuleVersion, operation.module_version_id)
+        if version is None:
+            raise CommandStateRejected("module version is unavailable for result")
+        delivered_parameters = _planned_module_step(version, operation, step).parameters
+    safe_result, error_code = _safe_module_step_result(
+        step, result, delivered_parameters=delivered_parameters,
+    )
     stored = CommandResult(
         id=uuid4(),
         command_id=command.id,
@@ -556,6 +647,7 @@ async def _record_module_step_result(
     delivery.status = result.status
     step.status = result.status
     step.safe_result_json = safe_result
+    step.collection_elapsed_ms = result.collection_elapsed_ms
     step.error_code = error_code
     step.completed_at = accepted_at
     if result.status == "succeeded":
@@ -577,8 +669,9 @@ async def _record_module_step_result(
             await _append_module_terminal_audit(
                 session, operation, step, occurred_at=accepted_at
             )
-        else:
+        elif operation.status != "running":
             operation.status = "running"
+            operation.delivery_transition_at = accepted_at
     else:
         operation.status = result.status
         operation.completed_at = accepted_at
@@ -1263,17 +1356,22 @@ class CommandService:
                         raise CommandStateRejected(
                             "module acknowledgement is unavailable"
                         )
+                    transitioned_at = datetime.now(UTC)
                     if (
                         command.status != "running"
                         or acknowledgement.status == "running"
                     ):
                         command.status = acknowledgement.status
                         delivery.status = acknowledgement.status
+                        if step.status != acknowledgement.status:
+                            step.delivery_transition_at = transitioned_at
                         step.status = acknowledgement.status
                     if (
                         module_operation.status != "running"
                         or acknowledgement.status == "running"
                     ):
+                        if module_operation.status != acknowledgement.status:
+                            module_operation.delivery_transition_at = transitioned_at
                         module_operation.status = acknowledgement.status
                     if delivery.acknowledged_at is None:
                         delivery.acknowledged_at = acknowledgement.acknowledged_at
@@ -1408,7 +1506,20 @@ class CommandService:
                         wss_work_available(device_id, allowed_capabilities, current_session_id=session_id),
                     ))).one_or_none()
                     command, has_work = (None, True) if row is None else row
-                if gateway_session is None or instance is None or command is None:
+                if gateway_session is None or instance is None:
+                    raise CommandStateRejected("result ownership is unavailable")
+                if command is None:
+                    if (
+                        durable_replay and result.status == "failed" and not result.result_items
+                        and result.message in {
+                            "AGENT_COMMAND_INTERRUPTED_BEFORE_START", "AGENT_COMMAND_OUTCOME_UNKNOWN",
+                        }
+                    ):
+                        # The agent recovered a journal entry for which this device
+                        # has no server command. Settle transport delivery without
+                        # recording a command outcome or changing device ownership.
+                        await session.rollback()
+                        return acknowledgement, True
                     raise CommandStateRejected("result ownership is unavailable")
 
                 delivery = await session.scalar(
@@ -1506,25 +1617,11 @@ class CommandService:
                         if operation.capability in CUPS_ACTION_PARAMETERS:
                             if operation.action_device_instance_id != device_instance_id:
                                 raise CommandStateRejected("CUPS result device instance does not match")
-                            if len(result.result_items) != 1:
-                                raise CommandStateRejected("CUPS result shape is invalid")
-                            try:
-                                cups_result = CupsActionResultV1.model_validate(result.result_items[0])
-                            except ValueError as error:
-                                raise CommandStateRejected("CUPS result shape is invalid") from error
-                            if (
-                                cups_result.capability != operation.capability
-                                or cups_result.queue != operation.parameters["queue"]
-                                or result.status != ("succeeded" if cups_result.error_code is None else "failed")
-                            ):
-                                raise CommandStateRejected("CUPS result does not match its operation")
-                            if cups_result.outcome == "configured":
-                                desired = CupsQueueConfigureParametersV1.model_validate(operation.parameters)
-                                if any(
-                                    change != "keep" and getattr(cups_result.after, field) != (change == "on")
-                                    for field, change in (("enabled", desired.enabled), ("accepting", desired.accepting))
-                                ):
-                                    raise CommandStateRejected("CUPS configuration result does not match the requested state")
+                            if _is_cups_queue_refusal(result):
+                                if not command.status == delivery.status == operation.status == "acknowledged":
+                                    raise CommandStateRejected("CUPS queue refusal requires acknowledgement before start")
+                            else:
+                                cups_result = _validated_cups_result(operation, result)
                             accepted_result = result.model_copy(update={"completed_at": accepted_at})
                         else:
                             accepted_result = _safe_operation_result(
@@ -1570,20 +1667,24 @@ class CommandService:
                     command.status = result.status
                     if delivery is not None:
                         delivery.status = result.status
-                    if operation is not None and cups_result is not None:
+                    if operation is not None and operation.capability in CUPS_ACTION_PARAMETERS:
                         operation.status = result.status
                         operation.completed_at = accepted_at
-                        operation.error_code = cups_result.error_code
-                        operation.action_result = cups_result.model_dump(mode="json")
+                        operation.action_result = cups_result.model_dump(mode="json") if cups_result is not None else None
+                        outcome = operation.action_result or {
+                            "outcome": "rejected", "job_id": None, "before": None, "after": None,
+                            "error_code": _CUPS_QUEUE_FULL_ERROR,
+                        }
+                        operation.error_code = outcome["error_code"]
                         await append_audit_event(
                             session, actor_kind="device", actor_identifier=str(device_id),
                             action=f"endpoint.cups_action_{result.status}", object_kind="endpoint_operation",
                             object_identifier=str(operation.id), request_id=f"cups-operation-{operation.id.hex}",
                             details={
-                                "capability": cups_result.capability, "queue": cups_result.queue,
-                                "outcome": cups_result.outcome, "cups_job_id": cups_result.job_id,
-                                "before": operation.action_result["before"], "after": operation.action_result["after"],
-                                "error_code": cups_result.error_code,
+                                "capability": operation.capability, "queue": operation.parameters["queue"],
+                                "outcome": outcome["outcome"], "cups_job_id": outcome["job_id"],
+                                "before": outcome["before"], "after": outcome["after"],
+                                "error_code": operation.error_code,
                             }, occurred_at=accepted_at,
                         )
                     elif operation is not None:
@@ -1652,7 +1753,11 @@ class CommandService:
                                 "operation result replay conflicts with stored result"
                             )
                         if operation.capability in CUPS_ACTION_PARAMETERS:
-                            if operation.action_result is None:
+                            if operation.action_result is None and not (
+                                operation.action_device_instance_id == device_instance_id
+                                and operation.error_code == _CUPS_QUEUE_FULL_ERROR
+                                and _is_cups_queue_refusal(result)
+                            ):
                                 raise CommandStateRejected("stored CUPS operation result is unavailable")
                         elif result.status == "succeeded":
                             snapshot = await session.scalar(

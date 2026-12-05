@@ -1,12 +1,13 @@
 """Idempotency and failure invariants for Device Context result ingestion."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
 
 from endpoint_server.context.models import ContextCurrent, ContextDiff, ContextSnapshot, DeviceEvent
 from endpoint_server.context.ingestion import ingest_context_result
 from endpoint_server.context.projection import snapshot_projection
+from endpoint_server.operations.diagnostics import _interactive_observation
 
 from .test_collection_lifecycle import _result, session
 
@@ -125,11 +126,16 @@ async def test_session_dedup_updates_observation_and_emits_change(session) -> No
     assert await _snapshot_count(session, first.device_id) == 1
     current = await session.scalar(select(ContextCurrent).where(ContextCurrent.device_id == first.device_id))
     assert current.last_observed_at.replace(tzinfo=later_result.completed_at.tzinfo) == later_result.completed_at
+    observation = await _interactive_observation(session, first.device_id, later_result.completed_at + timedelta(minutes=8))
+    assert observation.state == "present"
+    assert observation.observed_at == later_result.completed_at
     changed_record, changed_result = await _result(session, profile="session_v1", device_id=first.device_id,
         collected_at=first_result.completed_at + timedelta(minutes=10))
     changed_result.result_items[0]["sections"] = {"current_user_login": "petrov", "interactive_session_present": True}
     await ingest_context_result(session, changed_record.id, changed_result)
     assert await _snapshot_count(session, first.device_id) == 2
+    assert datetime.fromisoformat(current.last_projection["collected_at"]) == changed_result.completed_at
+    assert current.last_projection["sections"]["current_user_login"] is None
     assert (await session.scalar(select(DeviceEvent).where(DeviceEvent.device_id == first.device_id))).event_kind == "SESSION_USER_CHANGED"
 
 

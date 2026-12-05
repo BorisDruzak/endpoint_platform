@@ -16,6 +16,8 @@ from endpoint_contracts.service_printer_primitives import (
     PrinterFactV1,
     PrinterListParametersV1,
     PrinterListResultV1,
+    PrinterQueueInspectParametersV1,
+    PrinterQueueInspectResultV1,
     PrinterQueueSummaryParametersV1,
     PrinterQueueSummaryResultV1,
     PrinterStatusParametersV1,
@@ -72,6 +74,15 @@ def _windows_service_details(name: str) -> tuple[bool, str, str]:
         start = service.start_type()
     except psutil.NoSuchProcess:
         return False, "not_found", "unknown"
+    except psutil.AccessDenied:
+        from pc_agent.platform.windows import service_control
+
+        if name == service_control.UPDATER_SERVICE_NAME:
+            updater_state = service_control.read_updater_service_status()
+            status = {"active": "running", "inactive": "stopped"}.get(updater_state)
+            if status is not None:
+                return True, status, "unknown"
+        raise
     return (
         True,
         state if state in {"running", "stopped", "paused", "failed"} else "unknown",
@@ -253,3 +264,57 @@ def printer_queue_summary(
             job_count=0, printing_count=0, queued_count=0, paused_count=0, error_count=0,
             status="failed", error_code="printer_queue_failed", collected_at=now,
         )
+
+
+def printer_queue_inspect(
+    parameters: PrinterQueueInspectParametersV1, *,
+    platform_name: str | None = None,
+    inspect: Callable[[str], dict[str, object] | None] | None = None,
+    query_service: Callable[[], ServiceStatusResultV1] | None = None,
+) -> PrinterQueueInspectResultV1:
+    now = datetime.now(UTC)
+    platform = platform_name or _platform()
+    source = {"windows": "windows_spooler", "linux": "cups_ipp"}.get(platform, "unsupported")
+    base = {
+        "schema_version": "printer_queue_inspect_result_v1", "printer_name": parameters.printer_name,
+        "source": source, "collected_at": now,
+    }
+
+    def failed(reason: str) -> PrinterQueueInspectResultV1:
+        return PrinterQueueInspectResultV1(
+            **base, status="failed", completeness="unavailable", state="unknown", error_code=reason,
+        )
+
+    if source == "unsupported":
+        return failed("printer_queue_unsupported")
+    service = query_service() if query_service is not None else service_status(
+        ServiceStatusParametersV1(schema_version="service_status_v2_parameters_v1", service_key="print_service"),
+        platform_name=platform,
+    )
+    if service.status != "succeeded" or service.service is None:
+        return failed("printer_queue_inspect_failed")
+    if not service.service.installed or service.service.state != "running":
+        return failed("print_service_unavailable")
+    try:
+        if inspect is None:
+            if platform == "windows":
+                from pc_agent.platform.windows.printer_queue import inspect_queue as inspect
+            else:
+                from pc_agent.platform.linux.cups import inspect_queue as inspect
+        observed = inspect(parameters.printer_name)
+        if observed is None:
+            return PrinterQueueInspectResultV1(
+                **base, status="succeeded", completeness="complete", queue_exists=False, state="not_found",
+            )
+        return PrinterQueueInspectResultV1(
+            **base, status="succeeded", queue_exists=True, state=observed["state"],
+            queued_count=observed["queued_count"], held_count=observed["held_count"],
+            oldest_job_age_seconds=observed["oldest_job_age_seconds"],
+            completeness="truncated" if observed["truncated"] else "complete",
+        )
+    except (TimeoutError, subprocess.TimeoutExpired):
+        return failed("printer_queue_timed_out")
+    except PermissionError:
+        return failed("printer_queue_access_denied")
+    except (OSError, ValueError, KeyError, ImportError):
+        return failed("printer_queue_inspect_failed")

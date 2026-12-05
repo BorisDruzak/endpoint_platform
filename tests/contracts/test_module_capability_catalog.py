@@ -12,6 +12,30 @@ def test_parameter_descriptor_is_exported_from_the_public_contract_package() -> 
     assert EndpointCapabilityParameterDescriptorV1.__name__ == "EndpointCapabilityParameterDescriptorV1"
 
 
+def test_peripheral_summary_adds_only_a_literal_device_class_to_opted_in_catalog():
+    from endpoint_contracts.capabilities import module_capability_catalog
+
+    baseline = module_capability_catalog()
+    catalog = module_capability_catalog(include_peripheral_summary=True)
+    probe, = [item for item in catalog.items if item.capability == "peripheral.summary"]
+    assert [item for item in catalog.items if item != probe] == baseline.items
+    parameter, = probe.parameters
+    assert (parameter.name, parameter.allowed_sources) == ("kind", ["literal"])
+    assert parameter.enum_values == ["audio", "camera", "display", "imaging", "usb"]
+
+
+def test_https_probe_adds_only_a_literal_hostname_and_fixed_timeout_to_opted_in_catalog():
+    from endpoint_contracts.capabilities import module_capability_catalog
+
+    baseline = module_capability_catalog()
+    catalog = module_capability_catalog(include_https_head=True)
+    probe, = [item for item in catalog.items if item.capability == "https.head"]
+    assert [item for item in catalog.items if item != probe] == baseline.items
+    assert [(item.name, item.allowed_sources) for item in probe.parameters] == [
+        ("target", ["literal"]), ("timeout_ms", ["literal"]),
+    ]
+
+
 @pytest.mark.parametrize(
     "override",
     [
@@ -102,7 +126,12 @@ def test_module_capability_catalog_publishes_closed_authoring_descriptors() -> N
         "adapter.list",
         "system.service_status",
     ]
-    assert len(items) == 21
+    assert len(items) == 25
+    by_capability = {item["capability"]: item for item in items}
+    assert by_capability["network.service_path"]["parameters"] == [_parameter("destination_key", "string", ["input", "literal"])]
+    assert by_capability["eventlog.metadata"]["result_schema_version"] == "eventlog_metadata_result_v1"
+    assert by_capability["printer.queue.inspect"]["result_schema_version"] == "printer_queue_inspect_result_v1"
+    assert by_capability["system.resource_series"]["parameters"] == []
     assert [item["parameters"] for item in items[:6]] == [
         [
             _parameter("target", "string", ["input", "literal"]),

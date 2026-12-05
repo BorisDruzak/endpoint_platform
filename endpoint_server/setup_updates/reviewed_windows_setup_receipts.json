@@ -1,0 +1,50 @@
+[
+  {
+    "manifest": {
+      "schema_version": "windows_setup_release_v1",
+      "release_identifier": "win-x64-setup-3.2.290",
+      "version": "3.2.290",
+      "artifact_name": "EndpointAgentSetup-3.2.290-x64.exe",
+      "sha256": "2c88f4c86f432c3b24c9993c449ade88c748fa76573b288206cd73d8a2951e22",
+      "size": 194800712,
+      "source_revision": "c212bcb703b4656848299fd62cecf7d4deb16269",
+      "msi_sha256": "cc572d641f64b67b2aa320aa5eafca2bd2554c8b48a669809cf445ee72002400",
+      "tray_sha256": "40d4311e84c2861b450cde21c44fadf1d545eea5cf8caa465ae5a2436594a84d",
+      "sensor_sha256": "68d1c25fd077ca8a68f5568d3e0b960605b5d3081bc5e273f645dbea22ee5d84"
+    },
+    "product_code": "{4649A858-0D2E-4542-BA07-CA88E3D44FF6}",
+    "publisher": "CN=Endpoint Platform Code Signing, OU=IT, O=Sosnadmin, L=Sosnovsky, S=Chelyabinsk, C=RU"
+  },
+  {
+    "manifest": {
+      "schema_version": "windows_setup_release_v1",
+      "release_identifier": "win-x64-setup-3.2.290-setup.5",
+      "version": "3.2.290",
+      "artifact_name": "EndpointAgentSetup-3.2.290-setup.5-x64.exe",
+      "sha256": "8daac711ed4b11dea562ac568c646ab54e616f6b53cd6854e42245d696d4043b",
+      "size": 194217464,
+      "source_revision": "9bdb75d6bcf52f2cde3656edd9590e52b77d35bb",
+      "msi_sha256": "af87e1f005187d96a4e836e29cd084fedc3991a675aa7546fe2dfecb1483d738",
+      "tray_sha256": "cc7796f1909b76fe2b28e7809b0d6f4e2e7cd4313bd0b73ff765aa7b74b24af3",
+      "sensor_sha256": "570c8beefc92597a4fbd4b4cfa4842043012aaec907eb6351352dd5922689433"
+    },
+    "product_code": "{5E959658-C70B-4A8F-BDED-BE1AD4C14045}",
+    "publisher": "CN=Endpoint Platform Code Signing, OU=IT, O=Sosnadmin, L=Sosnovsky, S=Chelyabinsk, C=RU"
+  },
+  {
+    "manifest": {
+      "schema_version": "windows_setup_release_v1",
+      "release_identifier": "win-x64-setup-3.2.290-setup.6",
+      "version": "3.2.290",
+      "artifact_name": "EndpointAgentSetup-3.2.290-setup.6-x64.exe",
+      "sha256": "ea1e34b435e6ec6bae54fffd9f8a9d2b74daa76faf9a9c7f1585da197e75e51b",
+      "size": 194228592,
+      "source_revision": "57fc38ff317c6b466832a4ef51ac7bf021f25db9",
+      "msi_sha256": "e92148232583f5d19232dd806cb6822ea2f201ddb1c2faa7ceb78e9d5985ab94",
+      "tray_sha256": "a94c054d1972b5a7f591c43f031e30cc81c691da6dd5c7273c9572c1e4954701",
+      "sensor_sha256": "a831499e5e5f188d7004ac4ee57646af1a56f452727c2611cd148fcbbac3ee36"
+    },
+    "product_code": "{8EC46812-EF62-462E-A73C-04CBED9594E1}",
+    "publisher": "CN=Endpoint Platform Code Signing, OU=IT, O=Sosnadmin, L=Sosnovsky, S=Chelyabinsk, C=RU"
+  }
+]

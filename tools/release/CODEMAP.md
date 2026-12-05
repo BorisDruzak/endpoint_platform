@@ -727,8 +727,9 @@ object with the capture time `observed_at`, the request `scope` and `release_id`
 the SHA-256 of that registered release, and the unchanged `response` from the
 Console. The planner verifies the capture against the provider catalog. A
 truncated preview cannot support the matrix. A Console `source_not_qualified`
-result identifies a Lab test to perform for the matching profile. The Console
-continues to own operational admission.
+or `windows_profile_not_qualified` result identifies a Lab test to perform
+when the source and route are known. An unknown profile remains on hold.
+The Console continues to own operational admission.
 
 Current Console previews include `native_route`. `direct` has an empty step
 list. `legacy_bridge_return` lists Core163 followed by the compatible Core155

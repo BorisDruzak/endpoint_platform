@@ -1,0 +1,73 @@
+[
+  {
+    "schema_version": "module_version_create_v1",
+    "display_name": "Сетевой путь до Endpoint",
+    "version": "1.0.0",
+    "recipe": {
+      "schema_version": "endpoint_recipe_module_v1",
+      "module_key": "diagnostics.endpoint.path",
+      "supported_platforms": ["windows_amd64", "linux_amd64"],
+      "inputs": [],
+      "steps": [
+        {
+          "step_id": "service_path",
+          "capability": "network.service_path",
+          "parameters": {"destination_key": {"kind": "literal", "value": "endpoint_health"}}
+        }
+      ]
+    }
+  },
+  {
+    "schema_version": "module_version_create_v1",
+    "display_name": "Три замера нагрузки ПК",
+    "version": "1.0.0",
+    "recipe": {
+      "schema_version": "endpoint_recipe_module_v1",
+      "module_key": "diagnostics.resources.series",
+      "supported_platforms": ["windows_amd64", "linux_amd64"],
+      "inputs": [],
+      "steps": [{"step_id": "resources", "capability": "system.resource_series", "parameters": {}}]
+    }
+  },
+  {
+    "schema_version": "module_version_create_v1",
+    "display_name": "Ошибки приложений за последние 15 минут",
+    "version": "1.0.0",
+    "recipe": {
+      "schema_version": "endpoint_recipe_module_v1",
+      "module_key": "diagnostics.application.events",
+      "supported_platforms": ["windows_amd64", "linux_amd64"],
+      "inputs": [],
+      "steps": [
+        {
+          "step_id": "events",
+          "capability": "eventlog.metadata",
+          "parameters": {
+            "profile": {"kind": "literal", "value": "application"},
+            "lookback_minutes": {"kind": "literal", "value": 15},
+            "severity": {"kind": "literal", "value": "error"},
+            "max_events": {"kind": "literal", "value": 20}
+          }
+        }
+      ]
+    }
+  },
+  {
+    "schema_version": "module_version_create_v1",
+    "display_name": "Состояние выбранной очереди печати",
+    "version": "1.0.0",
+    "recipe": {
+      "schema_version": "endpoint_recipe_module_v1",
+      "module_key": "diagnostics.printer.queue",
+      "supported_platforms": ["windows_amd64", "linux_amd64"],
+      "inputs": [{"name": "printer_name", "value_type": "string"}],
+      "steps": [
+        {
+          "step_id": "queue",
+          "capability": "printer.queue.inspect",
+          "parameters": {"printer_name": {"kind": "input", "name": "printer_name"}}
+        }
+      ]
+    }
+  }
+]

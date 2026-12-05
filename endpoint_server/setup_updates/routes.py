@@ -19,7 +19,8 @@ from endpoint_server.db.models import AdminUser, AdminSession
 from endpoint_server.updates.agent_routes import _authenticate_device, _artifact_path, _revalidate_device_principal
 from .models import SetupRelease, SetupAssignment, SetupClientPresence, SetupPreparation
 from .preparation import request_setup, cancel_preparation
-from .service import (SetupConflict, register_release, assign_setup, cancel_assignment,
+from . import verified_releases
+from .service import (WINDOWS_PROFILE_QUALIFICATION_CHANGED, SetupConflict, register_release, assign_setup, cancel_assignment,
                       record_presence, record_progress, release_manifest, qualified_presence)
 
 admin_router = APIRouter(prefix='/api/admin/setup-updates', tags=['admin-setup-updates'])
@@ -32,7 +33,8 @@ def assignment_data(job):
             'updated_at', 'safe_code', 'bridge_rollout_id', 'return_rollout_id', 'assignment_id')}
     return {key: getattr(job, key) for key in (
         'id', 'device_id', 'release_id', 'status', 'reason', 'assigned_at', 'updated_at',
-        'started_at', 'finished_at', 'safe_code', 'last_report')}
+        'started_at', 'finished_at', 'safe_code', 'last_report', 'windows_edition', 'windows_build',
+        'source_foundation_version', 'source_core_version', 'source_msi_sha256')}
 
 
 async def revalidate_admin(request, session, principal):
@@ -78,7 +80,38 @@ async def releases(request: Request, _: Annotated[AdminPrincipal, Depends(requir
 async def publish_release(body: SetupReleaseManifestV1, request: Request,
                           principal: Annotated[AdminPrincipal, Depends(require_admin_update_scope)]):
     async def operation(session):
-        row = await register_release(session, body, artifact_root=request.app.state.settings.artifact_root,
+        artifact_root = request.app.state.settings.artifact_root
+        receipt = verified_releases.claimed_receipt(body)
+        if receipt is not None:
+            if receipt.manifest != body:
+                raise SetupConflict('Reviewed Setup manifest is immutable')
+            await verified_releases.require_reviewed_native(session, receipt, artifact_root=artifact_root, lock=True)
+        row = await register_release(session, body, artifact_root=artifact_root,
+                                     actor=principal.user.id, request_id=audit_request_id(request))
+        return {'data': {'id': row.id, **release_manifest(row).model_dump()}}
+    return await mutate_admin(request, principal, operation)
+
+
+@admin_router.get('/releases/verified')
+async def reviewed_releases(request: Request,
+                            _: Annotated[AdminPrincipal, Depends(require_admin_update_scope)]):
+    async with request.app.state.session_provider() as session:
+        data = await verified_releases.available_reviewed_manifests(
+            session, artifact_root=request.app.state.settings.artifact_root)
+    return {'data': data}
+
+
+@admin_router.post('/releases/verified', status_code=201)
+async def publish_reviewed_release(body: verified_releases.VerifiedSetupRegistration, request: Request,
+                                   principal: Annotated[AdminPrincipal, Depends(require_admin_update_scope)]):
+    async def operation(session):
+        artifact_root = request.app.state.settings.artifact_root
+        receipt = next((receipt for receipt in verified_releases.reviewed_receipts()
+            if receipt.manifest.release_identifier == body.release_identifier), None)
+        if receipt is None:
+            raise SetupConflict('No reviewed manifest for this release')
+        await verified_releases.require_reviewed_native(session, receipt, artifact_root=artifact_root, lock=True)
+        row = await register_release(session, receipt.manifest, artifact_root=artifact_root,
                                      actor=principal.user.id, request_id=audit_request_id(request))
         return {'data': {'id': row.id, **release_manifest(row).model_dump()}}
     return await mutate_admin(request, principal, operation)
@@ -94,7 +127,8 @@ async def device_updates(device_id: UUID, request: Request,
         preps = (await session.scalars(select(SetupPreparation).where(SetupPreparation.device_id == device_id,
             SetupPreparation.status != 'completed').order_by(SetupPreparation.created_at.desc()).limit(50))).all()
         return {'client': None if presence is None else {key: getattr(presence, key) for key in (
-            'client_version', 'foundation_version', 'core_version', 'ready', 'safe_code', 'last_seen_at')},
+            'client_version', 'foundation_version', 'core_version', 'ready', 'safe_code', 'last_seen_at',
+            'windows_edition', 'windows_build')},
             'data': [assignment_data(row) for row in preps + list(jobs)]}
 
 
@@ -183,7 +217,10 @@ async def progress(assignment_id: UUID, body: SetupProgressV1, request: Request)
         except Exception:
             await session.rollback()
             raise
-        return {'assignment_id': job.id, 'phase': job.status, 'attempt_id': job.attempt_id}
+        receipt = {'assignment_id': job.id, 'phase': job.status, 'attempt_id': job.attempt_id}
+        if job.status == 'blocked' and job.safe_code == WINDOWS_PROFILE_QUALIFICATION_CHANGED:
+            receipt['safe_code'] = job.safe_code
+        return receipt
 
 
 @agent_router.get('/assignments/{assignment_id}/status')

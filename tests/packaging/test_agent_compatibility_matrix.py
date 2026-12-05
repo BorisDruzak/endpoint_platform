@@ -217,6 +217,48 @@ def test_reset_lab_candidate_is_excluded_only_without_operational_exposure(tmp_p
     assert any(case["reason"] == "lab_claim_conflicts_with_observed_exposure" for case in report["cases"])
 
 
+def test_plan_requires_a_native_test_for_a_known_unqualified_windows_profile():
+    from tools.release.compatibility_matrix import plan
+
+    row = {**device("windows", "3.2.205", online=True), "native_event_id": "accepted-installation"}
+    provider = snapshot(row)
+    provider["release_planning"]["windows_targets"] = [{"release_id": "target", "version": "3.2.278", "sha256": SHA}]
+    profile = {"os_name": "Windows 11", "os_build": "26100.9457", "os_edition": "EnterpriseS",
+               "architecture": "x86_64", "core_version": "3.2.205", "foundation_version": "3.2.205",
+               "setup_client_version": "1.0.14", "support_version": "1.1.8", "state_schema": "v1",
+               "acl_profile": "service_sid", "local_transaction": "settled"}
+    profiles = {"observed_at": TIME, "devices": [
+        {"device_id": "windows", "native_event_id": "accepted-installation", "profile": profile}]}
+    route = {"kind": "direct", "steps": []}
+    source_profile = {
+        "code": "current_exact_setup_hello", "windows_edition": "EnterpriseS", "windows_build": "26100.9457",
+        "source_msi_sha256": row["native"]["msi_sha256"],
+        "wss": {"current": True, "foundation_version": "3.2.205", "core_version": "3.2.205"},
+        "setup_hello": {"current": True, "observer_version": "1.0.14"},
+    }
+    decision = {"device_id": "windows", "status": "blocked", "safe_code": "windows_profile_not_qualified",
+                "native_route": route, "source_profile": source_profile}
+    preview = {"observed_at": TIME, "scope": "all_active", "release_id": "target", "sha256": SHA,
+               "response": {"read_only": True, "truncated": False, "evaluated_count": 1, "data": [decision]}}
+    target = {"platform": "windows", "version": "3.2.278", "sha256": SHA}
+
+    def first_case():
+        return plan(provider, target, now=datetime.now(timezone.utc), preview=preview, profiles=profiles)["cases"][0]
+
+    required = first_case()
+    assert (required["category"], required["test"], required["native_route"]) == ("REQUIRED", "native_transition", route)
+    source_profile["windows_build"] = "26100.1742"
+    assert first_case()["reason"] == "windows_source_profile_mismatch"
+    source_profile["windows_build"] = "26100.9457"
+    source_profile["source_msi_sha256"] = None
+    assert first_case()["reason"] == "windows_profile_unknown"
+    source_profile["source_msi_sha256"] = row["native"]["msi_sha256"]
+    del decision["native_route"]
+    assert first_case()["reason"] == "native_route_unconfirmed"
+    decision["safe_code"] = "windows_profile_unknown"
+    assert first_case()["reason"] == "windows_profile_unknown"
+
+
 def test_reuse_requires_current_provider_proof_and_the_exact_reviewed_profile(tmp_path):
     row = {**device("eval", "3.2.205", online=True), "native_event_id": "accepted-eval"}
     other = {**row, "device_id": "enterprise", "native_event_id": "accepted-enterprise"}
@@ -252,16 +294,19 @@ def test_reuse_requires_current_provider_proof_and_the_exact_reviewed_profile(tm
            "target_sha256": SHA, "source": row["native"], "profile": profile, "native_route": route,
            "environment_sha256": environment, "receipt_sha256": "e" * 64}
 
-    def matrix(*, evidence=lab, live=qualification):
-        planning["windows_qualifications"] = [live]
+    def matrix(*, evidence=lab, live=qualification, additional_evidence=(), additional_proofs=(), reject=None):
+        planning["windows_qualifications"] = [live, *additional_proofs]
         files = {"windows-preview": preview, "profile-evidence": profiles,
-                 "windows-lab-evidence": {"observed_at": TIME, "qualifications": [evidence]}}
+                 "windows-lab-evidence": {"observed_at": TIME, "qualifications": [evidence, *additional_evidence]}}
         options = ["--qualification-environment", environment]
         for name, content in files.items():
             path = tmp_path / f"{name}.json"
             path.write_text(json.dumps(content), encoding="utf-8")
             options.extend([f"--{name}", str(path)])
         result = run(tmp_path, provider, "windows", *options)
+        if reject:
+            assert result.returncode != 0 and reject in result.stderr
+            return
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)["cases"]
 
@@ -286,6 +331,35 @@ def test_reuse_requires_current_provider_proof_and_the_exact_reviewed_profile(tm
     holds = matrix()
     assert any(case["category"] == "HOLD" and case["device_id"] == "eval" for case in holds)
     assert all("satisfied_by" not in case for case in holds)
+
+    preview["response"]["data"][0].update(status="eligible", safe_code="eligible")
+    for decision, reviewed in zip(preview["response"]["data"], profiles["devices"], strict=True):
+        reviewed["profile"]["setup_client_version"] = "1.0.14"
+        decision["source_profile"] = {
+            "code": "current_exact_setup_hello", "windows_edition": reviewed["profile"]["os_edition"],
+            "windows_build": reviewed["profile"]["os_build"], "source_msi_sha256": row["native"]["msi_sha256"],
+            "wss": {"current": True, "foundation_version": "3.2.205", "core_version": "3.2.205"},
+            "setup_hello": {"current": True, "observer_version": "1.0.14"},
+        }
+    assert all("satisfied_by" not in case for case in matrix(live={**qualification, "source_setup_client": "1.0.14"}))
+    exact = {**qualification, "source_setup_client": "1.0.14", "source_msi_sha256": row["native"]["msi_sha256"],
+             "windows_edition": "EnterpriseSEval", "windows_build": "26100.1742"}
+    other_proof = {**exact, "qualification_id": "46f4784c-c2ca-4b6d-8599-ad247ca06c18",
+                   "evidence_assignment_id": "5cd7e4c4-e11d-4228-a58b-6e9a1f95f7fc",
+                   "windows_edition": "EnterpriseS", "windows_build": "26100.9457"}
+    other_review = {**lab, "qualification_id": other_proof["qualification_id"],
+                    "evidence_assignment_id": other_proof["evidence_assignment_id"],
+                    "profile": profiles["devices"][1]["profile"]}
+    cases = matrix(live=exact, additional_proofs=[other_proof], additional_evidence=[other_review])
+    assert {case["device_ids"][0]: case["satisfied_by"]["qualification_id"]
+            for case in cases if "satisfied_by" in case} == {
+        "eval": qualification_id, "enterprise": other_proof["qualification_id"],
+    }
+    assert all("satisfied_by" not in case for case in matrix(live={**exact, "windows_build": "26100.9457"}))
+    assert all("satisfied_by" not in case for case in matrix(live={**exact, "source_msi_sha256": None}))
+    matrix(live=exact, additional_proofs=[{**other_proof, "windows_edition": "EnterpriseSEval",
+                                         "windows_build": "26100.1742"}], additional_evidence=[
+        {**other_review, "profile": profile}], reject="multiple current qualifications")
 
 
 def test_hold_surfaces_observed_inventory_and_specific_missing_facts(tmp_path):

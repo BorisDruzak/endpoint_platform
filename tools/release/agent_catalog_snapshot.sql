@@ -221,12 +221,25 @@ SELECT jsonb_build_object(
                 'sha256', q.sha256, 'source_foundation', q.source_foundation,
                 'source_core', j.source_core_version, 'source_setup_client', j.source_client_version,
                 'evidence_assignment_id', q.evidence_assignment_id, 'qualified_at', q.qualified_at,
-                'expires_at', q.expires_at) ORDER BY q.id)
+                'expires_at', q.expires_at) ||
+                CASE WHEN source_profile.proof ? 'source_core' THEN jsonb_build_object(
+                    'source_msi_sha256', source_profile.proof->>'source_msi_sha256',
+                    'windows_edition', source_profile.proof->>'windows_edition',
+                    'windows_build', source_profile.proof->>'windows_build')
+                ELSE '{}'::jsonb END ORDER BY q.id)
             FROM setup_fleet_qualifications q
             JOIN setup_update_releases r ON r.id = q.release_id AND r.sha256 = q.sha256
             JOIN setup_update_assignments j ON j.id = q.evidence_assignment_id AND j.release_id = r.id
+            -- Row JSON also lets this snapshot run against providers before revision 0058.
+            CROSS JOIN LATERAL (VALUES (to_jsonb(q), to_jsonb(j))) AS source_profile(proof, job)
             WHERE j.status = 'applied' AND j.source_foundation_version = q.source_foundation
               AND q.qualified_at <= transaction_timestamp() AND q.expires_at >= transaction_timestamp()
+              AND (NOT (source_profile.proof ? 'source_core') OR (
+                   q.evidence_code <> 'lab_native0_sensor_source_verified'
+                   AND ROW(source_profile.proof->>'source_core', source_profile.proof->>'source_msi_sha256',
+                           source_profile.proof->>'windows_edition', source_profile.proof->>'windows_build') =
+                       ROW(j.source_core_version, source_profile.job->>'source_msi_sha256',
+                           source_profile.job->>'windows_edition', source_profile.job->>'windows_build')))
               AND NOT EXISTS (SELECT 1 FROM setup_update_preparations p WHERE p.assignment_id = j.id)
         ), '[]'::jsonb),
         'alt_native_transitions', coalesce((

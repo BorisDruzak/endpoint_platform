@@ -32,9 +32,11 @@ def is_operation_api_request(method: str, path: str) -> bool:
         and method == "POST"
     ):
         return bool(segments[4]) and segments[5] == "cancel"
+    if len(segments) == 6 and segments[:4] == ["", "api", "v1", "module-operations"]:
+        return bool(segments[4]) and method == "GET" and segments[5] == "delivery"
     if len(segments) == 6 and segments[:4] == ["", "api", "v1", "devices"]:
         return bool(segments[4]) and (
-            (method == "GET" and segments[5] in {"capabilities", "modules"})
+            (method == "GET" and segments[5] in {"capabilities", "diagnostic-presence", "diagnostic-session", "modules"})
             or (
                 method == "POST"
                 and segments[5] in {"operations", "module-operations"}

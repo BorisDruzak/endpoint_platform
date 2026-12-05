@@ -34,6 +34,7 @@ def test_module_parent_and_step_models_have_closed_runtime_shape() -> None:
         "module_version_id",
         "module_inputs",
         "expected_step_count",
+        "delivery_transition_at",
     }
     assert {column.name for column in ModuleOperationStep.__table__.columns} == {
         "id",
@@ -48,6 +49,8 @@ def test_module_parent_and_step_models_have_closed_runtime_shape() -> None:
         "error_code",
         "started_at",
         "completed_at",
+        "delivery_transition_at",
+        "collection_elapsed_ms",
     }
 
 

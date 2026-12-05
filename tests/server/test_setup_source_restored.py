@@ -85,3 +85,91 @@ async def test_restored_source_refuses_unverified_or_unrelated_evidence(db, sour
     with pytest.raises((SetupConflict, ValueError)):
         await record_progress(db, r.job.device_id, r.job.id, raw, now=r.when)
     assert r.job.status == 'recovery_required' and r.job.finished_at is None
+
+
+def interrupted_report(r):
+    r.job.source_client_version = r.presence.client_version = '1.0.11'
+    r.wss.created_at = r.job.started_at + timedelta(seconds=30)
+    raw = r.report.model_dump()
+    raw['safe_code'] = 'native_interrupted_source_restored'
+    proof = raw['proof']
+    proof['exit_code'] = None
+    descriptor = proof['source_recovery']
+    for key in ('binding_sha256', 'inputs_sha256', 'owner_sha256'):
+        descriptor.pop(key)
+    descriptor.update(schema_version='windows_setup_interrupted_source_v1',
+        native_attempt_id=uuid4(), restore_receipt_sha256='a' * 64, scope_sha256='b' * 64,
+        native_outcome='unconfirmed')
+    return raw
+
+
+@pytest.mark.parametrize('reporting_observer', ['1.0.11', '1.0.17', '1.0.18'])
+async def test_interrupted_source_closes_only_the_failed_attempt(db, source_restored, reporting_observer):
+    r = source_restored
+    raw = interrupted_report(r)
+    r.presence.client_version = reporting_observer
+    await db.flush()
+    await record_progress(db, r.job.device_id, r.job.id, raw, now=r.when)
+    assert r.job.status == 'failed' and r.job.finished_at == r.when
+    assert r.job.last_report['proof']['exit_code'] is None
+    assert r.job.last_report['proof']['source_recovery']['native_outcome'] == 'unconfirmed'
+    await record_progress(db, r.job.device_id, r.job.id, raw, now=r.when + timedelta(hours=1))
+
+
+@pytest.mark.parametrize('reported_msi', ['revised', 'original'])
+async def test_interrupted_source_uses_the_assigned_msi_with_two_catalog_revisions(db, source_restored, reported_msi):
+    r = source_restored
+    r.catalog.version = '3.2.290-setup.5'
+    r.catalog.agent_version = '3.2.290'
+    r.job.source_core_version = r.job.source_foundation_version = '3.2.290'
+    r.job.source_msi_sha256 = r.presence.foundation_msi_sha256 = r.catalog.msi_sha256
+    r.presence.core_version = r.presence.foundation_version = '3.2.290'
+    r.instance.agent_version = r.instance.launcher_version = '3.2.290'
+    r.release.version = '3.2.291'
+    original = WindowsSetupRelease(
+        id=uuid4(), version='3.2.290', agent_version='3.2.290',
+        artifact_identifier='original290', filename='Original290.exe', setup_sha256='7' * 64,
+        msi_sha256='8' * 64, source_commit='9' * 40, msi_source_commit='9' * 40,
+        authenticode_status='valid', msi_authenticode_status='valid',
+        authenticode_publisher='CN=Trusted', msi_authenticode_publisher='CN=Trusted',
+        product_code='{88888888-8888-4888-8888-888888888888}',
+    )
+    db.add(original)
+    raw = interrupted_report(r)
+    r.job.source_client_version = r.presence.client_version = '1.0.14'
+    proof = raw['proof']
+    proof.update(foundation_version='3.2.290', core_version='3.2.290')
+    proof['source_recovery']['target_version'] = '3.2.291'
+    if reported_msi == 'original':
+        proof.update(msi_sha256=original.msi_sha256, source_revision=original.msi_source_commit)
+        proof['source_recovery']['source_product_code'] = original.product_code
+    await db.flush()
+
+    if reported_msi == 'original':
+        with pytest.raises(SetupConflict):
+            await record_progress(db, r.job.device_id, r.job.id, raw, now=r.when)
+        assert r.job.status == 'recovery_required' and r.job.finished_at is None
+        return
+
+    await record_progress(db, r.job.device_id, r.job.id, raw, now=r.when)
+    assert r.job.status == 'failed' and r.job.finished_at == r.when
+    assert r.job.last_report['proof']['msi_sha256'] == '2' * 64
+
+
+@pytest.mark.parametrize('fault', ['reported_exit', 'old_observer', 'old_wss', 'wrong_target',
+                                   'wrong_source', 'stale_activity', 'missing_receipt', 'unknown_hold'])
+async def test_interrupted_source_keeps_recovery_ownership_without_matching_evidence(db, source_restored, fault):
+    r = source_restored
+    raw = interrupted_report(r)
+    if fault == 'reported_exit': raw['proof']['exit_code'] = 21
+    elif fault == 'old_observer': r.presence.client_version = '1.0.8'
+    elif fault == 'old_wss': r.wss.created_at = r.job.started_at
+    elif fault == 'wrong_target': raw['proof']['source_recovery']['target_setup_sha256'] = 'f' * 64
+    elif fault == 'wrong_source': r.catalog.msi_sha256 = 'f' * 64
+    elif fault == 'stale_activity': r.activity.last_observed_at = r.job.started_at
+    elif fault == 'missing_receipt': del raw['proof']['source_recovery']['restore_receipt_sha256']
+    elif fault == 'unknown_hold': r.job.safe_code = 'setup_outcome_unknown'
+    await db.flush()
+    with pytest.raises((SetupConflict, ValueError)):
+        await record_progress(db, r.job.device_id, r.job.id, raw, now=r.when)
+    assert r.job.status == 'recovery_required' and r.job.finished_at is None

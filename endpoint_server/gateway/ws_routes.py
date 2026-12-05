@@ -18,6 +18,7 @@ from endpoint_contracts import AgentHelloV1, GatewayErrorV1, GatewayHelloV1
 from endpoint_contracts.cups_actions import CUPS_ACTION_PARAMETERS
 from endpoint_contracts.gateway_ws import (
     COMMAND_JOURNAL_FEATURE,
+    COLLECTION_ELAPSED_HEADER,
     COMMAND_JOURNAL_HEADER,
     ActivityObservationEnvelopeV1,
     BrowserStatusReportEnvelopeV1,
@@ -197,8 +198,14 @@ async def connect_agent(websocket: WebSocket) -> None:
         await websocket.close(code=rejection.close_code)
         return
 
-    if websocket.headers.get(COMMAND_JOURNAL_HEADER) == "1":
-        await websocket.accept(headers=[(COMMAND_JOURNAL_HEADER.encode("ascii"), b"1")])
+    collection_elapsed_negotiated = websocket.headers.get(COLLECTION_ELAPSED_HEADER) == "1"
+    accepted_headers = [
+        (name.encode("ascii"), b"1")
+        for name in (COMMAND_JOURNAL_HEADER, COLLECTION_ELAPSED_HEADER)
+        if websocket.headers.get(name) == "1"
+    ]
+    if accepted_headers:
+        await websocket.accept(headers=accepted_headers)
     else:
         await websocket.accept()
     presence: GatewayPresence | None = None
@@ -372,6 +379,8 @@ async def connect_agent(websocket: WebSocket) -> None:
                         # for another command. Results and heartbeats still dispatch.
                         continue
             elif isinstance(envelope, CommandResultEnvelopeV1):
+                if envelope.payload.collection_elapsed_ms is not None and not collection_elapsed_negotiated:
+                    raise GatewayProtocolError(1008, "collection_elapsed_not_negotiated")
                 acknowledgement, has_work = await command_service.record_result_with_work_hint(
                     device_id=device_id,
                     device_instance_id=presence.device_instance_id,

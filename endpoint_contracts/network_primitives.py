@@ -204,9 +204,63 @@ class TcpConnectResultV1(ContractModelV1):
         return self
 
 
+def _validate_https_hostname(value: str) -> str:
+    _validate_target(value)
+    if "." not in value or value.endswith("."):
+        raise ValueError("HTTPS target must be an absolute DNS hostname without a trailing dot")
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return value
+    raise ValueError("HTTPS target must be a DNS hostname")
+
+
+class HttpsHeadParametersV1(ContractModelV1):
+    schema_version: Literal["https_head_parameters_v1"]
+    target: NetworkTargetV1
+    timeout_ms: Annotated[int, Field(strict=True, ge=100, le=5000)]
+
+    @field_validator("target")
+    @classmethod
+    def validate_target(cls, value: str) -> str:
+        return _validate_https_hostname(value)
+
+
+class HttpsHeadResultV1(ContractModelV1):
+    schema_version: Literal["https_head_result_v1"]
+    target: NetworkTargetV1
+    tls_verified: Annotated[bool, Field(strict=True)]
+    http_status: Annotated[int, Field(strict=True, ge=200, le=599)] | None = None
+    status: Literal["succeeded", "failed"]
+    error_code: Literal[
+        "dns_not_found", "dns_failed", "https_address_disallowed", "tcp_timed_out",
+        "tcp_unreachable", "tls_timed_out", "tls_certificate_invalid", "tls_failed",
+        "http_timed_out", "http_invalid_response", "http_failed",
+    ] | None = None
+    collected_at: AwareDatetime
+
+    @field_validator("target")
+    @classmethod
+    def validate_target(cls, value: str) -> str:
+        return _validate_https_hostname(value)
+
+    @model_validator(mode="after")
+    def validate_result(self) -> "HttpsHeadResultV1":
+        if self.status == "succeeded":
+            if not self.tls_verified or self.http_status is None or self.error_code is not None:
+                raise ValueError("HTTP status requires verified TLS and successful observation")
+        elif self.http_status is not None or self.error_code is None:
+            raise ValueError("failed observation requires a stage error and no HTTP status")
+        elif self.tls_verified != self.error_code.startswith("http_"):
+            raise ValueError("TLS verification must match the failed stage")
+        return self
+
+
 __all__ = [
     "DnsResolveParametersV1",
     "DnsResolveResultV1",
+    "HttpsHeadParametersV1",
+    "HttpsHeadResultV1",
     "NetworkAddressV1",
     "NetworkPingParametersV1",
     "NetworkPingResultV1",

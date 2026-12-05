@@ -599,21 +599,27 @@ async def test_restart_distinguishes_disconnect_before_gateway_start(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("allowed", [False, True])
-async def test_command_waits_for_gateway_start_decision(tmp_path, allowed):
-    from pc_agent.runtime.lifecycle import ConnectedCommands
+async def test_command_waits_for_gateway_start_decision(tmp_path, monkeypatch, allowed):
+    from pc_agent.runtime import lifecycle
 
     path = tmp_path / "storage.db"
     await local_state.migrate_local_state(path)
     journal = local_state.CommandJournal(path)
-    command = _command(datetime.now(UTC))
+    command = _command(datetime.now(UTC)).model_copy(update={
+        "capability": "dns.resolve", "parameters": {"target": "probe.example.test", "family": "any"},
+    })
     requested = asyncio.Event()
     executed = []
+    now_ns = 0
+    monkeypatch.setattr(lifecycle, "monotonic_ns", lambda: now_ns)
 
     async def send_ack(ack):
         assert ack.status == "running"
         requested.set()
 
     async def execute(value):
+        nonlocal now_ns
+        now_ns += 175_000_000
         executed.append(value.command_id)
         return AgentResultV1(
             schema_version="agent_result_v1", command_id=value.command_id,
@@ -623,19 +629,24 @@ async def test_command_waits_for_gateway_start_decision(tmp_path, allowed):
     async def send_result(_):
         return 1
 
-    state = ConnectedCommands(
+    state = lifecycle.ConnectedCommands(
         journal, SimpleNamespace(send_ack=send_ack, send_result=send_result), command.device_id,
     )
     async with asyncio.timeout(3):
         work = asyncio.create_task(state.execute(SimpleNamespace(execute=execute), command, None))
         await requested.wait()
         assert executed == []
+        now_ns += 3_000_000_000
         if allowed:
             state.authorize_start(command.command_id)
         else:
             await state.cancel(command.command_id)
         await work
     assert executed == ([command.command_id] if allowed else [])
-    if not allowed:
+    if allowed:
+        pending = await journal.pending_result(command.device_id, command.command_id)
+        assert pending is not None
+        assert pending.collection_elapsed_ms == 175
+    else:
         assert await journal.begin(command, now=datetime.now(UTC)) == "canceled"
         assert await journal.pending(command.device_id) == []

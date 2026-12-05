@@ -96,10 +96,14 @@ def _text(value: object, maximum: int) -> str | None:
     return cleaned or None
 
 
-def _facts(rows: list[dict[str, object]]) -> list[SoftwareFactV1]:
+def _facts(rows: list[dict[str, object]], *, exact_name: str | None = None) -> list[SoftwareFactV1]:
+    wanted = exact_name.casefold() if exact_name is not None else None
     facts: dict[tuple[str, str, str], SoftwareFactV1] = {}
     for row in rows[:_MAX_LINUX_SCAN_RECORDS]:
-        name = _text(row.get("name"), 128)
+        raw_name = row.get("name")
+        if wanted is not None and (not isinstance(raw_name, str) or raw_name.casefold() != wanted):
+            continue
+        name = _text(raw_name, 128)
         if name is None:
             continue
         try:
@@ -142,8 +146,7 @@ def software_find(
 ) -> SoftwareFindResultV1:
     now = datetime.now(UTC)
     try:
-        needle = parameters.name.casefold()
-        matches = [fact for fact in _facts(query_inventory()) if needle in fact.name.casefold()][:20]
+        matches = _facts(query_inventory(), exact_name=parameters.name)[:20]
         return SoftwareFindResultV1(
             schema_version="software_find_result_v1",
             present=bool(matches), matches=matches,

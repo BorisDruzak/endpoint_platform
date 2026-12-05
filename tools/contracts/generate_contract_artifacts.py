@@ -102,17 +102,20 @@ from endpoint_server.updates.admin_routes import router as updates_admin_router 
 
 
 _SERVICE_OPERATION_PATHS = (
-    "/api/v1/devices/{device_id}/modules",
     "/api/v1/devices/{device_id}/cups/queue-configurations",
     "/api/v1/devices/{device_id}/cups/test-pages",
     "/api/v1/cups-operations/{operation_id}",
+    "/api/v1/devices/{device_id}/modules",
     "/api/v1/devices/{device_id}",
     "/api/v1/devices/{device_id}/capabilities",
+    "/api/v1/devices/{device_id}/diagnostic-presence",
+    "/api/v1/devices/{device_id}/diagnostic-session",
     "/api/v1/devices/{device_id}/operations",
     "/api/v1/operations/{operation_id}",
     "/api/v1/operations/{operation_id}/cancel",
     "/api/v1/devices/{device_id}/module-operations",
     "/api/v1/module-operations/{operation_id}",
+    "/api/v1/module-operations/{operation_id}/delivery",
     "/api/v1/module-capabilities",
     "/api/v1/modules",
     "/api/v1/modules/{module_key}",
@@ -846,7 +849,8 @@ def _service_operation_openapi() -> dict[str, object]:
                          '/api/admin/support-access/linux/devices/{device_id}/reset-registration',
                          '/api/admin/support-access/linux/devices/{device_id}/verify-access',
                          "/api/v1/device-binding/challenges", "/api/v1/device-binding/challenges/redeem",
-                         '/agent/v1/installation-events','/agent/v1/support-access/register','/agent/v1/support-access/policy','/agent/v1/support-access/status','/agent/v1/support-access/unregister')
+                         '/agent/v1/installation-events','/agent/v1/support-access/register',
+                         '/agent/v1/support-access/register-accepted-upgrade','/agent/v1/support-access/policy','/agent/v1/support-access/status','/agent/v1/support-access/unregister')
         },
         "components": generated["components"],
     }
