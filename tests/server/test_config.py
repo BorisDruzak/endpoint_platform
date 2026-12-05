@@ -117,6 +117,25 @@ def test_from_environment_loads_network_primitive_flag_and_allowlists(
     )
 
 
+@pytest.mark.parametrize("service_path_enabled", [False, True])
+@pytest.mark.parametrize("diagnostic_extensions_enabled", [False, True])
+def test_from_environment_keeps_workstation_diagnostic_flags_independent(
+    tmp_path: Path,
+    service_path_enabled: bool,
+    diagnostic_extensions_enabled: bool,
+) -> None:
+    environment = _environment(tmp_path)
+    if service_path_enabled:
+        environment["ENDPOINT_NETWORK_SERVICE_PATH_ENABLED"] = "true"
+    if diagnostic_extensions_enabled:
+        environment["ENDPOINT_DIAGNOSTIC_EXTENSIONS_ENABLED"] = "true"
+
+    settings = Settings.from_environment(environment)
+
+    assert settings.endpoint_network_service_path_enabled is service_path_enabled
+    assert settings.endpoint_diagnostic_extensions_enabled is diagnostic_extensions_enabled
+
+
 def test_from_environment_keeps_safe_read_primitive_flag_default_closed(
     tmp_path: Path,
 ) -> None:

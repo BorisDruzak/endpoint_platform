@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Security
+from fastapi import APIRouter, Depends, Header, Request, Security
 from fastapi.security import HTTPBearer
 from pydantic import BaseModel, ConfigDict
 
@@ -54,6 +54,7 @@ class ModuleCapabilityCatalogEnvelope(BaseModel):
     openapi_extra={"x-required-scopes": [MODULES_READ_SCOPE]},
 )
 async def get_module_capabilities(
+    request: Request,
     correlation_id: Annotated[
         str,
         Header(
@@ -66,4 +67,8 @@ async def get_module_capabilities(
     _: ServicePrincipal = Depends(require_service_scope(MODULES_READ_SCOPE)),
 ) -> ModuleCapabilityCatalogEnvelope:
     """Expose only versioned metadata from the server-owned closed registry."""
-    return ModuleCapabilityCatalogEnvelope(data=module_capability_catalog())
+    settings = request.app.state.settings
+    return ModuleCapabilityCatalogEnvelope(data=module_capability_catalog(
+        include_service_path=settings.endpoint_network_service_path_enabled,
+        include_diagnostic_extensions=settings.endpoint_diagnostic_extensions_enabled,
+    ))
