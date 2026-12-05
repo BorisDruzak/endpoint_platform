@@ -61,6 +61,11 @@ WSS and TLS observations with their own timestamps, and a separate completion
 marker containing only status and time. The report shows the age of historical
 observations and leaves missing observations unknown.
 
+`primitives/service_printer/handlers.py` reads Windows updater status through
+the existing SCM status helper when the agent can query status and service
+configuration is denied. The result reports the observed state and an unknown
+startup type.
+
 `primitives/eventlog/handlers.py` applies profile, time and severity filters
 in Windows Event Log or journald before the result limit. The `eventlog.metadata`
 capability reports the source and completeness alongside metadata-only events.

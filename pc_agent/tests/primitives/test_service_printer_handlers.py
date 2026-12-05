@@ -36,6 +36,31 @@ def test_fixed_service_catalog_maps_print_service_per_platform() -> None:
     assert "cups.service" in seen
 
 
+def test_windows_updater_status_survives_denied_config_read(monkeypatch) -> None:
+    from pc_agent.primitives.service_printer import handlers
+    from pc_agent.platform.windows import service_control
+
+    def deny_config(name: str):
+        assert name == "EndpointAgentUpdater"
+        raise handlers.psutil.AccessDenied(name=name)
+
+    monkeypatch.setattr(handlers.psutil, "win_service_get", deny_config, raising=False)
+    monkeypatch.setattr(service_control, "read_updater_service_status", lambda: "inactive")
+
+    result = handlers.service_status(
+        ServiceStatusParametersV1(
+            schema_version="service_status_v2_parameters_v1", service_key="endpoint_agent_updater"
+        ),
+        platform_name="windows",
+    )
+
+    assert result.status == "succeeded"
+    assert result.service is not None
+    assert result.service.installed is True
+    assert result.service.state == "stopped"
+    assert result.service.startup_type == "unknown"
+
+
 def test_no_printers_is_safe_empty_result_and_unknown_name_is_absent() -> None:
     from pc_agent.primitives.service_printer.handlers import printer_list, printer_status
 

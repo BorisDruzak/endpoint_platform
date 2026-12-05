@@ -74,6 +74,15 @@ def _windows_service_details(name: str) -> tuple[bool, str, str]:
         start = service.start_type()
     except psutil.NoSuchProcess:
         return False, "not_found", "unknown"
+    except psutil.AccessDenied:
+        from pc_agent.platform.windows import service_control
+
+        if name == service_control.UPDATER_SERVICE_NAME:
+            updater_state = service_control.read_updater_service_status()
+            status = {"active": "running", "inactive": "stopped"}.get(updater_state)
+            if status is not None:
+                return True, status, "unknown"
+        raise
     return (
         True,
         state if state in {"running", "stopped", "paused", "failed"} else "unknown",

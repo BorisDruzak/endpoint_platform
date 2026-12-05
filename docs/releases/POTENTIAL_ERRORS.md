@@ -69,6 +69,19 @@ records the follow-up fixes and tests on the signed Windows artifacts.
 The [Windows 3.2.282 Lab receipt](../verification/2026-11-28-windows-3.2.282-lab.md)
 records the signed candidate, VM coverage and original incident evidence.
 
+## Windows updater diagnostics on Foundation 3.2.297
+
+On the isolated staging agent, the service status recipe for EndpointAgent
+succeeded over WSS. The recipe for EndpointAgentUpdater returned
+`service_query_failed` although SCM reported the updater as installed and
+stopped. The running agent's service SID has `SERVICE_QUERY_STATUS`. The
+`psutil.win_service_get` call first requires `SERVICE_QUERY_CONFIG`.
+
+The Core diagnostic handler can read the allowed status through the existing
+SCM helper and return an unknown startup type. Verify this with a qualified
+Core candidate running under the installed service identity, then rerun the
+updater recipe over WSS and check the recorded lab result.
+
 ## November 30 follow-up — Support diagnostics after an upgrade
 
 **VM548 evidence.** During the stock .277 → .290 Lab trial, the provider
