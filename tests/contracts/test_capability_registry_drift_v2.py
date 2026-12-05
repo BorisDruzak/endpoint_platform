@@ -33,7 +33,10 @@ def test_executable_registry_matches_runtime_and_model_check() -> None:
         else:
             assert parameter_type is AGENT_DIAGNOSTIC_PARAMETERS[capability][1]
     for platform in ("linux_amd64", "windows_amd64"):
-        advertised = set(compatibility_agent_hello(platform=platform).capabilities)
+        default_capabilities = set(compatibility_agent_hello(platform=platform).capabilities)
+        assert "network.service_path" not in default_capabilities
+        advertised = set(compatibility_agent_hello(platform=platform, service_path_configured=True).capabilities)
+        assert advertised == default_capabilities | {"network.service_path"}
         expected = {name for name, descriptor in MODULE_CAPABILITY_REGISTRY.items() if platform in descriptor.metadata.platforms}
         assert expected <= advertised
         assert not (catalog - expected) & advertised
@@ -42,7 +45,7 @@ def test_executable_registry_matches_runtime_and_model_check() -> None:
 
 
 def test_latest_migration_installs_every_executable_capability() -> None:
-    migration = importlib.import_module("endpoint_server.db.migrations.versions.0028_capability_platform_v2")
+    migration = importlib.import_module("endpoint_server.db.migrations.versions.0058_core_diagnostic_steps")
     assert set(migration.CAPABILITY_NAMES) == set(MODULE_CAPABILITY_REGISTRY)
 
 
