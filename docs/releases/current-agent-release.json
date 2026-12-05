@@ -1107,12 +1107,12 @@
     "runtime_source_commit": "6ed41cd01d494e46111a452c2ae3a844f723175b"
   },
   "current_provider": {
-    "source_commit": "a901eed124a998c2671d17fe34e0d0ce598ef773",
-    "server_path": "/opt/endpoint-platform/releases/endpoint-platform-a901eed124a9",
-    "schema": "0051_staging_linux_worktime",
+    "source_commit": "53c2cd6199eed421ec6755fdb98a8e21c13e1859",
+    "server_path": "/opt/endpoint-platform/releases/endpoint-platform-53c2cd6199ee",
+    "schema": "0063_collection_elapsed",
     "api_and_worker_active": true,
-    "publication_verified_utc": "2026-11-11T16:58:14.859944+00:00",
-    "report": "docs/verification/2026-11-11-windows192-support-activation.md"
+    "publication_verified_utc": "2026-12-05T15:17:08.631616+00:00",
+    "report": "docs/verification/2026-12-05-workstation-diagnostics-provider.md"
   },
   "historical_windows177_provider_checkpoint": {
     "source_commit": "266e38e5c2ead35f95978da1b95cc7a4fadb2a82",
