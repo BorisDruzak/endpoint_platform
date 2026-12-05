@@ -170,6 +170,7 @@ def test_retained_executor_accepts_only_current_frozen_setup_identity(tmp_path,m
 @pytest.mark.parametrize('existing_target', [False, True])
 def test_executor_releases_all_snapshots_before_exec_handoff(tmp_path, monkeypatch, existing_target):
     from contextlib import contextmanager, nullcontext
+    import errno
     import hashlib
     from pathlib import Path
     from types import SimpleNamespace
@@ -186,6 +187,8 @@ def test_executor_releases_all_snapshots_before_exec_handoff(tmp_path, monkeypat
     copies = []
     @contextmanager
     def snapshot(path):
+        if path == target:
+            raise OSError(errno.ENOSPC, 'no room for a second Setup snapshot')
         copy = tmp_path/('snapshot-'+str(len(copies)))
         copy.write_bytes(Path(path).read_bytes())
         copies.append(copy)
@@ -208,6 +211,7 @@ def test_executor_releases_all_snapshots_before_exec_handoff(tmp_path, monkeypat
     if not hasattr(c.os, 'O_NOFOLLOW'):
         monkeypatch.setattr(c.os, 'O_NOFOLLOW', 0, raising=False)
         monkeypatch.setattr(c, '_sync_directory', lambda _path: None)
+    monkeypatch.setattr(c, 'verified_input_digest', lambda path: hashlib.sha256(path.read_bytes()).hexdigest())
     monkeypatch.setattr(c, 'snapshot', snapshot)
     monkeypatch.setattr(c.os, 'execv', execv)
     with pytest.raises(Handoff):
@@ -232,6 +236,7 @@ def test_executor_preserves_conflicting_retained_target(tmp_path, monkeypatch):
         pytest.fail('conflicting retained executor reached exec')
     monkeypatch.setattr(c.sys, 'frozen', True, raising=False)
     monkeypatch.setattr(c.sys, 'executable', str(executable))
+    monkeypatch.setattr(c, 'verified_input_digest', lambda path: hashlib.sha256(path.read_bytes()).hexdigest())
     monkeypatch.setattr(c, 'snapshot', snapshot)
     monkeypatch.setattr(c.os, 'execv', execv)
     with pytest.raises(InstallationPending, match='executor_conflict'):

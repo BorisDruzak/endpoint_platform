@@ -151,6 +151,7 @@ def _gateway_update_runtime(
         bearer_token=load_credential,
         session=session,
         data_root=runtime_data_root,
+        preserve_terminal_report=True,
     )
     return GatewayUpdateRuntime(
         adapter=adapter,

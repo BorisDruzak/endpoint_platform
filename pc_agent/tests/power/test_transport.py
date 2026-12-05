@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import pytest
 
+from endpoint_contracts.gateway_ws import AgentHelloV1
 from pc_agent.power.spool import PowerEventSpool
 from pc_agent.runtime import application
 from pc_agent.tests.transport.test_websocket_transport import (
@@ -45,11 +46,11 @@ def test_wss_hello_advertises_power_within_negotiated_feature_bound(monkeypatch,
             transport_mode="gateway_wss",
         )
     )
-    assert "endpoint.power-events.v1" in hello.protocol_features
-    assert "endpoint.policy-readiness.v1" in hello.protocol_features
-    assert len(hello.protocol_features) <= 9
+    wire_hello = AgentHelloV1.model_validate_json(hello.model_dump_json())
+    assert "endpoint.power-events.v1" in wire_hello.protocol_features
+    assert "endpoint.policy-readiness.v1" in wire_hello.protocol_features
     # Hello's compatibility http-pull boot ID must not become native evidence.
-    assert not hello.boot_id or hello.boot_id == "http-pull"
+    assert not wire_hello.boot_id or wire_hello.boot_id == "http-pull"
 
 @pytest.mark.parametrize("maximum_identifiers", [False, True])
 async def test_near_limit_spool_batches_drain_through_real_wire_parser(tmp_path, maximum_identifiers):

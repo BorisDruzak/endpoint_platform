@@ -21,6 +21,16 @@ def test_user_unit_preserves_host_uid_namespace_for_mutual_ipc():
     assert service.get('NoNewPrivileges') == 'yes'
     assert service.get('RestrictAddressFamilies') == 'AF_UNIX'
 
+
+def test_sensor_autostart_registers_kde_and_gnome_desktops():
+    from configparser import ConfigParser
+    desktop = ConfigParser(interpolation=None)
+    desktop.read(SOURCE.with_name('endpoint-user-sensor.desktop'), encoding='utf-8')
+    entry = desktop['Desktop Entry']
+    assert set(entry['OnlyShowIn'].rstrip(';').split(';')) == {'KDE', 'GNOME'}
+    assert entry['Exec'] == '/usr/lib/endpoint-agent/start-user-sensor --autostart'
+
+
 def _module():
     spec = importlib.util.spec_from_file_location('alt_sensor_start', SOURCE)
     module = importlib.util.module_from_spec(spec)
