@@ -2012,6 +2012,8 @@
     },
     {
       "after": "3.2.298",
+      "bound_at": "2026-12-05T15:32:48.247684+00:00",
+      "build_revision": "537211d53fe214062538b7e7b3cd1c0017396eb5",
       "inventories": {
         "production": {
           "observed_at": "2026-12-05T15:25:44.820663+00:00",
