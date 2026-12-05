@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 import ipaddress
 import json
@@ -620,8 +620,12 @@ async def test_default_false_module_platform_flag_registers_no_module_routes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("service_path_enabled", [False, True])
+@pytest.mark.parametrize("extended_diagnostics_enabled", [False, True])
 async def test_module_capability_catalog_is_flagged_scoped_and_closed(
     route_fixture: RouteFixture,
+    service_path_enabled: bool,
+    extended_diagnostics_enabled: bool,
 ) -> None:
     disabled = create_app(
         _settings(enabled=True, module_platform_enabled=False),
@@ -630,7 +634,11 @@ async def test_module_capability_catalog_is_flagged_scoped_and_closed(
     assert "/api/v1/module-capabilities" not in disabled.openapi()["paths"]
 
     app = create_app(
-        _settings(enabled=True, module_platform_enabled=True),
+        replace(
+            _settings(enabled=True, module_platform_enabled=True),
+            endpoint_network_service_path_enabled=service_path_enabled,
+            endpoint_diagnostic_extensions_enabled=extended_diagnostics_enabled,
+        ),
         route_fixture.session_provider,
     )
     async with httpx.AsyncClient(
@@ -669,7 +677,11 @@ async def test_module_capability_catalog_is_flagged_scoped_and_closed(
         "adapter.list",
         "system.service_status",
     ]
-    assert len(payload["items"]) == 21
+    assert len(payload["items"]) == 21 + service_path_enabled + 3 * extended_diagnostics_enabled
+    capabilities = {item["capability"] for item in payload["items"]}
+    assert ("network.service_path" in capabilities) is service_path_enabled
+    extensions = {"eventlog.metadata", "printer.queue.inspect", "system.resource_series"}
+    assert capabilities & extensions == (extensions if extended_diagnostics_enabled else set())
     assert payload["items"][6]["capability"] == "system.resource_snapshot"
     assert payload["items"][4]["parameters"] == []
     assert payload["items"][5]["parameters"] == [

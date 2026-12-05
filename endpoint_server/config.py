@@ -178,6 +178,7 @@ class Settings:
     trusted_proxy_cidrs: tuple[Network, ...] = ()
     endpoint_operations_api_enabled: bool = False
     endpoint_network_primitives_enabled: bool = False
+    endpoint_network_service_path_enabled: bool = False
     endpoint_read_only_primitives_enabled: bool = False
     endpoint_system_primitives_enabled: bool = False
     endpoint_process_primitives_enabled: bool = False
@@ -319,6 +320,10 @@ class Settings:
             "ENDPOINT_NETWORK_PRIMITIVES_ENABLED",
             values.get("ENDPOINT_NETWORK_PRIMITIVES_ENABLED", ""),
         )
+        endpoint_network_service_path_enabled = _parse_optional_boolean(
+            "ENDPOINT_NETWORK_SERVICE_PATH_ENABLED",
+            values.get("ENDPOINT_NETWORK_SERVICE_PATH_ENABLED", ""),
+        )
         endpoint_read_only_primitives_enabled = _parse_optional_boolean(
             "ENDPOINT_READ_ONLY_PRIMITIVES_ENABLED",
             values.get("ENDPOINT_READ_ONLY_PRIMITIVES_ENABLED", ""),
@@ -416,6 +421,7 @@ class Settings:
             trusted_proxy_cidrs=trusted_proxy_cidrs,
             endpoint_operations_api_enabled=endpoint_operations_api_enabled,
             endpoint_network_primitives_enabled=endpoint_network_primitives_enabled,
+            endpoint_network_service_path_enabled=endpoint_network_service_path_enabled,
             endpoint_read_only_primitives_enabled=endpoint_read_only_primitives_enabled,
             endpoint_system_primitives_enabled=endpoint_system_primitives_enabled,
             endpoint_process_primitives_enabled=endpoint_process_primitives_enabled,

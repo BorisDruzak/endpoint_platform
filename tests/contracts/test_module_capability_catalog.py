@@ -102,7 +102,10 @@ def test_module_capability_catalog_publishes_closed_authoring_descriptors() -> N
         "adapter.list",
         "system.service_status",
     ]
-    assert len(items) == 21
+    assert len(items) == 25
+    assert {item["capability"] for item in items[21:]} == {
+        "network.service_path", "eventlog.metadata", "printer.queue.inspect", "system.resource_series",
+    }
     assert [item["parameters"] for item in items[:6]] == [
         [
             _parameter("target", "string", ["input", "literal"]),
