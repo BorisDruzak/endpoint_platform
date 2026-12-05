@@ -2,6 +2,7 @@
 import importlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -778,6 +779,9 @@ def test_native_setup_bundle_recovery_preserves_servicing_evidence(durable_files
     monkeypatch.setattr(os_runtime, 'WindowsFOD', lambda _: fod)
     monkeypatch.setattr(native, 'production_roots', lambda: (fod.root, fod.root / 'program'))
     monkeypatch.setattr(native, '_windows_build', lambda: 19045 if history == 'missing_lock' else 26300)
+    # This fixture exercises workstation fallback, including on Windows Server CI hosts.
+    workstation = SimpleNamespace(product_type=1)
+    monkeypatch.setattr(native, 'sys', SimpleNamespace(getwindowsversion=lambda: workstation))
     monkeypatch.setattr(fod, 'write_receipt', lambda *_: pytest.fail('historical receipt rewritten'))
     monkeypatch.setattr(fod, 'install', lambda *_: pytest.fail('historical worker replayed'))
     monkeypatch.setattr(fod, 'verify', lambda: pytest.fail('inbox OpenSSH selected'))
