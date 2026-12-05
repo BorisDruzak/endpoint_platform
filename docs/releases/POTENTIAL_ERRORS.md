@@ -29,9 +29,12 @@ type from the Windows Server runner. Overriding the product type to Server
 locally reproduced the same 12 failures. The test-only correction supplies
 the workstation product type and all 14 cases pass under the same simulation.
 The 3.2.301 signed Core passed its isolated OTA and post-restart handshake.
-Hosted verification of the corrected fixture is pending.
+The corrected Windows job passed 3,769 tests with four skipped on revision
+`82b939a640643e7c4bfb4302aa179eba3c349fc8`. That verification belongs to the
+fixture correction. Core 3.2.301 retains the original frozen source identity.
 [Windows 3.2.299 CI](https://github.com/BorisDruzak/endpoint_platform/actions/runs/47539934313/job/145735689278)
 [Windows 3.2.301 CI](https://github.com/BorisDruzak/endpoint_platform/actions/runs/47542016808/job/145742175583)
+[Corrected Windows CI](https://github.com/BorisDruzak/endpoint_platform/actions/runs/47546734060/job/145756926621)
 
 ### Provider and Linux runtime tests reach the hosted timeout
 
