@@ -114,7 +114,7 @@ jobs:
       - name: Run server and Linux agent runtime suites
         run: >-
           timeout --signal=INT --kill-after=30s 20m
-          python -m pytest tests pc_agent/tests -q -o faulthandler_timeout=120 --ignore=pc_agent/tests/windows
+          python -u -m pytest tests pc_agent/tests -v -o faulthandler_timeout=120 --ignore=pc_agent/tests/windows
           --junitxml=artifacts/endpoint-operations-provider.xml
 
       - name: Verify Linux packaging and frozen Core
