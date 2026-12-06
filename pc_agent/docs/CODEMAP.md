@@ -679,6 +679,9 @@ ALT software inventory scans up to 8192 records, fails on overflow, and no longe
 silently discards installed packages after record 2048.
 
 `runtime/diagnostic_preflight.py` records bounded local diagnostic evidence.
+In ALT launcher update mode, a rejected Gateway TLS handshake is
+recorded locally and retried after the runtime reconnect delay. The runtime keeps
+certificate verification enabled and the launcher keeps the selected Core.
 The WSS capability negotiation gates workstation extensions and collection
 duration. Linux journal diagnostics distinguish access denial from an empty
 result. HTTPS and peripheral summaries are registered on both platforms.
