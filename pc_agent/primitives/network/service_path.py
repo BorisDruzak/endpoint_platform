@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import base64
 import http.client
 import io
 import ipaddress
+import json
+import os
 import socket
 import ssl
+import subprocess
 import time
 from collections.abc import Mapping
 from contextlib import ExitStack
@@ -25,12 +29,14 @@ from endpoint_contracts.network_service_path import (
     ServicePathReasonV1,
     ServicePathStageV1,
 )
+from pc_agent.context_profiles.probe import _execute_bounded_command
 
 from .destinations import ServiceDestination
 from .policy import AgentNetworkProbePolicy, NetworkProbeDenied
 
 
 _STAGE_TIMEOUT = 4.0
+_IS_WINDOWS = os.name == "nt"
 _HTTP_HEADER_MAX_BYTES = 65536
 _ADDRESS_FAMILIES = {"ipv4": socket.AF_INET, "ipv6": socket.AF_INET6}
 _TIMEOUT_REASONS = {
@@ -49,9 +55,43 @@ class _ProbeFailure(Exception):
         self.reason = reason
 
 
+def _windows_dns_only(hostname: str, port: int, family: socket.AddressFamily, timeout: float) -> list[tuple[int, tuple]]:
+    record_type = {socket.AF_INET: "A", socket.AF_INET6: "AAAA"}.get(family, "A_AAAA")
+    quoted_name = hostname.replace("'", "''")
+    script = (
+        "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue';"
+        f"$answers=@(Resolve-DnsName -Name '{quoted_name}' -Type {record_type} -DnsOnly | "
+        "Where-Object { $_.Section -eq 'Answer' -and $_.IPAddress } | "
+        "Select-Object -First 16 -ExpandProperty IPAddress);"
+        "ConvertTo-Json -Compress -InputObject $answers"
+    )
+    executable = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    try:
+        output = _execute_bounded_command(
+            (str(executable), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded),
+            timeout, 8192, check_exit=True,
+        )
+        addresses = json.loads(output)
+        if not isinstance(addresses, list) or len(addresses) > 16 or not all(isinstance(item, str) for item in addresses):
+            return []
+        endpoints = []
+        for value in addresses:
+            address = ipaddress.ip_address(value)
+            actual_family = socket.AF_INET if address.version == 4 else socket.AF_INET6
+            endpoint = (str(address), port) if address.version == 4 else (str(address), port, 0, 0)
+            endpoints.append((actual_family, endpoint))
+        return endpoints
+    except subprocess.TimeoutExpired as error:
+        raise TimeoutError from error
+    except (OSError, ValueError):
+        return []
+
+
 def _resolve(hostname: str, port: int, family: socket.AddressFamily) -> list[tuple[int, tuple]]:
     # getaddrinfo has no portable per-call timeout. The command worker owns this
     # daemon thread and is torn down after its one response.
+    deadline = time.monotonic() + _STAGE_TIMEOUT
     reply: Queue[list[tuple[int, tuple]] | OSError] = Queue(maxsize=1)
 
     def lookup() -> None:
@@ -63,10 +103,19 @@ def _resolve(hostname: str, port: int, family: socket.AddressFamily) -> list[tup
 
     Thread(target=lookup, daemon=True).start()
     try:
-        result = reply.get(timeout=_STAGE_TIMEOUT)
+        result = reply.get(timeout=max(0.0, deadline - time.monotonic()))
     except Empty as error:
         raise TimeoutError from error
     if isinstance(result, OSError):
+        if _IS_WINDOWS and isinstance(result, socket.gaierror):
+            # Winsock can reject a resolved hostname when it finds no usable
+            # route. DNS-only answers let the route stage check that separately.
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError from result
+            resolved = _windows_dns_only(hostname, port, family, remaining)
+            if resolved:
+                return resolved
         raise result
     return result
 

@@ -18,8 +18,15 @@ command over bounded stdin/stdout frames. It passes the local network policy,
 checks result identity and assigns the worker to a Windows Job or POSIX process
 group before dispatch. Fixed POSIX probes inherit that process group. Execution
 uses the earlier of the command deadline and the capability budget. The maximum
-is 45 seconds for context, 10 for DNS, 25 for TCP, 35 for ping, and 12 for other
-read-only commands. Timeout and cancellation terminate the owned process tree.
+is 45 seconds for context, 10 for DNS, 25 for TCP, 35 for ping, 23 for service
+path diagnostics, and 12 for other read-only commands. Timeout and cancellation
+terminate the owned process tree.
+
+`primitives/network/service_path.py` uses the agent-local catalog for the
+DNS, route, TCP, TLS, and HTTP stages. A failed Winsock lookup can use one
+bounded Windows DNS-only query within the same DNS deadline. Its numeric
+answers still pass the network policy before the route stage. The TLS and
+HTTP stages use the checked address and the original catalog hostname.
 
 Windows inventory-directed Setup and its provisioner use
 `core/device_fingerprint.collect_windows_inventory_fingerprint`. The original
