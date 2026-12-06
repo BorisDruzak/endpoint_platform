@@ -9,7 +9,7 @@ from pydantic import Field
 from sqlalchemy import select
 
 from endpoint_contracts.base import ContractModelV1
-from endpoint_contracts.setup_updates import SetupReleaseManifestV1
+from endpoint_contracts.setup_updates import SetupReleaseManifestV1, SourceRevision
 from endpoint_contracts.updates import UpdateIdentifierV1
 from endpoint_server.db.models import WindowsSetupRelease
 from .models import SetupRelease
@@ -20,6 +20,7 @@ class VerifiedSetupReceipt(ContractModelV1):
     manifest: SetupReleaseManifestV1
     product_code: str = Field(pattern=r'^\{[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}\}$')
     publisher: str = Field(min_length=1, max_length=512)
+    setup_source_revision: SourceRevision | None = None
 
 
 class VerifiedSetupRegistration(ContractModelV1):
@@ -70,6 +71,7 @@ def _matches_pe(path: Path, manifest: SetupReleaseManifestV1, *, verify_sha256: 
 
 async def require_reviewed_native(session, receipt: VerifiedSetupReceipt, *, artifact_root, lock: bool) -> None:
     manifest = receipt.manifest
+    setup_source_revision = receipt.setup_source_revision or manifest.source_revision
     query = select(WindowsSetupRelease).where(WindowsSetupRelease.artifact_identifier == manifest.artifact_name)
     if lock:
         query = query.with_for_update()
@@ -78,7 +80,7 @@ async def require_reviewed_native(session, receipt: VerifiedSetupReceipt, *, art
             or native.filename != manifest.artifact_name
             or native.filename != f'EndpointAgentSetup-{native.version}-x64.exe'
             or native.agent_version != manifest.version or native.setup_sha256 != manifest.sha256
-            or native.source_commit != manifest.source_revision or native.msi_source_commit != manifest.source_revision
+            or native.source_commit != setup_source_revision or native.msi_source_commit != manifest.source_revision
             or native.msi_sha256 != manifest.msi_sha256 or native.product_code != receipt.product_code
             or native.authenticode_status != 'valid' or native.msi_authenticode_status != 'valid'
             or native.authenticode_publisher != receipt.publisher or native.msi_authenticode_publisher != receipt.publisher):
