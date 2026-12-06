@@ -161,8 +161,8 @@ def _observed_outcome(result: ModuleStepSafeResultV1):
             return "positive"
         case NetworkServicePathResultV1(outcome="unhealthy"):
             return "negative"
-        case ProcessFindResultV1(present=True):
-            return "positive"
+        case ProcessFindResultV1(error_code="process_find_name_unavailable"):
+            return "unknown"
     if result.status == "failed":
         return "unknown"
     match result:

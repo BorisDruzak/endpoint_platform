@@ -20,6 +20,9 @@ from pc_agent.runtime.command_executor import CommandExecutor
 from pc_agent.transport.protocol import compatibility_agent_hello
 
 
+_SYSTEM_RESOLVE = service_path._resolve
+
+
 @pytest.fixture
 def destination():
     return service_path.ServiceDestination(
@@ -115,6 +118,75 @@ def probe(monkeypatch, destination):
         )
 
     return run, calls, scenario
+
+
+@pytest.mark.parametrize(("family", "address", "endpoint"), [
+    (socket.AF_INET, "192.0.2.77", ("192.0.2.77", 8443)),
+    (socket.AF_INET6, "2001:db8::77", ("2001:db8::77", 8443, 0, 0)),
+])
+def test_windows_resolver_uses_dns_answer_when_winsock_cannot_select_route(
+    monkeypatch, family, address, endpoint,
+):
+    def winsock_failure(*_args):
+        raise socket.gaierror(11004, "No usable address")
+
+    commands = []
+
+    def dns_only(command, timeout, limit, *, check_exit):
+        commands.append((command, timeout, limit, check_exit))
+        return f'["{address}"]'.encode("ascii")
+
+    monkeypatch.setattr(service_path, "_IS_WINDOWS", True, raising=False)
+    monkeypatch.setattr(socket, "getaddrinfo", winsock_failure)
+    monkeypatch.setattr(service_path, "_execute_bounded_command", dns_only, raising=False)
+
+    assert service_path._resolve("app.example.test", 8443, family) == [(family, endpoint)]
+    assert len(commands) == 1
+    command, timeout, limit, check_exit = commands[0]
+    assert command[0].endswith("powershell.exe")
+    assert "-EncodedCommand" in command
+    assert 0 < timeout <= service_path._STAGE_TIMEOUT
+    assert check_exit is True
+    assert 0 < limit <= 16384
+
+
+def test_windows_dns_only_no_address_preserves_winsock_failure(monkeypatch):
+    original = socket.gaierror(socket.EAI_NONAME, "No such host")
+
+    def winsock_failure(*_args):
+        raise original
+
+    monkeypatch.setattr(service_path, "_IS_WINDOWS", True, raising=False)
+    monkeypatch.setattr(socket, "getaddrinfo", winsock_failure)
+    monkeypatch.setattr(service_path, "_execute_bounded_command", lambda *_, **_options: b"[]", raising=False)
+
+    with pytest.raises(socket.gaierror) as failure:
+        service_path._resolve("missing.example.test", 8443, socket.AF_INET)
+    assert failure.value is original
+
+
+def test_windows_dns_only_answer_reaches_route_before_tcp(monkeypatch, probe):
+    run, calls, scenario = probe
+    scenario.route_error = OSError("No route")
+
+    def winsock_failure(*_args):
+        raise socket.gaierror(11001, "No usable address")
+
+    monkeypatch.setattr(service_path, "_resolve", _SYSTEM_RESOLVE)
+    monkeypatch.setattr(service_path, "_IS_WINDOWS", True)
+    monkeypatch.setattr(socket, "getaddrinfo", winsock_failure)
+    monkeypatch.setattr(service_path, "_execute_bounded_command", lambda *_, **_options: b'["192.0.2.77"]')
+
+    result = run()
+
+    assert result.checked_address.address == "192.0.2.77"
+    assert result.route_source_address is None
+    assert [(step.stage, step.status, step.reason) for step in result.steps] == [
+        ("dns", "succeeded", None), ("route", "failed", "route_unavailable"),
+        ("tcp", "skipped", "dependency_failed"), ("tls", "skipped", "dependency_failed"),
+        ("http", "skipped", "dependency_failed"),
+    ]
+    assert calls == [(socket.SOCK_DGRAM, socket.AF_INET, ("192.0.2.77", 8443))]
 
 
 def test_service_probe_uses_one_validated_connection_without_following_redirects(probe) -> None:

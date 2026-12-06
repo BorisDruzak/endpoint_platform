@@ -18,8 +18,15 @@ command over bounded stdin/stdout frames. It passes the local network policy,
 checks result identity and assigns the worker to a Windows Job or POSIX process
 group before dispatch. Fixed POSIX probes inherit that process group. Execution
 uses the earlier of the command deadline and the capability budget. The maximum
-is 45 seconds for context, 10 for DNS, 25 for TCP, 35 for ping, and 12 for other
-read-only commands. Timeout and cancellation terminate the owned process tree.
+is 45 seconds for context, 10 for DNS, 25 for TCP, 35 for ping, 23 for service
+path diagnostics, and 12 for other read-only commands. Timeout and cancellation
+terminate the owned process tree.
+
+`primitives/network/service_path.py` uses the agent-local catalog for the
+DNS, route, TCP, TLS, and HTTP stages. A failed Winsock lookup can use one
+bounded Windows DNS-only query within the same DNS deadline. Its numeric
+answers still pass the network policy before the route stage. The TLS and
+HTTP stages use the checked address and the original catalog hostname.
 
 Windows inventory-directed Setup and its provisioner use
 `core/device_fingerprint.collect_windows_inventory_fingerprint`. The original
@@ -679,6 +686,9 @@ ALT software inventory scans up to 8192 records, fails on overflow, and no longe
 silently discards installed packages after record 2048.
 
 `runtime/diagnostic_preflight.py` records bounded local diagnostic evidence.
+In ALT launcher update mode, a rejected Gateway TLS handshake is
+recorded locally and retried after the runtime reconnect delay. The runtime keeps
+certificate verification enabled and the launcher keeps the selected Core.
 The WSS capability negotiation gates workstation extensions and collection
 duration. Linux journal diagnostics distinguish access denial from an empty
 result. HTTPS and peripheral summaries are registered on both platforms.
@@ -749,6 +759,18 @@ the external operator signer; only the pinned public key ships. Installation,
 environment CA and unique one-use enrollment remain explicit native provisioning;
 the public kit carries no device state or credential. No Gateway contract,
 immutable runtime, automatic updater or server API is changed by this packaging.
+
+## Process diagnostics
+
+`primitives/system_process/handlers.py` matches raw process names exactly
+using case-insensitive comparison. Windows reads IDs and executable names
+from `platform/windows/process_snapshot.py` in one process snapshot. ALT uses
+the bounded psutil name scan. Both collect metrics for at most 20 matches.
+Windows checks the name again before reading metrics from a selected PID.
+Missing metrics preserve the name and PID observed in the scan. A failed
+or incomplete name scan has an unknown diagnostic outcome, with any retained
+matches available as observations. The `process_find_result_v1` wire shape
+continues to carry the outcome, count and reason for existing consumers.
 
 ## Excluded legacy surfaces
 
