@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import ssl
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
@@ -35,6 +36,18 @@ class GatewayTerminalError(RuntimeError):
 
 class GatewayProtocolIncompatible(GatewayTerminalError):
     """Authenticated control frames cannot be understood by this Agent version."""
+
+
+def is_gateway_tls_failure(error: BaseException) -> bool:
+    """Recognize TLS rejection even when transport adapters wrap the failure."""
+    cause = error
+    for _ in range(4):
+        if isinstance(cause, ssl.SSLError):
+            return True
+        if cause.__cause__ is None:
+            break
+        cause = cause.__cause__
+    return False
 
 
 @dataclass(frozen=True, slots=True)

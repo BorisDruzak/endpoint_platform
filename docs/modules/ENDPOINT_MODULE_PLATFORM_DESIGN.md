@@ -23,6 +23,8 @@ pages of the bounded lab history. Validation and lab histories are paginated.
 The server repeats that check when accepting labs and publishing.
 Lab execution remains disabled in production until a compatible connected
 test Agent and target policy have been verified.
+The Console distinguishes an unsuccessful or incomplete process-name search
+from a completed search with no match in both module trials and operation details.
 
 ## Status and baseline
 

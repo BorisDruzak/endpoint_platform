@@ -171,6 +171,34 @@ describe('Русский интерфейс Console', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Закрепить результат' }))
     expect(await screen.findByText(/Результат закреплён/)).toBeTruthy()
   })
+  it.each([
+    { status: 'failed', error: 'process_find_timed_out', present: false, outcome: 'Не удалось установить' },
+    { status: 'succeeded', error: 'process_find_name_unavailable', present: true, outcome: 'Не удалось установить' },
+    { status: 'succeeded', error: null, present: false, outcome: 'Не найден' },
+  ])('показывает исход поиска процесса при $status / $error', async ({ status, error, present, outcome }) => {
+    const operation = {
+      operation_id: 'process-operation', device_id: 'device-1', device_name: 'PC-01',
+      capability: 'endpoint.module.recipe', status, owner: 'helpdesk',
+      created_at: '2026-09-24T08:00:00Z', deadline_at: '2026-09-24T09:00:00Z',
+      completed_at: '2026-09-24T08:01:00Z', duration_ms: 60000,
+    }
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.includes('/api/admin/operations?')) return jsonResponse({ data: [operation], total: 1 })
+      if (url.endsWith('/api/admin/operations/process-operation')) return jsonResponse({
+        data: operation, safe_result: null, evidence: null,
+        module_detail: {
+          module_key: 'process.presence.check', version: '1.0.1',
+          steps: [{ sequence: 0, capability: 'process.find', status, error_code: error,
+            safe_result: { schema_version: 'process_find_result_v1', status, error_code: error, present } }],
+        },
+      })
+      throw new Error('Unexpected route ' + url)
+    }))
+    render(<MemoryRouter initialEntries={['/admin/operations']}><OperationsPage /></MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Операция' })
+    expect(await within(dialog).findByText(outcome, { exact: true })).toBeTruthy()
+  })
   it('показывает поля инвентаризации и других профилей понятными подписями', async () => {
     const observed_at = '2026-09-24T08:00:00Z'
     vi.stubGlobal('fetch', vi.fn(async (url: string) => jsonResponse(

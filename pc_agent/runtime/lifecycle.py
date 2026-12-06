@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
@@ -36,6 +37,7 @@ from pc_agent.transport.base import (
     GatewayIdle,
     GatewayRetryableError,
     GatewayTerminalError,
+    is_gateway_tls_failure,
     GatewayProtocolIncompatible,
     GatewayTransport,
 )
@@ -378,7 +380,15 @@ class RuntimeLifecycle:
                     )
                     next_delay = self._dependencies.reconnect_delay
                 except TerminalTransportError as error:
-                    if self._dependencies.recover_protocol_errors and isinstance(error, GatewayProtocolIncompatible):
+                    retry_tls = (
+                        stage == "gateway_connect"
+                        and os.environ.get("ENDPOINT_AGENT_ALT_UPDATE_MODE") == "1"
+                        and is_gateway_tls_failure(error)
+                    )
+                    retry_protocol = self._dependencies.recover_protocol_errors and isinstance(error, GatewayProtocolIncompatible)
+                    if retry_tls or retry_protocol:
+                        if retry_tls and canary_status_writer is not None:
+                            canary_status_writer.write_not_ready()
                         self._endpoint_state = "disconnected"
                         self._status.record_reconnect(error)
                         logger.warning("control_channel_recoverable_failure")
