@@ -6,7 +6,6 @@ import json
 import logging
 import os
 import re
-import ssl
 import stat
 import subprocess
 import tempfile
@@ -20,7 +19,7 @@ from endpoint_contracts.base import ContractModelV1
 from endpoint_contracts.service_printer_primitives import ServiceStatusParametersV1, ServiceStatusResultV1
 from pc_agent.context_profiles.probe import _execute_bounded_command
 from pc_agent.primitives.service_printer.handlers import service_status
-from pc_agent.transport.base import GatewayCredentialRejected, GatewayProtocolIncompatible
+from pc_agent.transport.base import GatewayCredentialRejected, GatewayProtocolIncompatible, is_gateway_tls_failure
 
 
 _LOG = logging.getLogger(__name__)
@@ -101,17 +100,6 @@ def _read_record(path: Path) -> bytes:
     return payload
 
 
-def _tls_rejected(error: BaseException) -> bool:
-    cause = error
-    for _ in range(4):
-        if isinstance(cause, ssl.SSLError):
-            return True
-        if cause.__cause__ is None:
-            break
-        cause = cause.__cause__
-    return False
-
-
 class LocalDiagnosticEvidence:
     """Best-effort local history. Errors in this sink cannot stop the agent."""
 
@@ -139,7 +127,7 @@ class LocalDiagnosticEvidence:
 
     def record_gateway_failure(self, error: BaseException, *, at: datetime | None = None) -> None:
         when = at or datetime.now(UTC)
-        if _tls_rejected(error):
+        if is_gateway_tls_failure(error):
             tls = TlsObservation(status="rejected", observed_at=when)
             reason = "gateway_tls_rejected"
         else:

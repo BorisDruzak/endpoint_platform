@@ -67,6 +67,9 @@ Core is reported from the local release selector. The runtime keeps the last
 WSS and TLS observations with their own timestamps, and a separate completion
 marker containing only status and time. The report shows the age of historical
 observations and leaves missing observations unknown.
+During a package-managed ALT Gateway connection, a rejected TLS handshake is
+recorded locally and retried after the runtime reconnect delay. The runtime keeps
+certificate verification enabled and the launcher keeps the selected Core.
 
 `primitives/eventlog/handlers.py` applies profile, time and severity filters
 in Windows Event Log or journald before the result limit. The `eventlog.metadata`

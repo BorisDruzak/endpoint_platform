@@ -1850,6 +1850,29 @@ async def test_terminal_gateway_session_reports_the_failure_before_exit():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("package_managed", [True, False])
+async def test_gateway_certificate_failure_does_not_restart_package_managed_core(package_managed):
+    import ssl
+
+    from pc_agent.transport.base import GatewayTerminalError
+
+    error = GatewayTerminalError("certificate verification failed")
+    error.__cause__ = ssl.SSLCertVerificationError("synthetic untrusted issuer")
+    events: list[str] = []
+    sleeps: list[float] = []
+    failures: list[BaseException] = []
+    dependencies = _dependencies(events, [error, None], sleeps=sleeps)
+    settings = SimpleNamespace(package_managed_updates=package_managed)
+    status = RuntimeStatus(gateway_failure_sink=failures.append)
+
+    assert await RuntimeLifecycle(settings, dependencies, status).run() == (0 if package_managed else 1)
+    assert events.count("credential.load") == 1
+    assert events.count("transport.connect") == (2 if package_managed else 1)
+    assert sleeps == ([0.25] if package_managed else [])
+    assert failures == [error]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("outcome,exit_code", [
     (None, 0),
     (CredentialRejected("expected"), 75),
