@@ -31,6 +31,7 @@ from pc_agent.enrollment_identity import (
     ENROLLMENT_IDENTITY_FILENAME,
     read_enrollment_device_id,
 )
+from pc_agent.installer_progress import observe_progress, report_progress
 from pc_agent.platform.windows.update_paths import WindowsUpdatePaths
 from pc_agent.platform.windows.update_transaction import update_transaction, active_update_state, UpdateInProgress
 from pc_agent.platform.windows.acl import PyWin32AclAdapter, WindowsAclError
@@ -290,6 +291,7 @@ def _recovery_setup_image(msi_path: Path, manifest_path: Path, *, recover_failed
 def _install_embedded_msi(
     msi_path: Path, *, inventory_fresh_only: bool = False, recover_failed_core: bool = False,
 ) -> int:
+    report_progress("PACKAGE", "STARTED")
     manifest_path, wrapper_path = _verify_embedded_msi(msi_path)
     operation = ['-Operation','RecoverInterruptedInstall'] if _embedded_recovery_operation(msi_path) else []
     if recover_failed_core:
@@ -335,6 +337,7 @@ def _install_embedded_msi(
             )
     except OSError as error:
         raise SetupInstallError("MSI_EVIDENCE_FAILED") from error
+    report_progress("PACKAGE", "FINISHED", completed.returncode, "NATIVE_WRAPPER_EXIT")
     if completed.returncode == 61:
         raise SetupInstallError("UPDATE_IN_PROGRESS")
     if completed.returncode == 62:
@@ -1053,6 +1056,7 @@ def _agent_service_running() -> bool:
 def _wait_for_agent_service_running(
     *, timeout_seconds: float = 30.0, poll_seconds: float = 0.5
 ) -> bool:
+    report_progress("SERVICE", "STARTED")
     deadline = time.monotonic() + timeout_seconds
     while True:
         if _agent_service_running():
@@ -1257,6 +1261,11 @@ def _complete(
     result = _finish(
         data_root, status=status, code=code, stage=stage, detail=safe_detail
     )
+    if code == EXIT_APPROVAL_TIMEOUT and status == "TIMED_OUT":
+        ui_detail = "APPROVAL_TIMEOUT"
+    else:
+        ui_detail = safe_detail
+    report_progress("PACKAGE" if stage == "MSI" else stage, status, code, ui_detail, terminal=True)
     if not args.quiet:
         _show_result_dialog(status, code, safe_detail)
     return result
@@ -1377,6 +1386,7 @@ def _inventory_slot_clean(data_root: Path) -> bool:
 
 
 def _install_support_after_native(data_root: Path) -> bool:
+    report_progress("SUPPORT", "STARTED")
     pending = False
     try:
         from pc_agent.platform.windows.installation_notification import sync_enrolled_installation
@@ -1402,6 +1412,7 @@ def _install_support_after_native(data_root: Path) -> bool:
 
 
 def _activate_enrolled_support(data_root: Path) -> bool:
+    report_progress("SUPPORT", "STARTED")
     support_details = {}
     try:
         from pc_agent.platform.windows.provision import install_enrolled_support
@@ -1584,12 +1595,36 @@ def _has_interrupted_staged_msi(paths: WindowsUpdatePaths) -> bool:
         return False
 
 
+def _show_setup_window() -> int:
+    from pc_agent.platform.windows.setup_progress_ui import SetupProgressWindow
+
+    window = SetupProgressWindow(_diagnostics_root() / "install.log")
+    try:
+        window.start()
+    except OSError:
+        return main([])
+    with observe_progress(window.update):
+        try:
+            code = main(["--quiet"])
+        except Exception:
+            code = _complete(argparse.Namespace(quiet=True), _data_root(), status="INSTALL_FAILED",
+                             code=EXIT_INSTALL_FAILED, detail="UNEXPECTED_SETUP_ERROR")
+    event = window.finish(code)
+    try:
+        window.wait_closed()
+    except OSError:
+        _show_result_dialog(event.status, code, event.detail or event.status)
+    return code
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     from pc_agent.platform.windows.installation_notification import notification_main
     notification = notification_main(argv)
     if notification is not None:
         return notification
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if argv is None and not arguments and getattr(sys, "frozen", False) and _is_interactive_windows_session():
+        return _show_setup_window()
     if len(arguments) == 2 and arguments[0] == '--resume-offline-reinstall':
         from pc_agent.platform.windows.offline_reinstall import resume
         return resume(arguments[1], _activate_enrolled_support)
@@ -1629,6 +1664,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             except (OSError, ValueError):
                 pass
             return EXIT_PREFLIGHT_FAILED
+    report_progress("PREFLIGHT", "STARTED")
     data_root = _data_root()
     interrupted_setup = False
     try:
@@ -1859,12 +1895,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     installation_id: str | None = None
     claim_deadline: datetime | None = None
+    enrollment_wait_reported = False
 
     def validate_claim_expiry(expires_at: object) -> None:
         nonlocal claim_deadline
         claim_deadline = require_native_claim_window(expires_at, datetime.now(UTC))
 
     def run_provisioner(claim: str) -> None:
+        nonlocal enrollment_wait_reported
+        report_progress("PROVISIONING", "STARTED")
         if installation_id is None:
             raise RuntimeError("installation identity unavailable")
         installed = provisioner
@@ -1886,6 +1925,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise SetupProvisionError("Windows provisioner is unavailable")
         options = {'native_transaction_id': native_transaction} if native_transaction is not None else {}
         _run_provisioner(installed, config, _data_root(), installation_id, claim, **options)
+        report_progress("VERIFICATION", "WAITING_WSS")
+        enrollment_wait_reported = True
+
+    def wait_for_enrollment(seconds: float) -> None:
+        nonlocal enrollment_wait_reported
+        if not enrollment_wait_reported:
+            report_progress("ENROLLMENT", "WAITING_APPROVAL")
+            enrollment_wait_reported = True
+        time.sleep(seconds)
 
     setup = UniversalWindowsSetup(
         config,
@@ -1896,6 +1944,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
         inventory_probe=_inventory,
         clock=lambda: datetime.now(UTC),
+        sleep=wait_for_enrollment,
     )
     original_installation_factory = setup.installation_id_factory
 
@@ -1908,6 +1957,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if assignment is not None:
         setup.validate_claim_expiry = validate_claim_expiry
     try:
+        report_progress("ENROLLMENT", "STARTED")
         outcome = setup.run()
     except _NativeSetupCompleted as error:
         return error.code

@@ -12,12 +12,13 @@ import subprocess
 import sys
 from uuid import UUID, uuid4
 
+from pc_agent.installer_progress import observe_progress, report_progress, write_progress
 from pc_agent.platform.linux.installation_lifecycle import (
     InstallationPending, InstallationStore, LifecycleJournal)
 from pc_agent.platform.linux.installation_durability import NativeDurability
 from pc_agent.platform.linux.support_access_native import _sync_directory
 from tools.release.linux_native_verifier import (
-    NativeRPMVerifier, snapshot, verified_input_digest, run, ENV, LEGACY_SOURCE, LEGACY_MANIFEST,
+    NativeRPMVerifier, VerificationError, snapshot, verified_input_digest, run, ENV, LEGACY_SOURCE, LEGACY_MANIFEST,
     LEGACY_RPMS, PUBLISHER)
 from pc_agent.platform.linux.installation_configuration import (
     configuration_file, STAGING_DROPIN, STAGING_ENVIRONMENT, STAGING_BYTES)
@@ -114,13 +115,16 @@ class NativeCoordinator:
             raise
         self.journal.begin(action, source, execution=self.journal.store.json('executor.json', missing=True),
                            durability_identity=identity)
+        report_progress("PREPARATION", "STARTED")
         self.backend.prepare(action, source)
         self.journal.invocation_started()
+        report_progress("PACKAGE", "STARTED")
         try:
             code = self.backend.execute(action, inputs)
         except Exception:
             raise InstallationPending('native_result_unknown_no_replay') from None
         self.journal.native_result(code)
+        report_progress("PACKAGE", "FINISHED", code)
         return self.reconcile(device_id=device_id)
 
     def reconcile(self, *, device_id):
@@ -135,6 +139,7 @@ class NativeCoordinator:
             or operation['exit_code'] != 0):
             raise InstallationPending('native_result_unknown_or_failed_no_replay')
         action, source = operation['action'], operation['source']
+        report_progress("VERIFICATION", "STARTED")
         self.require_native_state(operation)
         if action == 'repair':
             if device_id != self.journal.state()['device_id'] or device_id is None:
@@ -867,11 +872,18 @@ def owns_native_scriptlet(pending):
 
 
 def main(argv=None):
-    if (sys.argv[1:] if argv is None else argv) == ['--build-info']:
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments == ['--build-info']:
         from pc_agent.platform.linux.native_build_identity import build_identity
         print(json.dumps(build_identity(),sort_keys=True))
         return 0
-    parser = argparse.ArgumentParser(description=__doc__)
+    if arguments == ['--gui']:
+        from pc_agent.platform.linux.setup_gui import main as show_setup
+        return show_setup()
+    gui_worker = arguments[:1] == ['--gui-progress']
+    if gui_worker:
+        arguments.pop(0)
+    parser = argparse.ArgumentParser(description=__doc__, epilog='Use --gui from a verified desktop kit.')
     parser.add_argument('action', choices=('install', 'upgrade', 'remove', 'repair', 'reconcile',
                                           'notify', 'scriptlet', 'mark-orderly-reboot'))
     parser.add_argument('--core-rpm', type=Path)
@@ -880,8 +892,18 @@ def main(argv=None):
     parser.add_argument('--intent', choices=('install', 'upgrade', 'remove', 'repair-check', 'repair-core-done', 'repair-sensor-done'))
     parser.add_argument('--legacy-kit-manifest', type=Path)
     parser.add_argument('--legacy-kit-signature', type=Path)
-    args = parser.parse_args(argv)
+    args = parser.parse_args(arguments)
+    if gui_worker:
+        if args.action not in ('install', 'upgrade', 'repair'):
+            parser.error('graphical Setup supports install, upgrade and repair')
+        with observe_progress(lambda event: write_progress(sys.stdout, event)):
+            return _run(args)
+    return _run(args)
+
+
+def _run(args):
     try:
+        report_progress("PREFLIGHT", "STARTED")
         if os.name != 'posix' or os.geteuid() != 0:
             raise InstallationPending('native_root_required')
         store = InstallationStore()
@@ -961,29 +983,52 @@ def main(argv=None):
             else:
                 if args.core_rpm is None:
                     raise InstallationPending('exact_native_input_required')
-                verifier = NativeRPMVerifier(args.public_key, legacy_manifest=args.legacy_kit_manifest,
-                    legacy_signature=args.legacy_kit_signature, legacy_core=args.core_rpm)
                 inputs = [args.core_rpm] + ([args.user_sensor_rpm] if args.user_sensor_rpm else [])
-                paths, proofs = retain_inputs(inputs, store, verifier)
+                try:
+                    verifier = NativeRPMVerifier(args.public_key, legacy_manifest=args.legacy_kit_manifest,
+                        legacy_signature=args.legacy_kit_signature, legacy_core=args.core_rpm)
+                    paths, proofs = retain_inputs(inputs, store, verifier)
+                except VerificationError:
+                    report_progress("PREFLIGHT", "REFUSED", 21, "MEDIA_VERIFICATION_FAILED", terminal=True)
+                    print('Endpoint native operation pending; retained receipt requires reconciliation.', file=sys.stderr)
+                    return 21
                 source, core_proof = bind_verified_pair(*proofs)
                 assert_executor_binding(source, core_proof, store.json('executor.json'))
                 if args.action == 'remove' and not backend.installed_packages_match('install', source):
                     raise InstallationPending('remove_source_not_installed')
                 if coordinator.operate(args.action, source, paths, device_id=device) == 'repair_complete':
+                    report_progress("VERIFICATION", "REPAIRED", 0, terminal=True)
                     return 0
         # Native owner/flock has exited before the bounded notification child.
+        report_progress("ENROLLMENT", "STARTED")
         result = subprocess.run([sys.executable, 'notify'], stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120, env=ENV)
+        status = "REGISTRATION_PENDING" if result.returncode else "UPDATED" if args.action == 'upgrade' else "COMPLETED"
+        report_progress("ENROLLMENT", status, result.returncode, terminal=True)
         return result.returncode
     except ConfigurationDirectoryInvalid:
+        report_progress("PREFLIGHT", "REFUSED", 21, "CONFIGURATION_DIRECTORY_INVALID", terminal=True)
         print('Endpoint native preflight refused: /etc/endpoint-agent must be a root:root directory with mode 0755.',
               file=sys.stderr)
         return 21
     except NativeSelectorConflict:
+        report_progress("PREFLIGHT", "REFUSED", 21, "ACTIVE_CORE_DIFFERS_FROM_RPM", terminal=True)
         print('Endpoint native operation refused: return the selected Core to the installed RPM version before retrying.',
               file=sys.stderr)
         return 21
-    except Exception:
+    except Exception as error:
+        # Only known local reason codes are safe to display. Never forward a
+        # subprocess exception, command line, RPM output or enrollment response.
+        reasons = {
+            'native_root_required', 'exact_native_input_required', 'native_pair_source_mismatch',
+            'native_result_unknown_no_replay', 'native_result_unknown_or_failed_no_replay',
+            'native_final_state_mismatch', 'native_durability_hold', 'native_durability_reboot_required',
+            'repair_requires_exact_installed_pair', 'repair_requires_completed_native_runtime',
+            'native_configuration_proof_required', 'coordinator_not_bound_by_signed_source',
+        }
+        reason = error.args[0] if isinstance(error, InstallationPending) and error.args else None
+        detail = reason.upper() if isinstance(reason, str) and reason in reasons else "CHECK_NATIVE_JOURNAL"
+        report_progress("SETUP", "PENDING", 21, detail, terminal=True)
         print('Endpoint native operation pending; retained receipt requires reconciliation.', file=sys.stderr)
         return 21
 
