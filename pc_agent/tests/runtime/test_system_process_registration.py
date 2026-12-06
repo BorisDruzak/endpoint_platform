@@ -36,6 +36,7 @@ def test_new_capabilities_are_advertised_and_executable(monkeypatch: pytest.Monk
         compatibility_agent_hello().capabilities
     )
     # Registration and dispatch must not depend on the operator's process count.
+    monkeypatch.setattr(handlers, "_WINDOWS", False)
     enumerations = []
 
     def process_iter(*, attrs, ad_value):
