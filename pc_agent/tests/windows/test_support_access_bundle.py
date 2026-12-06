@@ -332,17 +332,43 @@ def test_cleanup_refuses_dangling_runtime_root(native_protected_root,monkeypatch
     assert root.is_symlink()
 
 
-def test_cleanup_waits_exact_code_images_before_any_unlink(published,monkeypatch):
+def test_cleanup_waits_exact_code_images_before_any_unlink(published, monkeypatch):
     from pc_agent.platform.windows import support_access_native as native
-    module,profile,m=published;events=[];original=Path.unlink
+
+    module, _, manifest = published
+    images = [row['path'] for row in manifest['runtime_files'] if row['path'].endswith('.exe')]
+    captured = []
+    budgets = []
+    unlinked = []
+    original_unlink = Path.unlink
+    elapsed_ns = iter((0, 0, 9_500_000_000, 16_000_000_000))
+    # At this origin, a float deadline would pass 15.000000000000057 to the first wait.
+    clock = SimpleNamespace(
+        monotonic=lambda: 500.00000000000017 + next(elapsed_ns) / 1_000_000_000,
+        monotonic_ns=lambda: 500_000_000_000 + next(elapsed_ns),
+    )
+
     class Processes:
-        def __init__(self,path):events.append(('capture',path.name))
-        def __enter__(self):return self
-        def __exit__(self,*args):pass
-        def wait(self,*,timeout):assert timeout<=15;events.append('wait')
-    def unlink(path,*args,**kwargs):
-        assert events.count('wait')==len([r for r in m['runtime_files'] if r['path'].endswith('.exe')])
-        events.append(('unlink',path.name));return original(path,*args,**kwargs)
-    monkeypatch.setattr(native,'OwnedImageProcesses',Processes);monkeypatch.setattr(Path,'unlink',unlink)
+        def __init__(self, path):
+            captured.append(path.name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def wait(self, *, timeout):
+            assert captured == images
+            budgets.append(timeout)
+
+    def unlink(path, *args, **kwargs):
+        assert budgets == [15.0, 5.5, 0.0]
+        unlinked.append(path.name)
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(module, 'time', clock)
+    monkeypatch.setattr(native, 'OwnedImageProcesses', Processes)
+    monkeypatch.setattr(Path, 'unlink', unlink)
     module.remove()
-    assert events[-1]==('unlink',module.MARKER)
+    assert unlinked[-1] == module.MARKER
