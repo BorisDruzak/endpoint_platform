@@ -2194,6 +2194,13 @@
     },
     {
       "after": "3.2.305",
+      "alt_unsigned_build": {
+        "build_receipt_sha256": "8f32d15513e5bad87e397d471844073f9b6d29886513a0c7e494e507a6380b51",
+        "build_revision": "fdb389810e5062c59c25a649a8cab4b7e6523555",
+        "recorded_at": "2026-12-06T12:29:55.137969+00:00",
+        "request_id": "00a8dffb-d270-4e3c-a79a-fc48db09c180",
+        "version": "3.2.306"
+      },
       "bound_at": "2026-12-06T12:18:37.953077+00:00",
       "build_revision": "fdb389810e5062c59c25a649a8cab4b7e6523555",
       "inventories": {
