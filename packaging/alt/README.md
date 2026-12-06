@@ -47,6 +47,10 @@ For the workstation sensor, also install the native compiler, `cmake`,
 `bash packaging/alt/build-rpm.sh --with-user-sensor`. This emits the Core RPM
 and an optional `endpoint-agent-user-sensor` RPM. The builder configures the KDE
 probe before freezing the runtime so an incomplete toolchain fails early.
+Native Setup builds also require the ALT `python3-modules-tkinter` package for
+the builder's Python 3.12. The frozen coordinator includes its Tcl/Tk runtime.
+See the [desktop launch instructions](../../docs/runbooks/LINUX_NATIVE_SETUP.md)
+for running the graphical Setup from a verified kit.
 The sensor RPM requires Qt. ALT Plasma supplies KF6IdleTime through
 `plasma-workspace`. The Core remains headless. Install both RPMs together
 on a workstation. The sensor starts through desktop autostart at login
