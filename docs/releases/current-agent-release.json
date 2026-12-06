@@ -9,8 +9,8 @@
   "verified_code_and_tests_commit": "050b541ff0783678ef34df804455ba7f602660a6",
   "canonical_rules": "AGENTS.md#canonical-agent-release",
   "primary_windows_release": {
-    "version": "3.2.277",
-    "record": "docs/releases/windows-3.2.277-production.json"
+    "version": "3.2.290-setup.8",
+    "record": "docs/releases/windows-3.2.290-setup.8-production.json"
   },
   "apt_repository_trust": {
     "current_signing_fingerprint": "840AC80D602970C76C282E6DD02C861F8B636743",

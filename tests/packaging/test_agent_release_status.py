@@ -5,6 +5,8 @@ import shutil
 import subprocess
 import sys
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "tools/release/agent_release.py"
@@ -73,6 +75,41 @@ def test_status_rejects_an_inconsistent_primary_receipt(tmp_path):
     assert result.returncode != 0
     assert "Windows primary release version differs from its receipt" in result.stderr
     assert result.stdout == ""
+
+
+@pytest.mark.parametrize(("package_version", "rollout_version", "error"), [
+    ("3.2.290-setup.8", "3.2.290", None),
+    ("3.2.290+setup.8", "3.2.290", None),
+    ("3.2.290-setup.8", "3.2.291", "Windows rollout version differs from the matching release receipt"),
+    ("3.2.290-setup.08", "3.2.290", "Invalid value for version"),
+    ("3.2.290-setup.0", "3.2.290", "Invalid value for version"),
+    ("3.2.290-beta.8", "3.2.290", "Invalid value for version"),
+])
+def test_status_distinguishes_windows_setup_package_and_rollout_runtime(tmp_path, package_version, rollout_version, error):
+    catalog = copy_release_records(tmp_path)
+    records = json.loads(catalog.read_text(encoding="utf-8"))
+    primary = records["primary_windows_release"]
+    receipt_path = tmp_path / primary["record"]
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    primary["version"] = receipt["version"] = package_version
+    rollout = records["current_windows_rollout"]
+    rollout["release"] = rollout_version
+    rollout["policy"]["release_id"] = receipt["full_setup_update"]["release_id"]
+    catalog.write_text(json.dumps(records), encoding="utf-8")
+    receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+
+    result = release_status(tmp_path)
+
+    if error:
+        assert result.returncode != 0
+        assert error in result.stderr
+        assert result.stdout == ""
+    else:
+        assert result.returncode == 0, result.stderr
+        windows = json.loads(result.stdout)["windows"]
+        assert windows["primary"]["version"] == package_version
+        assert windows["existing_device_delivery"]["version"] == rollout_version
+        assert windows["existing_device_delivery"]["sha256"] == windows["primary"]["sha256"]
 
 
 def test_status_rejects_primary_receipt_outside_release_directory(tmp_path):
