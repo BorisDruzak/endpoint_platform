@@ -1064,7 +1064,7 @@ def test_module_result_processing_accepts_every_read_only_registry_dto(
 
 @pytest.mark.parametrize(
     ("present", "count", "outcome", "completeness"),
-    [(True, 1, "positive", "partial"), (False, 0, "unknown", "unavailable")],
+    [(True, 1, "unknown", "partial"), (False, 0, "unknown", "unavailable")],
 )
 def test_module_result_processing_retains_closed_partial_process_result(
     present: bool, count: int, outcome: str, completeness: str,

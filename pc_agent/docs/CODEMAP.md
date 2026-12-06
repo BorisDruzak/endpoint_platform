@@ -750,6 +750,18 @@ environment CA and unique one-use enrollment remain explicit native provisioning
 the public kit carries no device state or credential. No Gateway contract,
 immutable runtime, automatic updater or server API is changed by this packaging.
 
+## Process diagnostics
+
+`primitives/system_process/handlers.py` matches raw process names exactly
+using case-insensitive comparison. Windows reads IDs and executable names
+from `platform/windows/process_snapshot.py` in one process snapshot. ALT uses
+the bounded psutil name scan. Both collect metrics for at most 20 matches.
+Windows checks the name again before reading metrics from a selected PID.
+Missing metrics preserve the name and PID observed in the scan. A failed
+or incomplete name scan has an unknown diagnostic outcome, with any retained
+matches available as observations. The `process_find_result_v1` wire shape
+continues to carry the outcome, count and reason for existing consumers.
+
 ## Excluded legacy surfaces
 
 The Endpoint core intentionally contains no desktop GUI, requester/ticket

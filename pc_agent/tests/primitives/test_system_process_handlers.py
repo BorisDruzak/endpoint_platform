@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -65,6 +67,7 @@ def test_resource_series_keeps_independent_samples_and_sample_times(monkeypatch)
 def bounded_processes(monkeypatch: pytest.MonkeyPatch) -> None:
     from pc_agent.primitives.system_process import handlers
 
+    monkeypatch.setattr(handlers, "_WINDOWS", False)
     processes = [SimpleNamespace(info={
         "pid": 123,
         "name": "privacy-fixture.exe",
@@ -88,6 +91,7 @@ def bounded_processes(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_process_find_compares_before_sanitizing_display_name(monkeypatch, observed, searched) -> None:
     from pc_agent.primitives.system_process import handlers
 
+    monkeypatch.setattr(handlers, "_WINDOWS", False)
     process = SimpleNamespace(
         info={"name": observed, "pid": 42},
         as_dict=lambda **_: {"status": "running", "cpu_percent": 0.0, "memory_info": SimpleNamespace(rss=1)},
@@ -107,6 +111,117 @@ def test_native_process_list_reports_safe_fields() -> None:
     assert result.status == "succeeded"
     assert 0 < result.process_count <= 32
     assert all(set(item.model_dump()) == {"pid", "name", "state", "cpu_percent", "memory_bytes"} for item in result.processes)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process snapshot")
+def test_native_windows_process_find_confirms_absence_without_opening_processes(monkeypatch) -> None:
+    from pc_agent.primitives.system_process import handlers
+
+    def unexpected_process_query(*_args, **_kwargs):
+        raise AssertionError("a nonmatching process must not be opened")
+
+    monkeypatch.setattr(handlers.psutil, "process_iter", unexpected_process_query)
+    monkeypatch.setattr(handlers.psutil, "Process", unexpected_process_query)
+
+    result = handlers.process_find(ProcessFindParametersV1(
+        schema_version="process_find_parameters_v1", name=f"absent-{uuid4()}.exe",
+    ))
+
+    assert result.status == "succeeded"
+    assert result.present is False
+    assert result.process_count == 0
+    assert not result.matches
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process snapshot")
+def test_native_windows_process_find_keeps_the_existing_system_idle_name() -> None:
+    from pc_agent.primitives.system_process.handlers import process_find
+
+    result = process_find(ProcessFindParametersV1(
+        schema_version="process_find_parameters_v1", name="System Idle Process",
+    ))
+
+    assert result.status == "succeeded"
+    assert result.present
+    assert result.matches[0].pid == 0
+    assert result.matches[0].name == "System Idle Process"
+
+
+def test_windows_process_find_preserves_identity_when_pid_now_names_another_process(monkeypatch) -> None:
+    from pc_agent.primitives.system_process import handlers
+
+    def snapshot():
+        yield 123, "TARGET.EXE"
+
+    def unexpected_metrics(**_kwargs):
+        raise AssertionError("metrics would describe a different process")
+
+    monkeypatch.setattr(handlers, "_WINDOWS", True)
+    monkeypatch.setattr(handlers, "iter_process_names", snapshot)
+    monkeypatch.setattr(handlers.psutil, "Process", lambda _pid: SimpleNamespace(
+        name=lambda: "other.exe", as_dict=unexpected_metrics,
+    ))
+
+    result = handlers.process_find(ProcessFindParametersV1(
+        schema_version="process_find_parameters_v1", name="target.exe",
+    ))
+
+    assert result.status == "succeeded"
+    assert result.present
+    assert result.error_code == "process_find_metrics_unavailable"
+    assert result.matches[0].name == "TARGET.EXE"
+    assert result.matches[0].memory_bytes is None
+
+
+def test_windows_process_find_reports_denied_snapshot_as_unknown(monkeypatch) -> None:
+    from pc_agent.primitives.system_process import handlers
+
+    def snapshot():
+        raise PermissionError("fixture access denied")
+
+    monkeypatch.setattr(handlers, "_WINDOWS", True)
+    monkeypatch.setattr(handlers, "iter_process_names", snapshot)
+
+    result = handlers.process_find(ProcessFindParametersV1(
+        schema_version="process_find_parameters_v1", name="target.exe",
+    ))
+
+    assert result.status == "failed"
+    assert result.error_code == "process_find_access_denied"
+    assert result.process_count == 0
+
+
+def test_windows_process_find_stops_before_metrics_when_identity_check_spends_budget(monkeypatch) -> None:
+    from pc_agent.primitives.system_process import handlers
+
+    now = 0.0
+
+    def snapshot():
+        yield 123, "target.exe"
+
+    def name():
+        nonlocal now
+        now = handlers._PROCESS_DEADLINE_SECONDS
+        return "target.exe"
+
+    def unexpected_metrics(**_kwargs):
+        raise AssertionError("the metrics read must not start after the deadline")
+
+    monkeypatch.setattr(handlers, "_WINDOWS", True)
+    monkeypatch.setattr(handlers, "iter_process_names", snapshot)
+    monkeypatch.setattr(handlers.time, "monotonic", lambda: now)
+    monkeypatch.setattr(handlers.psutil, "Process", lambda _pid: SimpleNamespace(
+        name=name, as_dict=unexpected_metrics,
+    ))
+
+    result = handlers.process_find(ProcessFindParametersV1(
+        schema_version="process_find_parameters_v1", name="target.exe",
+    ))
+
+    assert result.status == "succeeded"
+    assert result.error_code == "process_find_metrics_timed_out"
+    assert result.process_count == 1
+    assert result.matches[0].state == "unknown"
 
 
 def test_process_list_and_find_expose_only_safe_fields(bounded_processes: None) -> None:
@@ -135,6 +250,7 @@ def test_process_find_uses_plain_text_for_regex_metacharacters(bounded_processes
 def test_process_find_reports_failure_when_enumeration_exceeds_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     from pc_agent.primitives.system_process import handlers
 
+    monkeypatch.setattr(handlers, "_WINDOWS", False)
     clock = iter([0.0, handlers._PROCESS_DEADLINE_SECONDS])
     monkeypatch.setattr(handlers.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(handlers.psutil, "process_iter", lambda **kwargs: iter([SimpleNamespace(info={})]))
@@ -152,6 +268,7 @@ def test_process_find_reports_failure_when_enumeration_exceeds_deadline(monkeypa
 def test_process_find_scans_names_before_reading_bounded_match_metrics(monkeypatch: pytest.MonkeyPatch) -> None:
     from pc_agent.primitives.system_process import handlers
 
+    monkeypatch.setattr(handlers, "_WINDOWS", False)
     scanned: list[int] = []
     measured: list[int] = []
 
@@ -186,12 +303,16 @@ def test_process_find_scans_names_before_reading_bounded_match_metrics(monkeypat
     assert {match.memory_bytes for match in result.matches} == {8192}
 
 
-@pytest.mark.parametrize("exception_name", ["NoSuchProcess", "AccessDenied"])
+@pytest.mark.parametrize(("exception_name", "error_code"), [
+    ("NoSuchProcess", "process_find_metrics_unavailable"),
+    ("AccessDenied", "process_find_metrics_access_denied"),
+])
 def test_process_find_preserves_observed_match_when_metrics_are_unavailable(
-    monkeypatch: pytest.MonkeyPatch, exception_name: str,
+    monkeypatch: pytest.MonkeyPatch, exception_name: str, error_code: str,
 ) -> None:
     from pc_agent.primitives.system_process import handlers
 
+    monkeypatch.setattr(handlers, "_WINDOWS", False)
     def unavailable(**kwargs):
         raise getattr(handlers.psutil, exception_name)(123)
 
@@ -204,7 +325,7 @@ def test_process_find_preserves_observed_match_when_metrics_are_unavailable(
     ))
 
     assert result.status == "succeeded"
-    assert result.error_code == "process_find_metrics_unavailable"
+    assert result.error_code == error_code
     assert result.process_count == 1
     assert result.matches[0].pid == 123
     assert result.matches[0].state == "unknown"
@@ -216,6 +337,7 @@ def test_process_find_unreadable_name_is_incomplete_and_never_matches_placeholde
 ) -> None:
     from pc_agent.primitives.system_process import handlers
 
+    monkeypatch.setattr(handlers, "_WINDOWS", False)
     monkeypatch.setattr(handlers.psutil, "process_iter", lambda **kwargs: iter([
         SimpleNamespace(info={"pid": 123, "name": None}),
     ]))
@@ -235,6 +357,7 @@ def test_process_find_reports_metrics_budget_exhaustion_after_complete_name_scan
 ) -> None:
     from pc_agent.primitives.system_process import handlers
 
+    monkeypatch.setattr(handlers, "_WINDOWS", False)
     now = 0.0
 
     def metrics(**kwargs):
@@ -258,4 +381,4 @@ def test_process_find_reports_metrics_budget_exhaustion_after_complete_name_scan
     assert result.status == "succeeded"
     assert result.error_code == "process_find_metrics_timed_out"
     assert result.process_count == 2
-    assert [match.state for match in result.matches] == ["running", "unknown"]
+    assert [match.state for match in result.matches] == ["unknown", "unknown"]

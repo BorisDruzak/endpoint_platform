@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import UTC, datetime
 import math
 import os
@@ -21,6 +22,7 @@ from endpoint_contracts.system_process_primitives import (
     SystemResourceSnapshotParametersV1,
     SystemResourceSnapshotResultV1,
 )
+from pc_agent.platform.windows.process_snapshot import iter_process_names
 
 
 _PROCESS_IDENTITY_FIELDS = ("pid", "name")
@@ -32,6 +34,7 @@ _PROCESS_STATES = frozenset({
     "waking", "parked", "idle", "locked", "waiting", "unknown",
 })
 _PROCESS_DEADLINE_SECONDS = 5.0
+_WINDOWS = os.name == "nt"
 
 
 def resource_snapshot(
@@ -154,30 +157,40 @@ def process_list(parameters: ProcessListParametersV1) -> ProcessListResultV1:
         )
 
 
+def _process_identities():
+    if _WINDOWS:
+        with closing(iter_process_names()) as names:
+            for pid, name in names:
+                yield pid, name, None
+        return
+    for process in psutil.process_iter(attrs=_PROCESS_IDENTITY_FIELDS, ad_value=None):
+        yield process.info.get("pid"), process.info.get("name"), process
+
+
 def process_find(parameters: ProcessFindParametersV1) -> ProcessFindResultV1:
     now = datetime.now(UTC)
     deadline = time.monotonic() + _PROCESS_DEADLINE_SECONDS
     wanted = parameters.name.casefold()
     count = 0
-    selected: list[tuple[psutil.Process, int, str]] = []
+    selected: list[tuple[int, str, psutil.Process | None]] = []
     error_code = None
     try:
-        for process in psutil.process_iter(attrs=_PROCESS_IDENTITY_FIELDS, ad_value=None):
-            if time.monotonic() >= deadline:
-                raise TimeoutError
-            name = process.info.get("name")
-            if not isinstance(name, str) or not name:
-                error_code = "process_find_name_unavailable"
-            elif name.casefold() == wanted:
-                pid = process.info["pid"]
-                if type(pid) is int and 0 <= pid <= 2**31 - 1:
+        with closing(_process_identities()) as identities:
+            for pid, name, process in identities:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                if not isinstance(name, str) or not name or type(pid) is not int or not 0 <= pid <= 2**31 - 1:
+                    error_code = "process_find_name_unavailable"
+                elif name.casefold() == wanted:
                     count += 1
                     if len(selected) < _PROCESS_FIND_MATCH_LIMIT:
-                        selected.append((process, pid, name))
+                        selected.append((pid, name, process))
         if time.monotonic() >= deadline:
             raise TimeoutError
     except TimeoutError:
         error_code = "process_find_timed_out"
+    except (PermissionError, psutil.AccessDenied):
+        error_code = "process_find_access_denied"
     except (OSError, psutil.Error):
         error_code = "process_find_failed"
 
@@ -185,16 +198,29 @@ def process_find(parameters: ProcessFindParametersV1) -> ProcessFindResultV1:
     # still establishes presence, with a lower-bound count.
     succeeded = error_code is None or (error_code == "process_find_name_unavailable" and count > 0)
     matches: list[ProcessSummaryV1] = []
-    for process, pid, name in selected:
+    for pid, name, process in selected:
         metrics = {}
         if error_code == "process_find_timed_out" or time.monotonic() >= deadline:
             error_code = error_code or "process_find_metrics_timed_out"
         else:
             try:
-                metrics = process.as_dict(attrs=_PROCESS_METRIC_FIELDS, ad_value=None)
+                if process is None:
+                    process = psutil.Process(pid)
+                    if process.name().casefold() != name.casefold():
+                        raise psutil.NoSuchProcess(pid)
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError
+                measured = process.as_dict(attrs=_PROCESS_METRIC_FIELDS, ad_value=None)
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                metrics = measured
                 if any(value is None for value in metrics.values()):
                     error_code = error_code or "process_find_metrics_unavailable"
-            except (OSError, psutil.NoSuchProcess, psutil.AccessDenied):
+            except TimeoutError:
+                error_code = error_code or "process_find_metrics_timed_out"
+            except (PermissionError, psutil.AccessDenied):
+                error_code = error_code or "process_find_metrics_access_denied"
+            except (OSError, psutil.NoSuchProcess):
                 # The name was observed during the scan, even if the metrics are gone.
                 error_code = error_code or "process_find_metrics_unavailable"
         summary = _summary({**metrics, "pid": pid, "name": name})
