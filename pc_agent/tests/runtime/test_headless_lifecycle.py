@@ -1850,8 +1850,8 @@ async def test_terminal_gateway_session_reports_the_failure_before_exit():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("package_managed", [True, False])
-async def test_gateway_certificate_failure_does_not_restart_package_managed_core(package_managed):
+@pytest.mark.parametrize("alt_launcher", [True, False])
+async def test_gateway_certificate_failure_does_not_restart_alt_launcher_core(alt_launcher, monkeypatch):
     import ssl
 
     from pc_agent.transport.base import GatewayTerminalError
@@ -1861,14 +1861,18 @@ async def test_gateway_certificate_failure_does_not_restart_package_managed_core
     events: list[str] = []
     sleeps: list[float] = []
     failures: list[BaseException] = []
+    if alt_launcher:
+        monkeypatch.setenv("ENDPOINT_AGENT_ALT_UPDATE_MODE", "1")
+    else:
+        monkeypatch.delenv("ENDPOINT_AGENT_ALT_UPDATE_MODE", raising=False)
     dependencies = _dependencies(events, [error, None], sleeps=sleeps)
-    settings = SimpleNamespace(package_managed_updates=package_managed)
+    settings = SimpleNamespace(package_managed_updates=False)
     status = RuntimeStatus(gateway_failure_sink=failures.append)
 
-    assert await RuntimeLifecycle(settings, dependencies, status).run() == (0 if package_managed else 1)
+    assert await RuntimeLifecycle(settings, dependencies, status).run() == (0 if alt_launcher else 1)
     assert events.count("credential.load") == 1
-    assert events.count("transport.connect") == (2 if package_managed else 1)
-    assert sleeps == ([0.25] if package_managed else [])
+    assert events.count("transport.connect") == (2 if alt_launcher else 1)
+    assert sleeps == ([0.25] if alt_launcher else [])
     assert failures == [error]
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
@@ -381,7 +382,7 @@ class RuntimeLifecycle:
                 except TerminalTransportError as error:
                     retry_tls = (
                         stage == "gateway_connect"
-                        and getattr(self._settings, "package_managed_updates", False)
+                        and os.environ.get("ENDPOINT_AGENT_ALT_UPDATE_MODE") == "1"
                         and is_gateway_tls_failure(error)
                     )
                     retry_protocol = self._dependencies.recover_protocol_errors and isinstance(error, GatewayProtocolIncompatible)
