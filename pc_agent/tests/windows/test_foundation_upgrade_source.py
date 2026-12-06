@@ -103,6 +103,8 @@ def test_foundation_without_modern_marker_uses_exact_readonly_legacy_inspection(
 
 
 def test_qualified_full_setup_uses_new_immutable_version_independent_of_core_bridge():
+    from tools.release.agent_release import WINDOWS_SETUP_VERSION
+
     packaging = Path(__file__).resolve().parents[3] / 'packaging' / 'windows'
     root = packaging.parents[1]
     catalog = json.loads((root / 'docs/releases/current-agent-release.json').read_text(encoding='utf-8'))
@@ -110,9 +112,12 @@ def test_qualified_full_setup_uses_new_immutable_version_independent_of_core_bri
     release = json.loads((root / published['record']).read_text(encoding='utf-8'))
     current = json.loads((root / release['runtime_source_binding']).read_text(encoding='utf-8'))
     approved = json.loads((packaging / 'initial-runtime-3.2.149.json').read_text(encoding='utf-8'))
-    version = published['version']
+    version_match = WINDOWS_SETUP_VERSION.fullmatch(published['version'])
+    assert version_match is not None
+    version = version_match['runtime']
 
-    assert release['version'] == current['version'] == current['agent_version'] == version
+    assert release['version'] == published['version']
+    assert current['version'] == current['agent_version'] == version
     assert current['source_revision'] == release['msi']['source_revision']
     assert tuple(map(int, version.split('.'))) > (3, 2, 149)
     assert current['component_guid'] != approved['component_guid']
