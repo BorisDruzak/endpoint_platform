@@ -335,6 +335,9 @@ own HTTPS policy and outbound SSH tunnel. Native failure and staged rollback
 do not stop the active service. See `docs/runbooks/INDEPENDENT_SUPPORT_ACCESS.md`
 for policy, ownership, installation and live qualification boundaries.
 
+`support_access_bundle.py` gives all bundled OpenSSH image handles one shared
+15-second wait budget before removing files. Busy code keeps cleanup pending.
+
 `staged_restoration_continuation.py` finalizes only the old native reservation
 created by a completed staged rollback's restoration role. It binds the private
 plan, three role capabilities, native grant/completion, original payload and

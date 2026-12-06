@@ -267,10 +267,12 @@ def remove() -> None:
     # too: job termination and final DLL/image unmapping can finish afterward.
     # This never kills an unrelated user of public code; busy bytes defer cleanup.
     with ExitStack() as stack:
-        deadline=time.monotonic()+15
+        deadline_ns = time.monotonic_ns() + 15_000_000_000
         processes=[stack.enter_context(OwnedImageProcesses(slot/row['path']))
             for row in manifest['runtime_files'] if row['path'].endswith('.exe') and (slot/row['path']).exists()]
-        for process in processes:process.wait(timeout=max(0,deadline-time.monotonic()))
+        for process in processes:
+            remaining_ns = max(0, deadline_ns - time.monotonic_ns())
+            process.wait(timeout=remaining_ns / 1_000_000_000)
         for path in sorted(slot.iterdir()):
             if path.name!=MARKER:path.unlink()
         (slot/MARKER).unlink() # Keep authority until every known byte is gone.
