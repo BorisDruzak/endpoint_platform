@@ -834,6 +834,14 @@ environment CA and unique one-use enrollment remain explicit native provisioning
 the public kit carries no device state or credential. No Gateway contract,
 immutable runtime, automatic updater or server API is changed by this packaging.
 
+## Process diagnostics
+
+`primitives/system_process/handlers.py` first matches process names exactly
+using case-insensitive comparison. Windows reads IDs and executable names
+from `platform/windows/process_snapshot.py` in one process snapshot. Metrics
+are read for at most 20 matches. A missing, inaccessible or changed process
+after the snapshot leaves the observed name and PID available with a reason.
+
 ## Excluded legacy surfaces
 
 The Endpoint core intentionally contains no desktop GUI, requester/ticket
