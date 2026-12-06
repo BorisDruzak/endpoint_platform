@@ -189,12 +189,14 @@ class SetupProgressWindow:
                 text(controls["elapsed"], f"Код результата {event.code}")
                 if not finished_rendered:
                     send(controls["bar"], 0x040A, 0, 0)  # PBM_SETMARQUEE off
+                    show(controls["bar"], 0)
                     send(
-                        controls["bar"],
+                        controls["completion"],
                         0x0402,
                         100 if event.status in SUCCESS_STATUSES else 0,
                         0,
                     )
+                    show(controls["completion"], 5)
                     enable(controls["close"], True)
                     menu_item(system_menu(hwnd, False), 0xF060, 0)
                     foreground(hwnd)
@@ -281,6 +283,8 @@ class SetupProgressWindow:
             child("heading", "STATIC", "Установка Endpoint Agent", 24, 22, 620, 25)
             child("stage", "STATIC", "Проверка компьютера", 24, 63, 620, 22)
             child("bar", "msctls_progress32", "", 24, 96, 620, 20, 8)
+            child("completion", "msctls_progress32", "", 24, 96, 620, 20)
+            show(controls["completion"], 0)
             child("message", "STATIC", "", 24, 129, 620, 45)
             child("elapsed", "STATIC", "", 24, 180, 620, 22)
             child("journal_label", "STATIC", "Журнал установки", 24, 210, 620, 19)
