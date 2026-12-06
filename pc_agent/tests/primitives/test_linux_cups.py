@@ -87,6 +87,43 @@ def test_selected_cups_queue_preserves_access_denial(monkeypatch, http_status, i
         cups.inspect_queue("Office")
 
 
+def test_selected_cups_queue_with_parentheses_uses_one_encoded_resource(monkeypatch) -> None:
+    from pc_agent.platform.linux import cups
+
+    requests = []
+
+    class Connection:
+        status = 200
+
+        def __init__(self, host, timeout):
+            assert host == "localhost"
+
+        def request(self, method, path, *, body, headers):
+            assert (method, path) == ("POST", "/printers/Office%282%29")
+            assert b"ipp://localhost/printers/Office%282%29" in body
+            requests.append(struct.unpack_from(">H", body, 2)[0])
+
+        def getresponse(self):
+            return self
+
+        def getheader(self, *_):
+            return "application/ipp"
+
+        def read(self, _):
+            packet = struct.pack(">BBHI", 1, 1, 0, 1)
+            if requests[-1] == 0x000B:
+                packet += b"\x04" + _attr(0x42, "printer-name", "Office(2)") + _attr(0x23, "printer-state", 3)
+            return packet + b"\x03"
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cups, "_LocalCupsConnection", Connection)
+    result = cups.inspect_queue("Office(2)")
+    assert requests == [0x000B, 0x000A]
+    assert result == {"state": "ready", "queued_count": 0, "held_count": 0, "oldest_job_age_seconds": None, "truncated": False}
+
+
 def test_cups_printers_project_state_without_device_uri_or_description(monkeypatch):
     from pc_agent.platform.linux import cups
 

@@ -10,13 +10,14 @@ import http.client
 import re
 import socket
 import struct
+from urllib.parse import quote
 
 MAX_RESPONSE_BYTES = 65536
 MAX_RECORDS = 128
 _SOCKET = "/run/cups/cups.sock"
 _PRINTER_ATTRIBUTES = ("printer-name", "printer-state", "printer-make-and-model", "printer-type")
 _JOB_ATTRIBUTES = ("job-id", "job-state", "time-at-creation")
-_LOCAL_QUEUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
+_LOCAL_QUEUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.()-]{0,62}")
 _GET_PRINTER_ATTRIBUTES = 0x000B
 _GET_PRINTERS = 0x4002
 _GET_JOBS = 0x000A
@@ -61,7 +62,7 @@ def query(operation: int, attributes: tuple[str, ...], *, which_jobs: str = "not
     request = struct.pack(">BBHI", 1, 1, operation, 1) + b"\x01"
     request += _attribute(0x47, "attributes-charset", "utf-8")
     request += _attribute(0x48, "attributes-natural-language", "en")
-    path = f"/printers/{queue}" if queue is not None else "/"
+    path = f"/printers/{quote(queue, safe='')}" if queue is not None else "/"
     if operation in {_GET_JOBS, _GET_PRINTER_ATTRIBUTES}:
         request += _attribute(0x45, "printer-uri", f"ipp://localhost{path}")
     if operation == _GET_JOBS:
