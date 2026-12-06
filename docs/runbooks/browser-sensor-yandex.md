@@ -30,6 +30,11 @@ The force-install policy has domain/management-console conditions on Windows;
 verify it is effective on the actual managed browser. A registry write by
 itself is not acceptance.
 
+On the Windows WORKGROUP test on 2026-09-25, Yandex Browser corporate
+26.8.0.1774 reported `OK` for the file-backed force-install list and downloaded
+Browser Sensor 0.1.0. The extension remained disabled. The test did not
+confirm a Native Messaging connection or a Browser Sensor heartbeat.
+
 ## External-managed deployment
 
 GPO, Ansible or another corporate owner supplies the same ID and update URL.
