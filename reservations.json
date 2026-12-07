@@ -2495,8 +2495,12 @@
           "product_code": "{68658FC3-F4C7-428A-9C80-EEEFBFD746EA}",
           "publisher": "CN=Endpoint Platform Code Signing, OU=IT, O=Sosnadmin, L=Sosnovsky, S=Chelyabinsk, C=RU",
           "recorded_at": "2026-12-07T07:19:33.143310+00:00",
+          "rejection": {
+            "reason": "Clean native setup left the OTA state directory with an owner rejected by EndpointAgentUpdater",
+            "rejected_at": "2026-12-07T07:30:14.231290+00:00"
+          },
           "request_id": "98f8918c-04cb-4c21-8ae2-c50e8578a1b3",
-          "state": "candidate",
+          "state": "rejected",
           "version": "3.2.313"
         }
       },
