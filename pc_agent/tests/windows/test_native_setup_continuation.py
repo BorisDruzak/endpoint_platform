@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+import json
 import os
 from pathlib import Path
 import shutil
@@ -532,6 +533,180 @@ def test_native_observer_rejects_unsafe_directory_without_repairing_acl(native_p
     else: assert target.is_symlink() and destination.exists() == (defect == 'reparse')
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='native packaged observer admission')
+@pytest.mark.parametrize('case', ['absent', 'matching', 'different', 'foreign', 'state-file', 'state-foreign', 'state-io'])
+@pytest.mark.parametrize('source', ['helper', 'setup'])
+def test_native_observer_preflight_preserves_destination(native_protected_root, monkeypatch, case, source):
+    import zipfile
+    import win32security as security
+    from pc_agent.platform.windows import native_setup_observer as observer
+    from pc_agent.platform.windows.update_paths import WindowsUpdatePaths
+
+    machine = native_protected_root
+    paths = WindowsUpdatePaths(machine / 'programs' / 'EndpointAgent',
+                               machine / 'data' / 'EndpointAgent' / 'updates' / 'pending_update.json')
+    client = machine / 'EndpointPlatformSetupUpdater'
+    version = client / '1.0.13'
+    target = version / 'EndpointSetupUpdater.ps1'
+    foreign = version / 'foreign.txt'
+    raw = b"$script:ClientVersion='1.0.13'\n# SIG # Begin signature block\n# SIG # End signature block\n"
+    state = machine / 'EndpointPlatformSetupUpdates'
+    if case == 'state-file':
+        state.write_bytes(b'preserve existing file')
+        observer.fence.protect_state(state, secret=True)
+    elif case == 'state-foreign':
+        state.mkdir()
+        observer.fence.protect_state(state, secret=True)
+        acl = security.GetNamedSecurityInfo(str(state), security.SE_FILE_OBJECT,
+            security.DACL_SECURITY_INFORMATION).GetSecurityDescriptorDacl()
+        acl.AddAccessAllowedAce(security.ACL_REVISION, 0x2, security.ConvertStringSidToSid('S-1-1-0'))
+        security.SetNamedSecurityInfo(str(state), security.SE_FILE_OBJECT,
+            security.DACL_SECURITY_INFORMATION | security.PROTECTED_DACL_SECURITY_INFORMATION,
+            None, None, acl, None)
+    if case in {'matching', 'different', 'foreign'}:
+        for directory in (client, version):
+            directory.mkdir()
+            observer.fence.protect_state(directory, secret=True)
+        foreign.write_bytes(b'preserve foreign file')
+        target.write_bytes(raw if case == 'matching' else b'different')
+        if case == 'foreign':
+            acl = security.GetNamedSecurityInfo(str(version), security.SE_FILE_OBJECT,
+                security.DACL_SECURITY_INFORMATION).GetSecurityDescriptorDacl()
+            acl.AddAccessAllowedAce(security.ACL_REVISION, 0x2, security.ConvertStringSidToSid('S-1-1-0'))
+            security.SetNamedSecurityInfo(str(version), security.SE_FILE_OBJECT,
+                security.DACL_SECURITY_INFORMATION | security.PROTECTED_DACL_SECURITY_INFORMATION,
+                None, None, acl, None)
+    protected_paths = (client, version, target, foreign, state)
+    before = {leaf: _observer_directory_sddl(leaf) for leaf in protected_paths if leaf.exists()}
+    packaged = machine / 'frozen' / 'setup-updater'
+    packaged.mkdir(parents=True)
+    asset = packaged / 'EndpointSetupUpdater.ps1'
+    asset.write_bytes(raw)
+    monkeypatch.setattr(observer.sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(observer.sys, '_MEIPASS', str(packaged.parent), raising=False)
+    monkeypatch.setattr(WindowsUpdatePaths, 'production', lambda: paths)
+    monkeypatch.setattr(observer, 'read_packaged_observer', lambda root: (asset, raw, {'client_version': '1.0.13'}))
+    archive = machine / 'EndpointCore.zip'
+    with zipfile.ZipFile(archive, 'w') as core:
+        core.writestr('_internal/setup-updater/EndpointSetupUpdater.ps1', raw)
+
+    expectation = nullcontext()
+    if case in {'different', 'foreign', 'state-file', 'state-foreign'}:
+        expectation = pytest.raises(observer.ObserverDestinationConflict, match='UPDATE_STATE_INVALID')
+    if case == 'state-io':
+        expectation = pytest.raises(PermissionError, match='state directory unreadable')
+    original_lstat = Path.lstat
+
+    def lstat_denied(path):
+        if path == state:
+            raise PermissionError('state directory unreadable')
+        return original_lstat(path)
+
+    with monkeypatch.context() as blocked, expectation:
+        if case == 'state-io':
+            blocked.setattr(Path, 'lstat', lstat_denied)
+        if source == 'helper':
+            observer.preflight_packaged_observer(paths)
+        else:
+            observer.preflight_core_archive_observer(paths, archive)
+
+    assert {leaf: _observer_directory_sddl(leaf) for leaf in protected_paths if leaf.exists()} == before
+    if case == 'state-file':
+        assert state.read_bytes() == b'preserve existing file'
+    elif case == 'state-foreign':
+        assert state.is_dir() and list(state.iterdir()) == []
+    else:
+        assert not state.exists()
+    if case in {'matching', 'different', 'foreign'}:
+        assert target.read_bytes() == (raw if case == 'matching' else b'different')
+        assert foreign.read_bytes() == b'preserve foreign file'
+
+
+@pytest.mark.parametrize('case, expected', [
+    ('ready', 'READY_FOR_SETUP_UPGRADE'),
+    ('destination', 'OBSERVER_DESTINATION_CONFLICT'),
+    ('malformed', 'OBSERVER_ARCHIVE_INVALID'),
+    ('io', None),
+    ('generic', None),
+])
+def test_frozen_setup_preflight_blocks_before_installing(tmp_path, monkeypatch, case, expected):
+    from pc_agent.platform.windows import fleet_preflight, native_setup_observer, setup_entry
+
+    result = {'eligibility': 'READY_FOR_SETUP_UPGRADE'}
+    published = []
+    paths = object()
+    monkeypatch.setattr(setup_entry.sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(setup_entry, '_resource_root', lambda: tmp_path)
+    monkeypatch.setattr(setup_entry, '_read_public_setup_config', lambda _: {'installer_version': '3.2.277'})
+    monkeypatch.setattr(setup_entry.WindowsUpdatePaths, 'production', lambda: paths)
+    monkeypatch.setattr(setup_entry, '_emit_preflight', published.append)
+    monkeypatch.setattr(fleet_preflight, 'collect_fleet_preflight', lambda *args, **kwargs: result)
+
+    def check_destination(current_paths, archive):
+        assert current_paths is paths and archive == tmp_path / 'EndpointCore.zip'
+        if case == 'destination':
+            raise native_setup_observer.ObserverDestinationConflict('UPDATE_STATE_INVALID')
+        if case == 'generic':
+            raise ValueError('UPDATE_STATE_INVALID')
+        if case == 'malformed':
+            raise native_setup_observer.ObserverArchiveFormatError()
+        if case == 'io':
+            raise OSError('archive temporarily unreadable')
+
+    monkeypatch.setattr(native_setup_observer, 'preflight_core_archive_observer', check_destination)
+    monkeypatch.setattr(setup_entry, '_install_embedded_msi', lambda *args: pytest.fail('MSI replayed'))
+    if expected is None:
+        assert setup_entry.main(['--preflight']) == setup_entry.EXIT_PREFLIGHT_FAILED
+        assert published == [{'error': 'PREFLIGHT_UNAVAILABLE'}]
+    else:
+        assert setup_entry.main(['--preflight']) == setup_entry.EXIT_SUCCESS
+        assert published == [{'eligibility': expected}]
+
+
+@pytest.mark.parametrize('case', ['not_zip', 'missing_entry', 'duplicate_entry', 'invalid_utf8',
+                                  'invalid_script', 'missing_archive', 'seek_io'])
+def test_observer_archive_format_errors_do_not_hide_os_read_failures(tmp_path, monkeypatch, case):
+    import zipfile
+    from pc_agent.platform.windows import native_setup_observer as observer
+
+    archive = tmp_path / 'EndpointCore.zip'
+    entry = '_internal/setup-updater/EndpointSetupUpdater.ps1'
+    valid = b"$script:ClientVersion='1.0.14'\n# SIG # Begin signature block\n# SIG # End signature block\n"
+    if case == 'not_zip':
+        archive.write_bytes(b'invalid zip')
+    elif case != 'missing_archive':
+        with zipfile.ZipFile(archive, 'w') as bundle:
+            if case != 'missing_entry':
+                raw = {'invalid_utf8': b'\xff', 'invalid_script': b'no version'}.get(case, valid)
+                bundle.writestr(entry, raw)
+            if case == 'duplicate_entry':
+                with pytest.warns(UserWarning, match='Duplicate name'):
+                    bundle.writestr(entry, valid)
+    if case == 'seek_io':
+        def read_end_record(_):
+            raise OSError('archive read interrupted')
+        monkeypatch.setattr(zipfile, '_EndRecData', read_end_record)
+
+    monkeypatch.setattr(observer, '_preflight_destination', lambda *_: pytest.fail('destination inspected'))
+    expected = OSError if case in {'missing_archive', 'seek_io'} else observer.ObserverArchiveFormatError
+    with pytest.raises(expected):
+        observer.preflight_core_archive_observer(None, archive)
+
+
+def test_observer_destination_read_failure_is_not_a_confirmed_conflict(tmp_path, monkeypatch):
+    from pc_agent.platform.windows import native_setup_observer as observer
+    from pc_agent.platform.windows.update_paths import WindowsUpdatePaths
+
+    paths = WindowsUpdatePaths(tmp_path / 'programs' / 'agent', tmp_path / 'data' / 'updates' / 'pending.json')
+
+    def unavailable(*args, **kwargs):
+        raise PermissionError('temporary read failure')
+
+    monkeypatch.setattr(observer, '_administrative_directory', unavailable)
+    with pytest.raises(PermissionError):
+        observer._preflight_destination(paths, '1.0.14', b'observer')
+
+
 @pytest.mark.skipif(os.name != 'nt', reason='native packaged observer provisioning')
 def test_native_observer_provisions_new_version_with_existing_client_roots(native_protected_root, monkeypatch):
     import hashlib
@@ -790,10 +965,11 @@ def _model_verified_recovery(c, monkeypatch):
     monkeypatch.setattr(c.recovery, '_assert_owner_dead', lambda _: None)
 
 
-@pytest.mark.parametrize('verified_task', [True, False])
-def test_finished_staged_recovery_dispatch_can_handoff_pending_delivery(accepted_candidate_grant, monkeypatch, verified_task):
+@pytest.mark.parametrize(('verified_task', 'prior_fact'), [(True, True), (False, True), (True, False)])
+def test_finished_staged_recovery_dispatch_can_handoff_pending_delivery(accepted_candidate_grant, monkeypatch, verified_task, prior_fact):
     from pc_agent.platform.windows import durable_state, installation_lifecycle, installer_transaction_bridge as bridge
     from pc_agent.platform.windows import native_setup_observer
+    from pc_agent.tests.windows.test_installation_lifecycle import ack
 
     c, paths, cap, expected, _ = accepted_candidate_grant
     _model_verified_recovery(c, monkeypatch)
@@ -812,26 +988,36 @@ def test_finished_staged_recovery_dispatch_can_handoff_pending_delivery(accepted
     with durable_state.installer_mutation_checkpoints(lambda: None):
         durable_state.write_json_atomic(completion, grant['completion'], trusted_root=completion.parent,
                                         max_bytes=16384, protect=c.fence.protect_state)
-        installation_lifecycle.record_native_finish(paths, cap, expected)
+        if prior_fact:
+            installation_lifecycle.record_native_finish(paths, cap, expected)
         c.mark_continuation_finished(paths, cap)
         c.finish_continuation_hold(paths, cap)
     client = _native_recovery_client(c, cap)
     box = installation_lifecycle.outbox_for(paths)
-    [original] = box.pending(device)
+    original = box.pending(device)
     if not verified_task:
         with pytest.raises(ValueError, match='RECOVERY_REQUIRED'):
             bridge.execute_authorized_phase(client, paths)
         assert not c._owner_receipt(paths, cap).exists()
-        assert c.pending_continuation(paths) is None and box.pending(device) == [original]
+        assert c.pending_continuation(paths) is None and box.pending(device) == original
         return
     assert bridge.execute_authorized_phase(client, paths) == {
         'operation_id': cap['transaction_id'], 'result': 'native-settled-for-staged-recovery'}
+    [fact] = box.pending(device)
+    if prior_fact:
+        assert [fact] == original
+    assert bridge.execute_authorized_phase(client, paths)['result'] == 'native-settled-for-staged-recovery'
     assert c.pending_continuation(paths) is None
     client.phase = 'recover-staged-owner'
     assert bridge.execute_authorized_phase(client, paths)['action'] == 'accepted'
     client.phase = 'restore-staged-companions'
     assert bridge.execute_authorized_phase(client, paths)['installation_delivery'] == 'pending'
-    assert box.pending(device) == [original]
+    assert box.pending(device) == [fact]
+    assert box.deliver(device, ack) == 'delivered'
+    client.phase = 'recover-native-continuation'
+    assert bridge.execute_authorized_phase(client, paths)['result'] == 'native-settled-for-staged-recovery'
+    assert box.pending(device) == []
+    assert box.deliver(device, lambda _: pytest.fail('duplicate after acknowledgement')) == 'delivered'
     assert c.pending_continuation(paths) is None
 
 
@@ -956,6 +1142,8 @@ def test_exact_new_owner_recovers_native_boundaries_without_msi(reserved_native,
     from pc_agent.platform.windows import installer_fence as f, durable_state, msi_inventory, installer_data_security as security
     from pc_agent.platform.windows import native_setup_observer as observer, update_transaction, compound_upgrade_plan as plan
     c,paths,cap,completed,before=reserved_native
+    # Separate test covers lifecycle publication using a real bound capture.
+    monkeypatch.setattr(c, '_record_clean_native_installation', lambda *_: None)
     newcap={**cap,'owner':{**cap['owner'],'pid':cap['owner']['pid']+100,'created':cap['owner']['created']+100},'session_id':str(uuid4())}
     grant=c.read_continuation_grant(paths,cap);completion=f.state_root(paths)/grant['completion_relative']
     with durable_state.installer_mutation_checkpoints(lambda:None):
@@ -991,6 +1179,125 @@ def test_exact_new_owner_recovers_native_boundaries_without_msi(reserved_native,
         assert (c.pending_continuation(paths) is None)==(boundary=='before-public-hold')
         assert (f.fence_path(paths).read_bytes() if f.fence_path(paths).exists() else None)==original_fence
     assert not paths.pending_path.exists()
+
+
+@pytest.mark.parametrize('case', ['clean', 'bootstrap-interrupted', 'maintenance', 'removed-history', 'changed-capability'])
+def test_clean_continuation_records_unbound_original_fact_before_retiring_fence(reserved_native, monkeypatch, case):
+    from pc_agent.platform.windows import (
+        compound_upgrade_plan, durable_state, installation_lifecycle, installer_data_security,
+        installer_transaction_bridge as bridge, msi_inventory, update_transaction,
+    )
+    from pc_agent.platform.windows import native_setup_observer
+
+    c, paths, original, completed, before = reserved_native
+    if case == 'maintenance':
+        original = {**original, 'selected': 'd' * 64}
+    new_owner = {**original['owner'], 'pid': original['owner']['pid'] + 100,
+                 'created': original['owner']['created'] + 100}
+    cap = {**original, 'owner': new_owner, 'session_id': str(uuid4())}
+    release = original['package']
+    expected = SimpleNamespace(
+        package=SimpleNamespace(version=release['version'], sha256=release['package_sha256'],
+                                product_code=release['product_code'], package_code=completed['package']['package_code']),
+        identity=SimpleNamespace(source_revision=release['source_revision']),
+    )
+    capture = {'schema_version': 1, 'phase': 'configured', 'binding': {
+        'transaction_id': original['transaction_id'], 'package_sha256': release['package_sha256'],
+        'session_id': original['session_id'],
+    }, 'snapshot': {'root': None, 'leaves': {}}}
+    c._grant_path(paths, cap['transaction_id']).unlink()
+    # Reserve the grant against the original clean data capture.
+    monkeypatch.setattr(bridge, '_read_capability', lambda _, session:
+                        original if session == original['session_id'] else pytest.fail('unexpected capability'))
+    monkeypatch.setattr(installer_data_security, '_read', lambda *args: capture)
+    monkeypatch.setattr(c, '_capture_authority', lambda *_: {
+        'session_id': original['session_id'], 'capture_sha256': installer_data_security._capture_hash(capture)})
+    monkeypatch.setattr(c, '_selected_scope', lambda *_: {
+        'selected_sha256': 'b' * 64, 'previous_sha256': None, 'tree_sha256': 'c' * 64})
+    monkeypatch.setattr(update_transaction, 'active_update_state', lambda _: 'native-continuation-pending')
+    monkeypatch.setattr(compound_upgrade_plan, 'has_active_upgrade', lambda _: False)
+    monkeypatch.setattr(c.provenance, 'verified_foundation_release', lambda _: release)
+    monkeypatch.setattr(c.provenance, 'inspect_installed_core', lambda *a, **kw: SimpleNamespace(current=object()))
+    monkeypatch.setattr(msi_inventory, 'read_expected_package', lambda *_: expected)
+    monkeypatch.setattr(msi_inventory, 'verified_foundation_bytes', lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(installer_data_security, 'verify_preserved', lambda *_: None)
+    monkeypatch.setattr(c.recovery, '_assert_owner_dead', lambda _: None)
+    monkeypatch.setattr(native_setup_observer, 'provision_packaged_observer', lambda _: 'provisioned')
+    monkeypatch.setattr(c.recovery, 'restore_expected_companions', lambda *a, **kw: 'running')
+    with durable_state.installer_mutation_checkpoints(lambda: None):
+        c.reserve_native_continuation(paths, original, completed, before)
+        c.fence.publish_fence(paths, before)
+
+    box = installation_lifecycle.outbox_for(paths)
+    if case == 'removed-history':
+        from datetime import UTC, datetime
+
+        with durable_state.installer_mutation_checkpoints(lambda: None):
+            box.record(transaction_id=str(uuid4()), action='removed', device_id=None,
+                       native={'version': release['version'], 'msi_sha256': release['package_sha256'],
+                               'product_code': release['product_code'], 'source_revision': release['source_revision'],
+                               'exit_code': 0}, cleanup={'support': 'not_applicable', 'browser': 'not_applicable'},
+                       occurred_at=datetime.now(UTC))
+    assert box.awaiting_enrollment() is None
+    client = SimpleNamespace(capability=cap, checkpoint=lambda: None, request=lambda *args: None)
+    if case == 'changed-capability':
+        monkeypatch.setattr(bridge, '_read_capability', lambda *_: {**original, 'recovery': True})
+        with pytest.raises(ValueError, match='RECOVERY_REQUIRED'):
+            c.recover_native_continuation(client, paths)
+        assert c.fence.read_fence(paths) == before and box.awaiting_enrollment() is None
+        return
+    if case == 'bootstrap-interrupted':
+        write = installation_lifecycle.NativeLifecycleOutbox._write
+
+        def interrupt_before_journal(self, name, value):
+            if name == 'journal.json':
+                raise OSError('first journal interrupted')
+            return write(self, name, value)
+
+        with monkeypatch.context() as interruption:
+            interruption.setattr(installation_lifecycle.NativeLifecycleOutbox, '_write', interrupt_before_journal)
+            with pytest.raises(OSError, match='first journal interrupted'):
+                c.recover_native_continuation(client, paths)
+        sentinel = box.root.parent / 'installation-events-anchor.json'
+        assert json.loads(sentinel.read_bytes())['transaction_id'] == original['transaction_id']
+        assert not (box.root / 'journal.json').exists()
+    elif case != 'clean':
+        prior = box._load()
+        assert c.recover_native_continuation(client, paths)['observer'] == 'provisioned'
+        assert box._load() == prior
+        assert box.awaiting_enrollment() is None
+        return
+    unlink = durable_state.durable_unlink
+    native_fence = c.fence.fence_path(paths)
+
+    def lose_owner_before_retirement(path, **kwargs):
+        if path == native_fence:
+            raise KeyboardInterrupt()
+        return unlink(path, **kwargs)
+
+    with monkeypatch.context() as interruption:
+        interruption.setattr(durable_state, 'durable_unlink', lose_owner_before_retirement)
+        with pytest.raises(KeyboardInterrupt):
+            c.recover_native_continuation(client, paths)
+
+    fact = box.awaiting_enrollment()
+    assert fact is not None and fact['transaction_id'] == original['transaction_id']
+    assert fact['native']['msi_sha256'] == release['package_sha256']
+    assert fact['device_id'] is None and fact['ack'] is None
+    assert c.recover_native_continuation(client, paths)['observer'] == 'provisioned'
+    assert c.pending_continuation(paths) is None
+    assert box._load()[1]['facts'] == [fact]
+    from pc_agent.platform.windows import setup_entry
+
+    media = paths.install_root / 'EndpointAgent.msi'
+    media.with_name('EndpointAgent.release.json').write_text(json.dumps(release), encoding='ascii')
+    monkeypatch.setattr(setup_entry, 'update_transaction', lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(setup_entry, 'active_update_state', lambda _: None)
+    monkeypatch.setattr(msi_inventory, 'verify_installed', lambda *_: None)
+    monkeypatch.setattr(msi_inventory, 'verify_registered_cache', lambda *_: None)
+    monkeypatch.setattr(c.provenance, 'inspect_installed_core', lambda *a, **kw: SimpleNamespace(
+        current=SimpleNamespace(origin='msi', identity=expected.identity)))
+    assert setup_entry._resume_unenrolled_installation(media, paths) == original['transaction_id']
 
 
 from pc_agent.tests.windows.test_compound_upgrade_plan import inputs as compound_inputs
@@ -1118,12 +1425,13 @@ def test_native_companion_launch_uses_execution_proof(accepted_candidate_grant, 
     continuation.execute_native_continuation(client, paths)
     assert options == [{'allow_execution_metadata': True}]
 
-def test_native_helper_packaging_refuses_resigned_shipped_observer(tmp_path):
+@pytest.mark.parametrize('version', ['1.0.13', '1.0.17', '1.0.18'])
+def test_native_helper_packaging_refuses_resigned_shipped_observer(tmp_path, version):
     from tools.canary.setup_client_payload import signed_setup_client_payload
 
     source = tmp_path/'packaging/windows/EndpointSetupUpdater.ps1'
     source.parent.mkdir(parents=True)
-    body = "$script:ClientVersion='1.0.13'\nsource"
+    body = f"$script:ClientVersion='{version}'\nsource"
     source.write_text(body, encoding='utf-8')
     signed = tmp_path/'EndpointSetupUpdater.ps1'
     signed.write_text(body + '\n# SIG # Begin signature block\n# replacement signature\n'

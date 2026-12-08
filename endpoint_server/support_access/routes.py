@@ -4,6 +4,7 @@ from typing import Annotated
 from uuid import UUID
 from fastapi import APIRouter,Depends,HTTPException,Request,Response
 from sqlalchemy import select
+from endpoint_contracts.setup_updates import SETUP_OBSERVER_TLS_HEADER, SetupObserverTlsDiagnosticV1
 from endpoint_contracts.support_access import (SupportRegistration,SupportRegistrationResult,SupportPolicy,SupportPolicyUpdate,SupportReason,SupportStatusReport,canonical_public_key)
 from endpoint_contracts.support_access import SUPPORT_RESET_DEVICE_HEADER,SupportAcceptedUpgradeRegistration,SupportRegistrationConflict
 from endpoint_server.audit.request_ids import audit_request_id
@@ -11,6 +12,7 @@ from endpoint_server.audit.service import append_audit_event
 from endpoint_server.auth.admin_sessions import AdminPrincipal,require_admin,require_admin_update_scope
 from endpoint_server.updates.agent_routes import _authenticate_device,_revalidate_device_principal,_require_agent_source,_bearer_token,_invalid_credential
 from endpoint_server.setup_updates.routes import revalidate_admin
+from endpoint_server.setup_updates.service import record_observer_tls, SetupConflict
 from endpoint_server.device_binding.service import consume_budget,ChallengeThrottled
 from .models import SupportAccess
 from .platforms import WINDOWS
@@ -123,15 +125,36 @@ async def support_identity(session,request):
     return row
 
 
-@agent_router.get('/policy',response_model=SupportPolicy,openapi_extra={'security':[{'SupportBearer':[]}]})
+@agent_router.get('/policy',response_model=SupportPolicy,openapi_extra={'security':[{'SupportBearer':[]}]},
+                  responses={200:{'headers':{SETUP_OBSERVER_TLS_HEADER:{
+                      'schema':{'type':'string','enum':['1']},
+                      'description':'Availability of the independent Setup Observer TLS diagnostic route',
+                  }}}})
 async def get_policy(request:Request,response:Response):
     response.headers['Cache-Control']='no-store'
+    response.headers[SETUP_OBSERVER_TLS_HEADER]='1'
     async with request.app.state.session_provider() as session:
         row=await support_identity(session,request)
         await pending_authority_current(session,row,request.app.state.settings,datetime.now(UTC),request_id=audit_request_id(request))
         result=await policy(session,row,request.app.state.settings)
         await session.commit()
         return result
+
+
+@agent_router.post('/setup-observer-tls',status_code=204,openapi_extra={'security':[{'SupportBearer':[]}]})
+async def observer_tls(body:SetupObserverTlsDiagnosticV1,request:Request):
+    async with request.app.state.session_provider() as session:
+        row=await support_identity(session,request)
+        try:
+            await record_observer_tls(session,row.device_id,body,request_id=audit_request_id(request))
+            await session.commit()
+        except SetupConflict:
+            await session.rollback()
+            raise HTTPException(409,'Observer diagnostic is outside the reporting window') from None
+        except ChallengeThrottled:
+            await session.rollback()
+            raise HTTPException(429,'Observer diagnostic throttled') from None
+    return Response(status_code=204,headers={'Cache-Control':'no-store'})
 
 
 @agent_router.post('/status',response_model=SupportPolicy,openapi_extra={'security':[{'SupportBearer':[]}]})

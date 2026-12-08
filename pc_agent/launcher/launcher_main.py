@@ -23,10 +23,10 @@ from pc_agent.alt_update_installer import (
     preflight_alt_update,
     write_alt_rollback_request,
 )
+from pc_agent.update_schedule import IMMEDIATE_CRASH_WINDOW_SEC
 from pc_agent.version import AGENT_VERSION, EXIT_UPDATE_PENDING
 
 
-IMMEDIATE_CRASH_WINDOW_SEC = 20.0
 IMMEDIATE_CRASH_RETRY_LIMIT = 3
 
 

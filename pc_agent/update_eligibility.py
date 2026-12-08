@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+ALT_UNSUPPORTED_CHANNEL = "unsupported_alt_channel"
+
 _SEMVER = re.compile(
     r"^(?P<major>0|[1-9][0-9]*)\.(?P<minor>0|[1-9][0-9]*)\."
     r"(?P<patch>0|[1-9][0-9]*)(?:-(?P<pre>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"

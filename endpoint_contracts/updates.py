@@ -25,6 +25,7 @@ UpdateChannelV1 = Literal["stable", "canary"]
 UpdateArchiveTypeV1 = Literal["zip", "tar.gz"]
 UpdateRolloutModeV1 = Literal["canary", "bulk", "rollback"]
 UpdateAcknowledgementStatusV1 = Literal["requested", "scheduled"]
+UpdateWaitingReasonV1 = Literal["core_stop_unverified", "disk_insufficient"]
 UpdateReportStatusV1 = Literal["applied", "failed", "rolled_back"]
 
 _IDENTIFIER_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z"
@@ -237,8 +238,25 @@ class AgentUpdateRecommendationV1(_ImmutableUpdateManifestV1):
 
 
 class AgentUpdateAcknowledgementV1(ContractModelV1):
+    model_config = ConfigDict(json_schema_extra={
+        "if": {
+            "required": ["waiting_reason"],
+            "properties": {"waiting_reason": {"const": "core_stop_unverified"}},
+        },
+        "then": {"properties": {"status": {"const": "scheduled"}}},
+    })
+
     schema_version: Literal["agent_update_ack_v1"]
     status: UpdateAcknowledgementStatusV1
+    waiting_reason: UpdateWaitingReasonV1 | None = Field(default=None, description=(
+        "Current blocking condition at this stage. Omit on an unchanged retry or send null to clear."
+    ))
+
+    @model_validator(mode="after")
+    def validate_waiting_stage(self) -> AgentUpdateAcknowledgementV1:
+        if self.waiting_reason == "core_stop_unverified" and self.status != "scheduled":
+            raise ValueError("Core stop verification applies only after scheduling")
+        return self
 
 
 class AgentUpdateReportV1(ContractModelV1):

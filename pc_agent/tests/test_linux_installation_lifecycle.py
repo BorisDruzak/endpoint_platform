@@ -22,6 +22,7 @@ class MemoryStore:
         self.data.pop('support-pending', None)
     def invalidate_core_ready(self):
         self.data.pop('core-ready', None)
+        self.data.pop('core-updater-ready', None)
 
 
 def source():

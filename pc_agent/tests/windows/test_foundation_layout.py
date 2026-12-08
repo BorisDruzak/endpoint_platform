@@ -163,21 +163,35 @@ def test_foundation_pin_failure_keeps_rejection_and_identifies_safe_slot(tmp_pat
                     before = leaf.stat()
                     os.utime(leaf, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
                 elif invariant == 'change_time':
-                    import time
-                    # NTFS can coalesce immediate metadata writes into the same
-                    # ChangeTime tick. Establish a real descriptor change before
-                    # asking the unchanged production guard to reject it.
+                    from datetime import UTC, datetime, timedelta
+                    import msvcrt
+                    import ntsecuritycon
+                    import win32con
+                    import win32file
+                    import win32timezone  # noqa: F401 - native FILETIME conversion
+                    # Exercise native metadata on the isolated fixture while
+                    # the production byte and identity pin is held.
                     with leaf.open('rb') as observed:
-                        before_change = os.fstat(observed.fileno()).st_ctime_ns
-                        deadline = time.monotonic() + 1.0
-                        readonly = True
-                        while True:
-                            leaf.chmod(stat.S_IREAD if readonly else stat.S_IREAD | stat.S_IWRITE)
-                            if os.fstat(observed.fileno()).st_ctime_ns != before_change:
-                                break
-                            assert time.monotonic() < deadline, 'native ChangeTime did not advance'
-                            readonly = not readonly
-                            time.sleep(0.001)
+                        handle = msvcrt.get_osfhandle(observed.fileno())
+                        original = win32file.GetFileInformationByHandleEx(handle, win32file.FileBasicInfo)
+                        changed = original['ChangeTime'] + timedelta(seconds=1)
+                        unchanged = datetime(1601, 1, 1, tzinfo=UTC)
+                        writer = win32file.CreateFile(
+                            str(leaf), ntsecuritycon.FILE_WRITE_ATTRIBUTES,
+                            win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE | win32con.FILE_SHARE_DELETE,
+                            None, win32con.OPEN_EXISTING, 0, None,
+                        )
+                        try:
+                            win32file.SetFileInformationByHandle(
+                                writer, win32file.FileBasicInfo,
+                                {'CreationTime': unchanged, 'LastAccessTime': unchanged,
+                                 'LastWriteTime': unchanged, 'ChangeTime': changed, 'FileAttributes': 0},
+                            )
+                        finally:
+                            writer.Close()
+                        assert win32file.GetFileInformationByHandleEx(
+                            handle, win32file.FileBasicInfo,
+                        )['ChangeTime'] == changed
                 else:
                     real_fstat = module.os.fstat
                     def different_handle(descriptor):

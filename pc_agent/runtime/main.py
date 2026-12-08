@@ -15,6 +15,14 @@ from typing import Sequence
 if __package__ in {None, ""} and not getattr(sys, "frozen", False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from pc_agent.version import AGENT_VERSION
+
+# The installer only needs the embedded version from this invocation. Leave
+# Gateway, enrollment and service imports to ordinary CLI modes and the trial.
+if __name__ == "__main__" and sys.argv[1:] == ["--print-version"]:
+    print(AGENT_VERSION)
+    sys.exit(0)
+
 from pc_agent.core import runtime_paths
 from pc_agent.linux_enrollment_runtime import (
     configured_endpoint_origin,
@@ -24,7 +32,6 @@ from pc_agent.linux_enrollment_runtime import (
 )
 from pc_agent.runtime.application import RuntimeSettings, run_runtime
 from pc_agent.runtime.verification import run_verify
-from pc_agent.version import AGENT_VERSION
 
 __all__ = ["RuntimeSettings", "run_runtime", "run_verify"]
 

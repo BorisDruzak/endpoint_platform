@@ -81,8 +81,8 @@ describe('Русский интерфейс Console', () => {
           assignment_id: 'assignment-2', age_seconds: 18 * 86400, connection_state: 'offline',
           last_contact_at: '2026-10-01T08:03:00Z',
         }, {
-          device_id: 'device-3', device_name: 'PC-REQUEST-SAVED', status: 'assigned',
-          requested_at: '2026-10-03T08:01:00Z',
+          device_id: 'device-3', device_name: 'PC-REQUEST-SAVED', status: 'scheduled',
+          requested_at: '2026-10-03T08:01:00Z', waiting_reason: 'core_stop_unverified',
         }],
       })
       return jsonResponse({ data: [], total: 0 })
@@ -90,10 +90,11 @@ describe('Русский интерфейс Console', () => {
     render(<MemoryRouter initialEntries={['/admin/updates?open=rollout-1']}><UpdatesPage canWrite={false} /></MemoryRouter>)
     const dialog = await screen.findByRole('dialog', { name: 'Развёртывание' })
     expect(within(dialog).getAllByText('Запрошено')).toHaveLength(3)
-    expect(within(dialog).getAllByText('Запланировано')).toHaveLength(3)
+    expect(within(dialog).getAllByText('Запланировано')).toHaveLength(4)
     expect(within(dialog).getAllByText('Последний отчёт')).toHaveLength(3)
     expect(within(dialog).getByText('Установка удалена')).toBeTruthy()
     expect(within(dialog).getByText('Нет свежей связи')).toBeTruthy()
+    expect(within(dialog).getByText('Остановка Core не подтверждена')).toBeTruthy()
     const waiting = within(dialog).getByRole('link', { name: 'PC-WAITING' }).closest('li')!
     const requested = within(dialog).getByRole('link', { name: 'PC-REQUEST-SAVED' }).closest('li')!
     expect(within(waiting).getByText('Запрос агента ещё не поступил')).toBeTruthy()
@@ -284,7 +285,8 @@ describe('Русский интерфейс Console', () => {
       if (url.includes('/updates?')) {
         const older = url.includes('offset=50')
         return jsonResponse({ data: [{ rollout_id: older ? 'older' : 'newer',
-          version: older ? '3.2.61' : '3.2.63', mode: 'canary', status: 'applied',
+          version: older ? '3.2.61' : '3.2.63', mode: 'canary', status: older ? 'applied' : 'requested',
+          waiting_reason: older ? null : 'disk_insufficient',
           assigned_at: '2026-09-24T08:00:00Z', terminal_at: null, safe_reason: null }],
           total: 51, limit: 50, offset: older ? 50 : 0 })
       }
@@ -302,6 +304,7 @@ describe('Русский интерфейс Console', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Обновления' }))
     const updates = screen.getByRole('heading', { name: 'История обновлений' }).closest('section')!
     expect(await within(updates).findByText('3.2.63')).toBeTruthy()
+    expect(within(updates).getByText('Недостаточно места на диске')).toBeTruthy()
     fireEvent.click(within(updates).getByRole('button', { name: 'Далее' }))
     expect(await within(updates).findByText('3.2.61')).toBeTruthy()
   })

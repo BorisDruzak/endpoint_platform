@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from endpoint_contracts.runtime_payload import read_json, version_tuple
 from . import installation_provenance as provenance, installer_fence, msi_inventory
+from .companion_processes import legacy_browser_upgrade_block
 from .disk_readiness import _existing_directory
 from .update_paths import WindowsUpdatePaths
 from .update_transaction import active_update_state
@@ -458,13 +459,15 @@ def collect_fleet_preflight(
             paths=paths,
         )
     )
+    cost_package = (
+        None if no_transition or pending["active_or_degraded"] or conflict else setup_package
+    )
+    browser_block = None
+    if cost_package is not None and foundation["native_verified"]:
+        # Native MSI costing can contact the affected installed product.
+        browser_block = legacy_browser_upgrade_block(paths, foundation, target_version)
     try:
-        disk = _disk(
-            paths,
-            None
-            if no_transition or pending["active_or_degraded"] or conflict
-            else setup_package,
-        )
+        disk = _disk(paths, None if browser_block else cost_package)
     except (OSError, ValueError):
         disk = {
             "sufficient": None,
@@ -495,6 +498,8 @@ def collect_fleet_preflight(
         eligibility = "TLS_REPAIR_REQUIRED"
     elif no_transition:
         eligibility = "ALREADY_CURRENT"
+    elif browser_block:
+        eligibility = browser_block
     elif disk["sufficient"] is not True:
         eligibility = "DISK_UNKNOWN"
     else:

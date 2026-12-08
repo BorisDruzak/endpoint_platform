@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,14 +14,24 @@ from pc_agent.platform.windows.update_paths import WindowsUpdatePaths
 from pc_agent.platform.windows.update_transaction import UpdateInProgress, update_transaction
 from pc_agent.update_adapter import EndpointRecommendation, load_endpoint_update_reports
 from pc_agent.update_eligibility import (
-    _SEMVER, _is_eligible_recommendation, _parse_semver, _compare_prerelease,
+    ALT_UNSUPPORTED_CHANNEL, _SEMVER, _is_eligible_recommendation,
 )
+from pc_agent.update_schedule import IMMEDIATE_CRASH_WINDOW_SEC
 
 
 _OPERATION_ID = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
 )
+_STARTUP_WINDOW_END = time.monotonic() + IMMEDIATE_CRASH_WINDOW_SEC
 
+
+def startup_window_remaining() -> float:
+    # The module loads in each new Core child, after the launcher starts its clock.
+    return max(0.0, _STARTUP_WINDOW_END - time.monotonic())
+
+
+def _startup_stable() -> bool:
+    return startup_window_remaining() == 0.0
 
 
 @dataclass(frozen=True)
@@ -31,7 +42,7 @@ class GatewayUpdateRunResult:
 
 
 class GatewayUpdateRuntime:
-    """Stage only strictly newer Endpoint canary releases for the ALT launcher."""
+    """Stage eligible Endpoint canary releases for the ALT launcher."""
 
     def __init__(
         self,
@@ -42,15 +53,17 @@ class GatewayUpdateRuntime:
         download: Callable[
             [EndpointRecommendation, Path], Awaitable[tuple[str, int]]
         ],
+        startup_stable: Callable[[], bool] = _startup_stable,
     ) -> None:
         self._adapter = adapter
         self._data_root = Path(data_root)
         self._current_version = current_version
         self._download = download
+        self._startup_stable = startup_stable
 
     async def run_once(self) -> GatewayUpdateRunResult:
         pending_path = self._data_root / "updates" / "pending_alt_update.json"
-        if pending_path.exists() or pending_path.is_symlink():
+        if self._handoff_pending():
             return GatewayUpdateRunResult("handoff_pending")
         recommendation_result = await self._adapter.fetch_recommendation(
             platform="linux_amd64", channel="canary"
@@ -60,6 +73,8 @@ class GatewayUpdateRuntime:
             return GatewayUpdateRunResult(
                 "unavailable" if recommendation_result.unavailable else "idle"
             )
+        if recommendation.channel != "canary":
+            return await self._report_unsupported_recommendation(recommendation)
         if not _is_eligible_recommendation(
             recommendation.version, self._current_version, recommendation.reason
         ):
@@ -86,7 +101,7 @@ class GatewayUpdateRuntime:
         paths = WindowsUpdatePaths(pending_path=pending_path)
         try:
             with update_transaction(paths, timeout_ms=0):
-                if pending_path.exists() or pending_path.is_symlink():
+                if self._handoff_pending():
                     return GatewayUpdateRunResult("handoff_pending")
                 if self._has_terminal_outcome(recommendation.operation_id):
                     return GatewayUpdateRunResult("idle")
@@ -119,6 +134,34 @@ class GatewayUpdateRuntime:
         await self._adapter.retry_scheduled_acknowledgement(recommendation.operation_id)
         return GatewayUpdateRunResult("scheduled")
 
+    async def _report_unsupported_recommendation(
+        self, recommendation: EndpointRecommendation
+    ) -> GatewayUpdateRunResult:
+        operation_id = recommendation.operation_id
+        if any(
+            item["operation_id"] == operation_id and item["delivered_at"] is not None
+            for item in load_endpoint_update_reports(self._data_root)
+        ):
+            return GatewayUpdateRunResult("idle")
+        if not await self._adapter.acknowledge(operation_id, "requested"):
+            return GatewayUpdateRunResult("request_ack_pending")
+        # A channel rejected before download has no launcher handoff to acknowledge.
+        delivered = await self._adapter.report_terminal(
+            operation_id,
+            status="failed",
+            reported_version=recommendation.version,
+            safe_code=ALT_UNSUPPORTED_CHANNEL,
+        )
+        return GatewayUpdateRunResult(ALT_UNSUPPORTED_CHANNEL if delivered else "report_pending")
+
+    def _handoff_pending(self) -> bool:
+        updates = self._data_root / "updates"
+        for name in ("pending_alt_update.json", "rollback-request.json"):
+            request = updates / name
+            if request.exists() or request.is_symlink():
+                return True
+        return False
+
     def _has_terminal_outcome(self, operation_id: str) -> bool:
         history = _load_history(self._data_root / "updates" / "update_history.json")
         if any(
@@ -134,18 +177,38 @@ class GatewayUpdateRuntime:
 
     async def report_startup_outcome(self) -> bool:
         """Report one launcher-derived terminal state after a durable restart."""
-        history = _load_history(self._data_root / "updates" / "update_history.json")
+        if self._handoff_pending():
+            return False
+        for item in load_endpoint_update_reports(self._data_root):
+            operation_id, reported_version = item["operation_id"], item["reported_version"]
+            if (
+                item["status"] == "failed"
+                and item["safe_code"] == ALT_UNSUPPORTED_CHANNEL
+                and item["delivered_at"] is None
+                and operation_id is not None
+                and reported_version is not None
+            ):
+                # The recommendation may be hidden while its rollout is paused.
+                return await self._adapter.report_terminal(
+                    operation_id, status="failed", reported_version=reported_version,
+                    safe_code=ALT_UNSUPPORTED_CHANNEL,
+                )
+        updates = self._data_root / "updates"
+        history = _load_history(updates / "update_history.json")
         outcome = _startup_outcome(
             history=history,
             current_version=self._current_version,
-            failed_marker=_load_object(
-                self._data_root / "updates" / "last_failed_launch.json"
-            ),
+            failed_marker=_load_object(updates / "last_failed_launch.json"),
         )
         if outcome is None:
             return False
         operation_id, status, reported_version, safe_code = outcome
-        if not await self._adapter.retry_scheduled_acknowledgement(operation_id):
+        if status == "applied" and not self._startup_stable():
+            return False
+        if (
+            safe_code != ALT_UNSUPPORTED_CHANNEL
+            and not await self._adapter.retry_scheduled_acknowledgement(operation_id)
+        ):
             return False
         return await self._adapter.report_terminal(
             operation_id,
@@ -157,16 +220,6 @@ class GatewayUpdateRuntime:
 
 def _archive_extension(archive_type: str) -> str:
     return "tar.gz" if archive_type in {"tar.gz", "tgz"} else "zip"
-
-
-def _is_strictly_newer(candidate: str, installed: str) -> bool:
-    candidate_parts = _parse_semver(candidate)
-    installed_parts = _parse_semver(installed)
-    if candidate_parts is None or installed_parts is None:
-        return False
-    if candidate_parts[:3] != installed_parts[:3]:
-        return candidate_parts[:3] > installed_parts[:3]
-    return _compare_prerelease(candidate_parts[3], installed_parts[3]) > 0
 
 
 def _load_object(path: Path) -> dict[str, object] | None:
@@ -202,7 +255,8 @@ def _startup_outcome(
         ):
             continue
         if entry.get("success") is False:
-            return operation_id, "failed", version, "launcher_apply_failed"
+            code = ALT_UNSUPPORTED_CHANNEL if entry.get("safe_code") == ALT_UNSUPPORTED_CHANNEL else "launcher_apply_failed"
+            return operation_id, "failed", version, code
         if (
             entry.get("success") is True
             and failed_marker

@@ -49,8 +49,11 @@ def test_check_uses_only_fixed_version_mode_and_preserves_selection(candidate, m
         assert options['stdin'] == subprocess.DEVNULL
         assert options['stderr'] == subprocess.STDOUT
         assert options['shell'] is False and options['close_fds'] is True
-        calls.append(Child(options['stdout'], (expected.identity.version + '\r\n').encode()))
-        return calls[-1]
+        child = Child(options['stdout'], (expected.identity.version + '\r\n').encode())
+        polls = iter([None, 0])
+        child.poll = lambda: next(polls, 0)
+        calls.append(child)
+        return child
 
     monkeypatch.setattr(subprocess, 'Popen', start)
     with durable_state.installer_mutation_checkpoints(lambda: None):
@@ -61,23 +64,32 @@ def test_check_uses_only_fixed_version_mode_and_preserves_selection(candidate, m
     assert module.state.read_staged_update(paths).phase == 'preparing'
 
 
-@pytest.mark.parametrize('value', [b'3.2.999\n', b'3.2.122\nPRIVATE-ERROR', b'x' * 4097], ids=['wrong-version', 'stderr', 'overflow'])
-def test_bad_or_excess_output_fails_without_logging_it(candidate, monkeypatch, capsys, value):
+@pytest.mark.parametrize('value,exit_code,reason', [
+    (b'3.2.999\n', 0, 'version_mismatch'),
+    (b'3.2.122\nPRIVATE-ERROR', 0, 'version_mismatch'),
+    (b'x' * 4097, None, 'output_limit'),
+    (b'x' * 4097, 0, 'output_limit'),
+    (b'PRIVATE-ERROR', 63, 'nonzero_exit'),
+], ids=['wrong-version', 'stderr', 'overflow-running', 'overflow-finished', 'native-error'])
+def test_bad_or_excess_output_fails_without_logging_it(candidate, monkeypatch, capsys, value, exit_code, reason):
     paths, record, expected, _ = published(candidate)
     children = []
 
     def start(_command, **options):
-        children.append(Child(options['stdout'], value, running=len(value) > 4096))
+        child = Child(options['stdout'], value, running=exit_code is None)
+        child.returncode = exit_code
+        children.append(child)
         return children[-1]
 
     monkeypatch.setattr(subprocess, 'Popen', start)
     before = paths.current_path.read_bytes()
-    with durable_state.installer_mutation_checkpoints(lambda: None), pytest.raises(ValueError, match='^PROVENANCE_CONFLICT$'):
+    with durable_state.installer_mutation_checkpoints(lambda: None), pytest.raises(ValueError, match='^PROVENANCE_CONFLICT$') as error:
         module.check_candidate_executable(paths, record, expected)
+    assert error.value.candidate_probe_reason == reason
     assert paths.current_path.read_bytes() == before
     captured = capsys.readouterr()
     assert not captured.out and not captured.err
-    if len(value) > 4096:
+    if exit_code is None:
         assert children[0].killed and children[0].waited
 
 
@@ -93,16 +105,20 @@ def test_failure_reaps_only_the_exact_owned_child(candidate, monkeypatch, reason
     monkeypatch.setattr(subprocess, 'Popen', start)
     if reason == 'timeout':
         from itertools import count
-        ticks = count(step=61)
+        ticks = count(step=121)
         monkeypatch.setattr(module.time, 'monotonic', lambda: next(ticks))
 
     def checkpoint():
         if children and reason == 'owner-loss':
             raise ValueError('OWNER_AUTH_FAILED')
 
-    with durable_state.installer_mutation_checkpoints(checkpoint), pytest.raises(ValueError):
+    with durable_state.installer_mutation_checkpoints(checkpoint), pytest.raises(ValueError) as error:
         module.check_candidate_executable(paths, record, expected)
     assert len(children) == 1 and children[0].killed and children[0].waited
+    if reason == 'timeout':
+        assert error.value.candidate_probe_reason == 'timeout'
+    else:
+        assert not hasattr(error.value, 'candidate_probe_reason')
 
 
 @pytest.mark.parametrize('defect', ['hash', 'extra-file', 'selected'])
@@ -126,14 +142,20 @@ def test_no_execution_without_live_mutation_scope(candidate, monkeypatch):
         module.check_candidate_executable(paths, record, expected)
 
 
-def test_process_creation_time_counts_toward_deadline(candidate, monkeypatch):
+@pytest.mark.parametrize('startup_seconds,accepted', [(75, True), (121, False)])
+def test_process_creation_time_counts_toward_deadline(candidate, monkeypatch, startup_seconds, accepted):
     paths, record, expected, _ = published(candidate)
-    ticks = iter([0, 61])
+    ticks = iter([0, startup_seconds])
     monkeypatch.setattr(module.time, 'monotonic', lambda: next(ticks))
     monkeypatch.setattr(subprocess, 'Popen', lambda _command, **options:
                         Child(options['stdout'], (expected.identity.version + '\n').encode()))
-    with durable_state.installer_mutation_checkpoints(lambda: None), pytest.raises(ValueError):
-        module.check_candidate_executable(paths, record, expected)
+    with durable_state.installer_mutation_checkpoints(lambda: None):
+        if accepted:
+            assert module.check_candidate_executable(paths, record, expected) is True
+        else:
+            with pytest.raises(ValueError, match='^PROVENANCE_CONFLICT$') as error:
+                module.check_candidate_executable(paths, record, expected)
+            assert error.value.candidate_probe_reason == 'timeout'
 
 
 def test_historical_wrapper_without_candidate_does_not_execute(candidate, monkeypatch):

@@ -10,11 +10,12 @@ from pc_agent.version import AGENT_VERSION
 
 _CODES = frozenset({"UPDATE_IN_PROGRESS", "UPDATE_STATE_INVALID", "PROVENANCE_CONFLICT",
                     "OWNER_AUTH_FAILED", "MSI_EVIDENCE_FAILED", "RECOVERY_REQUIRED",
-                    "SUPPORT_CLEANUP_INCOMPLETE"})
+                    "SUPPORT_CLEANUP_INCOMPLETE", "LAUNCHER_PIPE_OWNER_EXITED", "LAUNCHER_PIPE_OWNER_ALIVE"})
 _TYPES = frozenset({"OSError", "PermissionError", "TimeoutError", "ValueError", "RuntimeError",
                     "error", "AttributeError", "TypeError", "ImportError", "ModuleNotFoundError",
                     "FileNotFoundError"})
 _FOUNDATION_INVARIANTS = frozenset({'path_identity', 'handle_identity', 'change_time', 'execution_metadata'})
+_CANDIDATE_PROBE_FAILURES = frozenset({'timeout', 'output_limit', 'nonzero_exit', 'version_mismatch'})
 
 
 def _exception_context(error):
@@ -44,12 +45,26 @@ def _exception_context(error):
     # Diagnostic evidence only. Never serialize arbitrary exception attributes,
     # filenames, identities, security descriptors or compared metadata values.
     try:
+        if code == 'LAUNCHER_PIPE_OWNER_EXITED':
+            exit_code = getattr(error, 'owner_exit_code', None)
+            if type(exit_code) is int and 0 <= exit_code < 2**32:
+                context['owner_exit_code'] = exit_code
+            cancel_winerror = getattr(error, 'pipe_cancel_winerror', None)
+            if type(cancel_winerror) is int and 0 <= cancel_winerror < 2**32:
+                context['pipe_cancel_winerror'] = cancel_winerror
+            exit_filetime = getattr(error, 'owner_exit_filetime', None)
+            if type(exit_filetime) is int and 0 < exit_filetime < 2**64:
+                # Decimal text keeps all 100 ns ticks in JSON readers using doubles.
+                context['owner_exit_filetime'] = str(exit_filetime)
         invariant = getattr(error, 'foundation_invariant', None)
         slot = getattr(error, 'foundation_slot_sha256', None)
         if (code == 'PROVENANCE_CONFLICT' and type(invariant) is str
                 and invariant in _FOUNDATION_INVARIANTS and type(slot) is str
                 and re.fullmatch('[0-9a-f]{64}', slot)):
             context.update(foundation_invariant=invariant, foundation_slot_sha256=slot)
+        probe_reason = getattr(error, 'candidate_probe_reason', None)
+        if code == 'PROVENANCE_CONFLICT' and type(probe_reason) is str and probe_reason in _CANDIDATE_PROBE_FAILURES:
+            context['candidate_probe_reason'] = probe_reason
     except Exception:
         pass
     return context

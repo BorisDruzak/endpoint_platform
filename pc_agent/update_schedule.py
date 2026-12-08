@@ -1,6 +1,7 @@
 """One canonical HTTPS update interval, independent of command transports."""
 
 UPDATE_POLL_INTERVAL_SEC = 300.0
+IMMEDIATE_CRASH_WINDOW_SEC = 20.0
 
 # Core archive transfer may outlive an ordinary control request. Reserve time
 # outside the transfer for startup reporting, discovery and update journals.

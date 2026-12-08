@@ -21,16 +21,14 @@ from typing import Any, Callable, Literal
 
 from ctypes import wintypes
 
-from pc_agent.core.device_fingerprint import (
-    collect_device_fingerprint,
-    collect_windows_inventory_fingerprint,
-)
+from pc_agent.core.device_fingerprint import collect_windows_inventory_fingerprint
 from pc_agent.device_credential import read_device_credential
 from pc_agent.enrollment_bootstrap import _derive_hardware_fingerprint
 from pc_agent.enrollment_identity import (
     ENROLLMENT_IDENTITY_FILENAME,
     read_enrollment_device_id,
 )
+from pc_agent.installer_progress import observe_progress, report_progress
 from pc_agent.platform.windows.update_paths import WindowsUpdatePaths
 from pc_agent.platform.windows.update_transaction import update_transaction, active_update_state, UpdateInProgress
 from pc_agent.platform.windows.acl import PyWin32AclAdapter, WindowsAclError
@@ -73,6 +71,8 @@ EXIT_REPAIR_REQUIRED = 60
 EXIT_UPDATE_IN_PROGRESS = 61
 EXIT_SUPPORT_CLEANUP_INCOMPLETE = 68
 EXIT_OBSERVER_CLEANUP_INCOMPLETE = 69
+EXIT_OBSERVER_DESTINATION_CONFLICT = 72
+_LEGACY_BROWSER_EXITS = {70: "LEGACY_BROWSER_ACTIVE", 71: "LEGACY_BROWSER_STATE_UNKNOWN"}
 _UNINSTALL_CLEANUP_COMPONENTS = {
     EXIT_SUPPORT_CLEANUP_INCOMPLETE: "SUPPORT",
     EXIT_OBSERVER_CLEANUP_INCOMPLETE: "OBSERVER",
@@ -121,6 +121,9 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument("--recover-staged-update", type=_canonical_operation)
     mode.add_argument("--recover-native-continuation", type=_canonical_operation)
     mode.add_argument("--recover-staged-restoration", type=_canonical_operation)
+    mode.add_argument("--inspect-legacy-openssh", action="store_true")
+    mode.add_argument("--reconcile-legacy-openssh", action="store_true")
+    mode.add_argument("--inspect-interrupted-source", type=_canonical_operation)
     mode.add_argument("--inventory-fingerprint", action="store_true")
     mode.add_argument("--inventory-assignment-file", type=Path)
     return parser
@@ -290,8 +293,10 @@ def _recovery_setup_image(msi_path: Path, manifest_path: Path, *, recover_failed
 def _install_embedded_msi(
     msi_path: Path, *, inventory_fresh_only: bool = False, recover_failed_core: bool = False,
 ) -> int:
+    report_progress("PACKAGE", "STARTED")
     manifest_path, wrapper_path = _verify_embedded_msi(msi_path)
-    operation = ['-Operation','RecoverInterruptedInstall'] if _embedded_recovery_operation(msi_path) else []
+    interrupted = _embedded_recovery_operation(msi_path) is not None
+    operation = ['-Operation','RecoverInterruptedInstall'] if interrupted else []
     if recover_failed_core:
         if inventory_fresh_only or operation:
             raise SetupInstallError("FAILED_CORE_RECOVERY_INELIGIBLE")
@@ -335,6 +340,9 @@ def _install_embedded_msi(
             )
     except OSError as error:
         raise SetupInstallError("MSI_EVIDENCE_FAILED") from error
+    report_progress("PACKAGE", "FINISHED", completed.returncode, "NATIVE_WRAPPER_EXIT")
+    if completed.returncode == EXIT_REPAIR_REQUIRED:
+        raise SetupInstallError('RECOVERY_REQUIRED')
     if completed.returncode == 61:
         raise SetupInstallError("UPDATE_IN_PROGRESS")
     if completed.returncode == 62:
@@ -345,6 +353,12 @@ def _install_embedded_msi(
         raise SetupInstallError("SETUP_PUBLISHER_UNTRUSTED")
     if completed.returncode == 65 and recover_failed_core:
         raise SetupInstallError("FAILED_CORE_RECOVERY_INELIGIBLE")
+    if completed.returncode == EXIT_OBSERVER_DESTINATION_CONFLICT and not (
+        recover_failed_core or inventory_fresh_only or interrupted
+    ):
+        raise SetupInstallError("OBSERVER_DESTINATION_CONFLICT")
+    if completed.returncode in _LEGACY_BROWSER_EXITS:
+        raise SetupInstallError(_LEGACY_BROWSER_EXITS[completed.returncode])
     if completed.returncode == EXIT_PREFLIGHT_FAILED and inventory_fresh_only:
         raise SetupInstallError("INVENTORY_ASSIGNMENT_INELIGIBLE")
     if completed.returncode not in (0,67,3010,1641) and completed.returncode not in _UNINSTALL_CLEANUP_COMPONENTS:
@@ -450,9 +464,13 @@ def _run_native_continuation_recovery(operation_id):
             '-SetupImagePath', str(cache / 'EndpointAgentSetup.exe')],
             check=False, shell=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, creationflags=_windowless_creation_flags())
-        return result.returncode if result.returncode in (0, 67, 3010, 1641) else EXIT_REPAIR_REQUIRED
     except Exception:
         return EXIT_REPAIR_REQUIRED
+    if result.returncode == EXIT_SUCCESS:
+        # The authenticated owner has accepted the native work and released its
+        # lock. Support has independent prerequisites and its own receipt.
+        _install_support_after_native(paths.pending_path.parents[1])
+    return result.returncode if result.returncode in (0, 67, 3010, 1641) else EXIT_REPAIR_REQUIRED
 
 
 def _run_staged_restoration_recovery(operation_id):
@@ -477,6 +495,23 @@ def _run_staged_restoration_recovery(operation_id):
             stderr=subprocess.DEVNULL,creationflags=_windowless_creation_flags())
         return EXIT_SUCCESS if result.returncode==0 else EXIT_REPAIR_REQUIRED
     except Exception:return EXIT_REPAIR_REQUIRED
+
+
+def _run_interrupted_source_inspection(operation_id):
+    from pc_agent.platform.windows.staged_recovery import inspect_interrupted_source
+    from pc_agent.platform.windows.update_transaction import _windows_transaction
+
+    try:
+        with _windows_transaction(timeout_ms=0):
+            evidence = inspect_interrupted_source(WindowsUpdatePaths.production(), operation_id)
+        _emit_preflight(evidence)
+        return EXIT_SUCCESS
+    except Exception:
+        try:
+            _emit_preflight({'error': 'SOURCE_RECOVERY_EVIDENCE_UNAVAILABLE'})
+        except (OSError, ValueError):
+            pass
+        return EXIT_REPAIR_REQUIRED
 
 
 def _msi_disk_costs(msi_path: Path, *, recovery_context=None) -> list[tuple[Path, int]]:
@@ -1053,6 +1088,7 @@ def _agent_service_running() -> bool:
 def _wait_for_agent_service_running(
     *, timeout_seconds: float = 30.0, poll_seconds: float = 0.5
 ) -> bool:
+    report_progress("SERVICE", "STARTED")
     deadline = time.monotonic() + timeout_seconds
     while True:
         if _agent_service_running():
@@ -1226,6 +1262,15 @@ def _show_result_dialog(status: str, code: int, detail: str) -> None:
     elif status in {"WAITING_APPROVAL", "REVIEW_REQUIRED"}:
         message = "Установка ожидает решения администратора."
         icon = 0x30  # MB_ICONWARNING
+    elif status == "PREFLIGHT_FAILED" and detail == _LEGACY_BROWSER_EXITS.get(code):
+        if code == 70:
+            message = "Закройте Chrome и Яндекс Браузер во всех сеансах Windows и повторите запуск Setup."
+        else:
+            message = "Не удалось проверить, закрыты ли браузеры. Закройте Chrome и Яндекс Браузер во всех сеансах Windows и повторите запуск Setup от имени администратора."
+        icon = 0x30  # MB_ICONWARNING
+    elif status == "PREFLIGHT_FAILED" and code == EXIT_OBSERVER_DESTINATION_CONFLICT:
+        message = "Windows Setup обнаружил конфликт в каталоге установки или данных EndpointSetupUpdater. Обратитесь к администратору."
+        icon = 0x30  # MB_ICONWARNING
     elif status == "OBSERVER_CLEANUP_INCOMPLETE":
         message = "Endpoint Agent удалён. Требуется завершить очистку задачи EndpointSetupUpdater."
         icon = 0x30  # MB_ICONWARNING
@@ -1257,6 +1302,11 @@ def _complete(
     result = _finish(
         data_root, status=status, code=code, stage=stage, detail=safe_detail
     )
+    if code == EXIT_APPROVAL_TIMEOUT and status == "TIMED_OUT":
+        ui_detail = "APPROVAL_TIMEOUT"
+    else:
+        ui_detail = safe_detail
+    report_progress("PACKAGE" if stage == "MSI" else stage, status, code, ui_detail, terminal=True)
     if not args.quiet:
         _show_result_dialog(status, code, safe_detail)
     return result
@@ -1377,6 +1427,7 @@ def _inventory_slot_clean(data_root: Path) -> bool:
 
 
 def _install_support_after_native(data_root: Path) -> bool:
+    report_progress("SUPPORT", "STARTED")
     pending = False
     try:
         from pc_agent.platform.windows.installation_notification import sync_enrolled_installation
@@ -1402,6 +1453,7 @@ def _install_support_after_native(data_root: Path) -> bool:
 
 
 def _activate_enrolled_support(data_root: Path) -> bool:
+    report_progress("SUPPORT", "STARTED")
     support_details = {}
     try:
         from pc_agent.platform.windows.provision import install_enrolled_support
@@ -1498,11 +1550,11 @@ def _install_fresh(
             )
         return _installed_provisioner()
     except SetupInstallError as error:
-        if error.detail == "INVENTORY_ASSIGNMENT_INELIGIBLE":
-            return _complete(
-                args, data_root, status="PREFLIGHT_FAILED", code=EXIT_PREFLIGHT_FAILED,
-                stage="PREFLIGHT", detail=error.detail,
-            )
+        if error.detail in {"INVENTORY_ASSIGNMENT_INELIGIBLE", "OBSERVER_DESTINATION_CONFLICT"}:
+            code = (EXIT_OBSERVER_DESTINATION_CONFLICT if error.detail == "OBSERVER_DESTINATION_CONFLICT"
+                    else EXIT_PREFLIGHT_FAILED)
+            return _complete(args, data_root, status="PREFLIGHT_FAILED", code=code,
+                             stage="PREFLIGHT", detail=error.detail)
         return _complete(
             args,
             data_root,
@@ -1584,16 +1636,72 @@ def _has_interrupted_staged_msi(paths: WindowsUpdatePaths) -> bool:
         return False
 
 
+def _run_legacy_openssh_recovery(*, check_only: bool) -> int:
+    from pc_agent.platform.windows.authenticode_timestamp import has_verified_timestamp
+    from pc_agent.platform.windows.native_setup_observer import _PUBLISHER
+    from pc_agent.platform.windows.support_access import RESTORED_ACTIVATION_CODES
+    from pc_agent.platform.windows.support_access_legacy_recovery import reconcile_legacy_openssh
+
+    try:
+        if not getattr(sys, 'frozen', False) or not has_verified_timestamp(Path(sys.executable), _PUBLISHER, cache_only=True):
+            raise ValueError('support_legacy_setup_unverified')
+        result = reconcile_legacy_openssh(check_only=check_only)
+    except Exception as error:
+        known = {'support_legacy_request_invalid', 'support_legacy_receipt_mismatch',
+                 'support_legacy_log_unverified', 'support_legacy_cbs_unverified',
+                 'support_legacy_requires_system', 'support_legacy_native_unverified',
+                 'support_legacy_payload_mismatch', 'support_legacy_host_not_settled',
+                 'support_legacy_recovery_changed', 'support_legacy_setup_unverified'}
+        code = str(error) if str(error) in known | RESTORED_ACTIVATION_CODES else 'support_dependency_recovery_required'
+        _emit_preflight({'error': code})
+        return EXIT_PREFLIGHT_FAILED
+    if not check_only:
+        _write_support_install_result(True)
+    _emit_preflight(result)
+    return EXIT_SUCCESS
+
+
+def _show_setup_window() -> int:
+    from pc_agent.platform.windows.setup_progress_ui import SetupProgressWindow
+
+    window = SetupProgressWindow(_diagnostics_root() / "install.log")
+    try:
+        window.start()
+    except OSError:
+        return main([])
+    with observe_progress(window.update):
+        try:
+            code = main(["--quiet"])
+        except Exception:
+            code = _complete(argparse.Namespace(quiet=True), _data_root(), status="INSTALL_FAILED",
+                             code=EXIT_INSTALL_FAILED, detail="UNEXPECTED_SETUP_ERROR")
+    event = window.finish(code)
+    try:
+        window.wait_closed()
+    except OSError:
+        _show_result_dialog(event.status, code, event.detail or event.status)
+    return code
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     from pc_agent.platform.windows.installation_notification import notification_main
     notification = notification_main(argv)
     if notification is not None:
         return notification
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if argv is None and not arguments and getattr(sys, "frozen", False) and _is_interactive_windows_session():
+        return _show_setup_window()
     if len(arguments) == 2 and arguments[0] == '--resume-offline-reinstall':
         from pc_agent.platform.windows.offline_reinstall import resume
         return resume(arguments[1], _activate_enrolled_support)
+    if len(arguments) == 3 and arguments[0] == '--resume-manual-support':
+        from pc_agent.platform.windows.offline_reinstall import resume
+        return resume(arguments[1], _activate_enrolled_support, manual_proof=arguments[2])
     args = _parser().parse_args(arguments)
+    if args.inspect_legacy_openssh or args.reconcile_legacy_openssh:
+        return _run_legacy_openssh_recovery(check_only=args.inspect_legacy_openssh)
+    if args.inspect_interrupted_source:
+        return _run_interrupted_source_inspection(args.inspect_interrupted_source)
     if args.recover_staged_restoration:
         return _run_staged_restoration_recovery(args.recover_staged_restoration)
     if args.recover_native_continuation:
@@ -1616,11 +1724,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         from pc_agent.platform.windows.fleet_preflight import collect_fleet_preflight
 
         try:
-            config = _read_public_setup_config(_resource_root() / "setup-config.json")
+            resources = _resource_root()
+            config = _read_public_setup_config(resources / "setup-config.json")
+            paths = WindowsUpdatePaths.production()
             result = collect_fleet_preflight(
-                WindowsUpdatePaths.production(), config["installer_version"],
-                setup_package=_resource_root()/"EndpointAgent.msi"
+                paths, config["installer_version"], setup_package=resources / "EndpointAgent.msi"
             )
+            if result["eligibility"] == "READY_FOR_SETUP_UPGRADE":
+                from pc_agent.platform.windows.companion_processes import legacy_browser_upgrade_block
+
+                # Processes can appear while native allocation checks are running.
+                blocked = legacy_browser_upgrade_block(paths, result.get("foundation"), config["installer_version"])
+                if blocked:
+                    result["eligibility"] = blocked
+            if getattr(sys, "frozen", False) and result["eligibility"] == "READY_FOR_SETUP_UPGRADE":
+                from pc_agent.platform.windows.native_setup_observer import (
+                    ObserverArchiveFormatError, ObserverDestinationConflict, preflight_core_archive_observer,
+                )
+
+                try:
+                    preflight_core_archive_observer(paths, resources / "EndpointCore.zip")
+                except ObserverArchiveFormatError:
+                    result["eligibility"] = "OBSERVER_ARCHIVE_INVALID"
+                except ObserverDestinationConflict:
+                    result["eligibility"] = "OBSERVER_DESTINATION_CONFLICT"
             _emit_preflight(result)
             return EXIT_SUCCESS
         except Exception:
@@ -1629,6 +1756,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             except (OSError, ValueError):
                 pass
             return EXIT_PREFLIGHT_FAILED
+    report_progress("PREFLIGHT", "STARTED")
     data_root = _data_root()
     interrupted_setup = False
     try:
@@ -1734,6 +1862,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             recovery_operation=recovery_operation,
             msi_path=resources / "EndpointAgent.msi",
         )
+        if (needs_msi and installed_version and not interrupted_setup and recovery_operation is None
+                and not args.recover_failed_core
+                and _is_strictly_newer_version(config.installer_version, installed_version)):
+            from pc_agent.platform.windows.companion_processes import (
+                LEGACY_BROWSER_UPGRADE_MSIS, legacy_browser_upgrade_block,
+            )
+
+            if installed_version in LEGACY_BROWSER_UPGRADE_MSIS:
+                from pc_agent.platform.windows.installation_provenance import verified_foundation_release
+
+                blocked = legacy_browser_upgrade_block(paths, verified_foundation_release(paths), config.installer_version)
+                for exit_code, detail in _LEGACY_BROWSER_EXITS.items():
+                    if blocked == detail:
+                        return _complete(args, data_root, status="PREFLIGHT_FAILED", code=exit_code,
+                                         stage="PREFLIGHT", detail=detail)
         if needs_msi:
             _require_setup_disk(resources / "EndpointAgent.msi")
     except UpdateInProgress:
@@ -1780,14 +1923,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if recovery_operation == 'uninstall':
                     return _complete(args,data_root,status='UNINSTALLED',code=EXIT_SUCCESS,stage='MSI',detail='UNINSTALLED')
             except SetupInstallError as error:
+                if error.detail == "OBSERVER_DESTINATION_CONFLICT":
+                    return _complete(
+                        args, data_root, status="PREFLIGHT_FAILED", code=EXIT_OBSERVER_DESTINATION_CONFLICT,
+                        stage="PREFLIGHT", detail=error.detail,
+                    )
+                for exit_code, detail in _LEGACY_BROWSER_EXITS.items():
+                    if error.detail == detail:
+                        return _complete(args, data_root, status="PREFLIGHT_FAILED", code=exit_code,
+                                         stage="PREFLIGHT", detail=detail)
                 if args.recover_failed_core and error.detail == "FAILED_CORE_RECOVERY_INELIGIBLE":
                     return _complete(args, data_root, status="PREFLIGHT_FAILED", code=EXIT_PREFLIGHT_FAILED,
                                      stage="PREFLIGHT", detail=error.detail)
                 return _complete(
                     args,
                     data_root,
-                    status=("UPDATE_IN_PROGRESS" if error.detail == "UPDATE_IN_PROGRESS" else "REPAIR_REQUIRED" if error.detail == "UPDATE_STATE_INVALID" else "INSTALL_FAILED"),
-                    code=(EXIT_UPDATE_IN_PROGRESS if error.detail == "UPDATE_IN_PROGRESS" else EXIT_REPAIR_REQUIRED if error.detail == "UPDATE_STATE_INVALID" else EXIT_INSTALL_FAILED),
+                    status=("UPDATE_IN_PROGRESS" if error.detail == "UPDATE_IN_PROGRESS" else "REPAIR_REQUIRED" if error.detail in {"UPDATE_STATE_INVALID", "RECOVERY_REQUIRED"} else "INSTALL_FAILED"),
+                    code=(EXIT_UPDATE_IN_PROGRESS if error.detail == "UPDATE_IN_PROGRESS" else EXIT_REPAIR_REQUIRED if error.detail in {"UPDATE_STATE_INVALID", "RECOVERY_REQUIRED"} else EXIT_INSTALL_FAILED),
                     stage="MSI",
                     detail=error.detail,
                 )
@@ -1801,7 +1953,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                     detail="MSI_INSTALL_FAILED",
                 )
             support_pending = _install_support_after_native(data_root)
-            if not _wait_for_agent_service_running():
+            core_running = _wait_for_agent_service_running()
+            if support_pending and not args.recover_failed_core and recovery_operation is None:
+                from pc_agent.platform.windows.offline_reinstall import schedule_manual_retry
+                from pc_agent.platform.windows.support_upgrade_ack import _log_preparation, arm
+
+                if core_running:
+                    arm(paths, msi_path)
+                try:
+                    schedule_manual_retry(paths, msi_path)
+                except Exception:
+                    _log_preparation(paths, 'UNAVAILABLE', 'MANUAL_ACK_RETRY')
+            if not core_running:
                 return _complete(
                     args,
                     data_root,
@@ -1810,10 +1973,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                     stage="SERVICE",
                     detail="SERVICE_NOT_RUNNING",
                 )
-            if support_pending and not args.recover_failed_core and recovery_operation is None:
-                from pc_agent.platform.windows.support_upgrade_ack import arm
-
-                arm(paths, msi_path)
             detail = _service_ready_detail()
             return _complete(
                 args,
@@ -1859,12 +2018,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     installation_id: str | None = None
     claim_deadline: datetime | None = None
+    enrollment_wait_reported = False
 
     def validate_claim_expiry(expires_at: object) -> None:
         nonlocal claim_deadline
         claim_deadline = require_native_claim_window(expires_at, datetime.now(UTC))
 
     def run_provisioner(claim: str) -> None:
+        nonlocal enrollment_wait_reported
+        report_progress("PROVISIONING", "STARTED")
         if installation_id is None:
             raise RuntimeError("installation identity unavailable")
         installed = provisioner
@@ -1886,16 +2048,35 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise SetupProvisionError("Windows provisioner is unavailable")
         options = {'native_transaction_id': native_transaction} if native_transaction is not None else {}
         _run_provisioner(installed, config, _data_root(), installation_id, claim, **options)
+        report_progress("VERIFICATION", "WAITING_WSS")
+        enrollment_wait_reported = True
+
+    def wait_for_enrollment(seconds: float) -> None:
+        nonlocal enrollment_wait_reported
+        if not enrollment_wait_reported:
+            report_progress("ENROLLMENT", "WAITING_APPROVAL")
+            enrollment_wait_reported = True
+        time.sleep(seconds)
+
+    def probe_enrollment_fingerprint() -> str:
+        try:
+            return _derive_hardware_fingerprint(collect_windows_inventory_fingerprint)
+        except RuntimeError as error:
+            if assignment is not None:
+                raise
+            raise SetupProvisionError(
+                "Windows enrollment fingerprint unavailable",
+                detail="PROVISIONER_ENROLLMENTTEMPORARYFAILURE",
+            ) from error
 
     setup = UniversalWindowsSetup(
         config,
         transport=transport,
         provision_claim=run_provisioner,
-        fingerprint_probe=lambda: _derive_hardware_fingerprint(
-            collect_windows_inventory_fingerprint if assignment is not None else collect_device_fingerprint
-        ),
+        fingerprint_probe=probe_enrollment_fingerprint,
         inventory_probe=_inventory,
         clock=lambda: datetime.now(UTC),
+        sleep=wait_for_enrollment,
     )
     original_installation_factory = setup.installation_id_factory
 
@@ -1908,6 +2089,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if assignment is not None:
         setup.validate_claim_expiry = validate_claim_expiry
     try:
+        report_progress("ENROLLMENT", "STARTED")
         outcome = setup.run()
     except _NativeSetupCompleted as error:
         return error.code

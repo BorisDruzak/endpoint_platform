@@ -37,7 +37,7 @@ def _enrollment_origin(agent: Path) -> str:
     return origin
 
 def run_supervisor(device_id, client, children, stop: Event, *, publish=lambda state: None,
-                   refresh_dependencies=None):
+                   refresh_dependencies=None, read_observer_diagnostic=None):
     """Keep the lease cutoff responsive while DNS/TLS/policy requests block."""
     supervisor = SupportSupervisor(device_id,children)
     incoming = Queue(maxsize=8)
@@ -65,6 +65,11 @@ def run_supervisor(device_id, client, children, stop: Event, *, publish=lambda s
                          'expired':'policy_unavailable','dependency_unavailable':'dependency_unavailable'}.get(supervisor.state)
                 policy = client.status(connected=connected,error=error)
                 incoming.put(('policy',(policy,dependencies,time.monotonic())))
+                if read_observer_diagnostic is not None and client.observer_tls_supported:
+                    try:
+                        client.report_observer_tls(read_observer_diagnostic())
+                    except Exception:
+                        pass  # Diagnostics cannot change the independent lease.
             except SupportHTTPError as error:
                 if error.status in {401,403,404,410}:
                     incoming.put(('revoked',None))
@@ -200,11 +205,16 @@ def install_from_enrollment():
 
 def main():
     if sys.argv[1:]==['--inspect-os']:
-        from pc_agent.platform.windows.support_access_os import signed_os_dependencies
+        from pc_agent.platform.windows.support_access_os import missing_inbox_openssh_files, signed_os_dependencies
         try:
             value=signed_os_dependencies()
         except Exception:
-            print(json.dumps({'valid':False,'error':'support_dependency_signature_invalid'}));return 1
+            missing = missing_inbox_openssh_files()
+            result = {'valid': False, 'error': 'support_dependency_signature_invalid'}
+            if missing:
+                result.update(error='support_dependency_files_missing', missing_files=missing)
+            print(json.dumps(result))
+            return 1
         print(json.dumps({'valid':True,'dependencies':value}));return 0
     if sys.argv[1:] == ['--install']:
         try:
@@ -213,7 +223,7 @@ def main():
             print(json.dumps({'installed': False, 'error': error.public_code}))
             return 1
         except Exception as error:
-            from pc_agent.platform.windows.support_access_os import MissingServicingWorkerLock
+            from pc_agent.platform.windows.support_access_os import ServicingRecoveryRequired
 
             known = set(getattr(support_access, "RESTORED_ACTIVATION_CODES", ())) | {'support_dependency_install_failed','support_dependency_reboot_required',
                      'support_process_identity_unavailable','support_process_exit_timeout',
@@ -227,8 +237,8 @@ def main():
             known.add('support_dependency_recovery_required')
             code = str(error) if str(error) in known else 'support_install_failed'
             failure = {'installed': False, 'error': code}
-            if isinstance(error, MissingServicingWorkerLock):
-                failure['prerequisite_reason'] = 'worker_lock_missing'
+            if isinstance(error, ServicingRecoveryRequired):
+                failure['prerequisite_reason'] = error.reason
             print(json.dumps(failure))
             return 1
         print(json.dumps(result))
@@ -257,6 +267,9 @@ def main():
             self.stop_event = Event()
 
         def SvcDoRun(self):
+            from pc_agent.platform.windows.setup_observer_tls_status import read_tls_diagnostic
+            from pc_agent.platform.windows.support_access_native import native_folder
+
             root,_ = production_roots()
             loaded = wait_for_service_configuration(root, self.stop_event)
             if loaded is None:
@@ -276,7 +289,9 @@ def main():
                 try:publish_initialized(root,children,state)
                 except Exception:pass # No fabricated readiness on writer/authority failure.
             run_supervisor(device,client,children,self.stop_event,
-                publish=publish,refresh_dependencies=refresh)
+                publish=publish,refresh_dependencies=refresh,
+                read_observer_diagnostic=lambda: read_tls_diagnostic(
+                    native_folder(0x23)/'EndpointPlatformSetupUpdates'/'status.json'))
 
         def SvcStop(self):
             self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)

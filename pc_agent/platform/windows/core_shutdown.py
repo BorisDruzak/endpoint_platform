@@ -273,21 +273,49 @@ def _read_owner(paths) -> CoreOwner | None:
         return None
 
 
-def _write_owner(paths, owner):
+def _write_owner(paths, owner, *, first_install=False):
     root = paths.updates_root
     parent = root.parent
     _check_directories(parent)
     _assert_state_security(parent)
-    if not root.exists():
+    acl = PyWin32AclAdapter()
+    protect = acl.protect_installer_update_path if first_install else acl.protect_update_path
+    creates_root = not root.exists()
+    if creates_root:
         root.mkdir()
-        PyWin32AclAdapter().protect_update_path(root)
-        flush_directory(parent)
     _check_directories(root)
+    if creates_root or first_install:
+        protect(root)
+        flush_directory(parent)
     _assert_state_security(root)
     write_json_atomic(
         root / _STATE_NAME, {"schema_version": 2, **asdict(owner)},
-        trusted_root=root, max_bytes=_LIMIT, protect=PyWin32AclAdapter().protect_update_path,
+        trusted_root=root, max_bytes=_LIMIT, protect=protect,
     )
+
+
+def seed_first_installed_core(paths, selector_bytes: bytes) -> bool:
+    """Anchor a stopped owner after Setup has proved a first installation."""
+    with core_shutdown_gate(paths):
+        try:
+            (paths.updates_root / _STATE_NAME).lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            return False
+        if _read_owner(paths) is not None:
+            return False
+        boot = _native_boot_id()
+        if boot is None:
+            return False
+        event = _native_cold_boot_event()
+        watermark = max(filter(None, (event, _event_watermark())), default=None)
+        evidence = _current_boot_stamp(event, watermark)
+        _write_owner(paths, CoreOwner(
+            boot, str(uuid4()), sha256(selector_bytes).hexdigest(),
+            "stopped", False, watermark, boot_stamp=evidence[0] if evidence else None,
+        ), first_install=True)
+        return True
 
 
 def reserve_core_owner(paths, selector_bytes) -> CoreOwner:
@@ -327,7 +355,7 @@ def reserve_core_owner(paths, selector_bytes) -> CoreOwner:
     return owner
 
 def record_core_stopped(paths, owner) -> None:
-    """Publish only the launcher's independently verified termination."""
+    """Publish that the exact reservation has no remaining Core process tree."""
     with core_shutdown_gate(paths):
         if (
             owner.boot_id is None or _native_boot_id() != owner.boot_id or _read_owner(paths) != owner

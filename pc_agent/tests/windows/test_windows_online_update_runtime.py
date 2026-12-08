@@ -306,8 +306,8 @@ class _Adapter:
         self.calls.append((platform, channel))
         return RecommendationResult("endpoint", self._recommendation, False, None)
 
-    async def acknowledge(self, operation_id: str, status: str) -> bool:
-        self.calls.append((operation_id, status))
+    async def acknowledge(self, operation_id: str, status: str, *, waiting_reason=None) -> bool:
+        self.calls.append((operation_id, f"{status}:{waiting_reason}" if waiting_reason else status))
         return True
 
     async def record_scheduled_handoff(
@@ -359,6 +359,36 @@ async def test_transition_reconciliation_precedes_applied_http_report(tmp_path, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("condition", ["matching", "other_archive", "unreadable"])
+async def test_reports_waiting_only_for_the_matching_pending_operation(tmp_path, monkeypatch, condition):
+    from pc_agent.platform.windows import update_waiting
+    from pc_agent.platform.windows.online_update_runtime import WindowsOnlineUpdateRuntime
+    from pc_agent.platform.windows.update_paths import WindowsUpdatePaths
+
+    paths = WindowsUpdatePaths(tmp_path / "install", tmp_path / "data/updates/pending_update.json")
+    paths.install_root.mkdir()
+    paths.current_path.write_text('{"version":"3.2.1"}')
+    paths.updates_root.mkdir()
+    pending = _pending_payload()
+    paths.pending_path.write_text(json.dumps(pending))
+    state = {
+        "operation_id": pending["operation_id"],
+        "sha256": "b" * 64 if condition == "other_archive" else pending["sha256"],
+        "waiting_reason": "core_stop_unverified",
+    }
+    (paths.updates_root / "update-waiting.json").write_text(json.dumps(state))
+    if condition == "unreadable":
+        def deny_read(*_):
+            raise update_waiting.Win32Error("test marker cannot be read")
+        monkeypatch.setattr(update_waiting, "_read_state", deny_read)
+    adapter = _Adapter(None)
+    runtime = WindowsOnlineUpdateRuntime(adapter=adapter, paths=paths, acl=_Acl(), download=None)
+    assert not await runtime.report_startup_outcome()
+    assert adapter.calls == ([(_OPERATION_ID, "scheduled:core_stop_unverified")] if condition == "matching" else [])
+    assert paths.pending_path.exists()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["capacity", "download", "artifact_fsync", "pending_journal"])
 async def test_disk_full_download_has_no_handoff_and_can_retry(tmp_path, monkeypatch, failure):
     import errno
@@ -401,6 +431,8 @@ async def test_disk_full_download_has_no_handoff_and_can_retry(tmp_path, monkeyp
         assert calls == []
     if failure in {"capacity", "download", "artifact_fsync"}:
         assert not any("scheduled:" in status for _, status in adapter.calls)
+    stage = "scheduled" if failure == "pending_journal" else "requested"
+    assert (_OPERATION_ID, f"{stage}:disk_insufficient") in adapter.calls
     assert (await runtime.run_once()).status == "scheduled"
 
 

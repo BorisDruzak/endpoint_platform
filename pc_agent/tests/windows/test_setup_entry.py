@@ -22,6 +22,46 @@ from pc_agent.windows_setup import (
 )
 
 
+@pytest.fixture(autouse=True)
+def isolate_setup_machine_paths(tmp_path, monkeypatch):
+    paths_type = setup_entry.WindowsUpdatePaths
+    original_init = paths_type.__init__
+
+    def init_paths(
+        self,
+        install_root=tmp_path / 'Agent',
+        pending_path=tmp_path / 'agent-data' / 'updates' / 'pending_update.json',
+    ):
+        original_init(self, install_root, pending_path)
+
+    monkeypatch.setattr(paths_type, '__init__', init_paths)
+    monkeypatch.setattr(paths_type, 'production', classmethod(lambda cls: cls()))
+
+
+@pytest.mark.parametrize(('mode', 'signed'), [('--inspect-legacy-openssh', True),
+    ('--reconcile-legacy-openssh', True), ('--reconcile-legacy-openssh', False)])
+def test_legacy_openssh_cli_requires_trusted_setup_and_reports_verified_activation(monkeypatch, mode, signed):
+    from pc_agent.platform.windows import authenticode_timestamp, support_access_legacy_recovery
+
+    calls = []
+    result = {'installed': True, 'historical_helper_result': 'unconfirmed'}
+    monkeypatch.setattr(setup_entry.sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(authenticode_timestamp, 'has_verified_timestamp', lambda *args, **kwargs: signed)
+    monkeypatch.setattr(support_access_legacy_recovery, 'reconcile_legacy_openssh',
+                        lambda *, check_only: calls.append(('recover', check_only)) or result)
+    monkeypatch.setattr(setup_entry, '_emit_preflight', lambda payload: calls.append(('emit', payload)))
+    monkeypatch.setattr(setup_entry, '_write_support_install_result', lambda installed: calls.append(('support', installed)))
+    if not signed:
+        assert setup_entry.main([mode]) == setup_entry.EXIT_PREFLIGHT_FAILED
+        assert calls == [('emit', {'error': 'support_legacy_setup_unverified'})]
+    elif mode == '--inspect-legacy-openssh':
+        assert setup_entry.main([mode]) == 0
+        assert calls == [('recover', True), ('emit', result)]
+    else:
+        assert setup_entry.main([mode]) == 0
+        assert calls == [('recover', False), ('support', True), ('emit', result)]
+
+
 @pytest.mark.parametrize('defect,wrapper_exit,terminal,receipt', [
     (None, 0, 'accepted', ('UPDATED', 0, 'SERVICE', 'SERVICE_RUNNING')),
     (None, 67, 'rolled-back', ('ROLLED_BACK', 67, 'MSI', 'CANDIDATE_ROLLED_BACK')),
@@ -386,7 +426,8 @@ def test_setup_entry_installs_embedded_msi_before_enrollment(
     assert observed_config[0].endpoint_origin == "https://endpoint.sosnadmin.local"
 
 
-def test_completed_native_install_resumes_original_enrollment_without_msi(tmp_path, monkeypatch):
+@pytest.mark.parametrize('approved', [True, False, None])
+def test_completed_native_install_resumes_original_enrollment_without_msi(tmp_path, monkeypatch, approved):
     _write_public_payload(tmp_path)
     transaction = 'd5839dc6-fcf7-41f6-8603-5aca9dce1186'
     executable = tmp_path / 'endpoint-agent-provision.exe'
@@ -398,26 +439,180 @@ def test_completed_native_install_resumes_original_enrollment_without_msi(tmp_pa
     monkeypatch.setattr(setup_entry, '_installed_provisioner', lambda: executable)
     monkeypatch.setattr(setup_entry, '_require_setup_disk', lambda _: pytest.fail('resume must not cost MSI'))
     monkeypatch.setattr(setup_entry, '_install_embedded_msi', lambda _: pytest.fail('resume must not replay MSI'))
-    monkeypatch.setattr(setup_entry, 'HttpsSetupTransport', lambda *_: object())
-    delivered = []
+    fingerprint = 'sha256:' + 'b' * 64
 
-    class Setup:
-        def __init__(self, _, *, provision_claim, **kwargs):
-            self.provision_claim = provision_claim
-            self.installation_id_factory = lambda: 'win-test'
+    def derive(probe):
+        assert probe is setup_entry.collect_windows_inventory_fingerprint
+        if approved is None:
+            raise RuntimeError("fixture CIM subprocess exhausted")
+        return fingerprint
 
-        def run(self):
-            assert self.installation_id_factory() == 'win-test'
-            self.provision_claim('claim')
-            return SetupOutcome('provisioned')
+    monkeypatch.setattr(setup_entry, '_derive_hardware_fingerprint', derive)
+    request = '33333333-3333-4333-8333-333333333333'
+    captured = {}
+    calls = []
 
+    class Transport:
+        def create_request(self, body):
+            assert body['hardware_fingerprint'] == fingerprint
+            captured.update(body)
+            calls.append('request')
+            return {'request_id': request, 'status': 'auto_approved' if approved else 'denied'}
+
+        def request_claim(self, request_id, proof):
+            assert str(request_id) == request
+            assert proof == {name: captured[name] for name in
+                             ('installation_id', 'hardware_fingerprint', 'request_capability')}
+            calls.append('claim')
+            return {'claim': 'ic_fixture'}
+
+        def request_verification(self, request_id, capability):
+            assert str(request_id) == request and capability == captured['request_capability']
+            calls.append('verified')
+            return {'status': 'completed'}
+
+    monkeypatch.setattr(setup_entry, 'HttpsSetupTransport', lambda *_, **_kw: Transport())
     def provision(path, config, data, installation_id, claim, *, native_transaction_id):
-        delivered.append((path, installation_id, claim, native_transaction_id))
-
-    monkeypatch.setattr(setup_entry, 'UniversalWindowsSetup', Setup)
+        assert (path, installation_id, claim, native_transaction_id) == (
+            executable, captured['installation_id'], 'ic_fixture', transaction)
+        calls.append('provision')
     monkeypatch.setattr(setup_entry, '_run_provisioner', provision)
-    assert setup_entry.main(['--quiet']) == 0
-    assert delivered == [(executable, 'win-test', 'claim', transaction)]
+    if approved is None:
+        assert setup_entry.main(['--quiet']) == setup_entry.EXIT_PROVISIONING_FAILED
+        result = json.loads((tmp_path / 'diagnostics' / 'install-result.json').read_bytes())
+        assert result['detail'] == 'PROVISIONER_ENROLLMENTTEMPORARYFAILURE'
+        assert calls == []
+        return
+    assert setup_entry.main(['--quiet']) == (0 if approved else setup_entry.EXIT_ENROLLMENT_DENIED)
+    assert calls == (['request', 'claim', 'provision', 'verified'] if approved else ['request'])
+
+
+def test_resumed_enrollment_sends_native_transaction_through_provisioner_cli_and_keeps_ack(tmp_path, monkeypatch):
+    from asyncio import Runner
+    from contextlib import redirect_stderr, redirect_stdout
+    from datetime import UTC, datetime
+    from io import StringIO
+    from subprocess import CompletedProcess
+    import sys
+
+    import certifi
+    from sqlalchemy import func, select
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from endpoint_contracts.installation_lifecycle import InstallationEventV1
+    from endpoint_server.db.base import Base
+    from endpoint_server.installation_lifecycle.models import InstallationEvent
+    from endpoint_server.installation_lifecycle.service import accept_event
+    from pc_agent.platform.windows import installation_lifecycle, installation_notification, provision
+    from pc_agent.tests.windows.test_provisioning_contract import _Acl, _Service
+    from tests.contracts.test_installation_lifecycle import event_data
+    from tests.server.test_installation_lifecycle import seed
+
+    _write_public_payload(tmp_path)
+    (tmp_path / 'endpoint-ca.crt').write_bytes(Path(certifi.where()).read_bytes())
+    data = tmp_path / 'agent-data'
+    transaction = 'd5839dc6-fcf7-41f6-8603-5aca9dce1186'
+    native = event_data()['native']
+    box = installation_lifecycle.NativeLifecycleOutbox(tmp_path / 'installation-events')
+    monkeypatch.setattr(installation_lifecycle, '_assert_private', lambda _: None)
+    monkeypatch.setattr(installation_lifecycle, '_protect_private', lambda _: None)
+    monkeypatch.setattr(installation_lifecycle.installer_fence, 'assert_state_security', lambda *a, **k: None)
+    monkeypatch.setattr(installation_lifecycle, 'outbox_for', lambda _: box)
+    box.record(transaction_id=transaction, action='installed', device_id=None, native=native,
+               cleanup={'support': 'complete', 'browser': 'complete'}, occurred_at=datetime.now(UTC))
+
+    engine = create_async_engine('sqlite+aiosqlite:///:memory:')
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def init_provider():
+        names = ('devices', 'device_credentials', 'windows_setup_releases', 'audit_events',
+                 'installation_events', 'installation_states', 'support_access')
+        async with engine.begin() as conn:
+            await conn.run_sync(lambda db: Base.metadata.create_all(db, tables=[Base.metadata.tables[n] for n in names]))
+        async with sessions.begin() as session:
+            return await seed(session)
+
+    async def post_event(event):
+        async with sessions.begin() as session:
+            ack = await accept_event(session, principal, InstallationEventV1.model_validate(event), request_id='fixture')
+            return ack.model_dump(mode='json')
+
+    async def provider_event_count():
+        async with sessions() as session:
+            return await session.scalar(select(func.count()).select_from(InstallationEvent))
+
+    sent = []
+    provisioner_calls = []
+    request_id = '33333333-3333-4333-8333-333333333333'
+
+    class Transport:
+        def create_request(self, _body):
+            return {'request_id': request_id, 'status': 'auto_approved'}
+
+        def request_claim(self, _request, _proof):
+            return {'claim': 'ic_fixture'}
+
+        def request_verification(self, _request, _capability):
+            return {'status': 'completed'}
+
+    class Enrollment:
+        def enroll(self, *, claim, **_kwargs):
+            assert claim == 'ic_fixture'
+            provisioner_calls.append('enroll')
+            return provision.EnrollmentDelivery(principal.device.id, 't' * 43)
+
+    def send(event):
+        sent.append(event)
+        ack = runner.run(post_event(event))
+        if len(sent) == 1:
+            raise OSError('fixture lost the response after provider commit')
+        return ack
+
+    real_provisioner = provision.WindowsProvisioner
+    real_launch = setup_entry._run_provisioner
+
+    def launch(*args, **kwargs):
+        def invoke(argv, **options):
+            assert argv[-2:] == ['--native-transaction-id', transaction]
+            assert options['input'] == 'ic_fixture\n'
+            assert 'ic_fixture' not in argv
+            output, errors = StringIO(), StringIO()
+            with monkeypatch.context() as child, redirect_stdout(output), redirect_stderr(errors):
+                child.setattr(sys, 'stdin', StringIO(options['input']))
+                result = provision.main(argv[1:])
+            return CompletedProcess(argv, result, output.getvalue(), errors.getvalue())
+
+        return real_launch(*args, run=invoke, **kwargs)
+
+    monkeypatch.setattr(setup_entry, '_resource_root', lambda: tmp_path)
+    monkeypatch.setattr(setup_entry, '_data_root', lambda: data)
+    monkeypatch.setattr(setup_entry, '_installed_provisioner', lambda: tmp_path / 'provision.exe')
+    monkeypatch.setattr(setup_entry, '_resume_unenrolled_installation', lambda *_: box.awaiting_enrollment()['transaction_id'])
+    monkeypatch.setattr(setup_entry, '_install_embedded_msi', lambda _: pytest.fail('MSI replay'))
+    monkeypatch.setattr(setup_entry, '_derive_hardware_fingerprint', lambda _: 'sha256:' + 'b' * 64)
+    monkeypatch.setattr(setup_entry, '_is_interactive_windows_session', lambda: False)
+    monkeypatch.setattr(setup_entry, '_wait_for_agent_service_running', lambda: True)
+    monkeypatch.setattr(setup_entry, 'HttpsSetupTransport', lambda *a, **k: Transport())
+    monkeypatch.setattr(setup_entry, '_run_provisioner', launch)
+    monkeypatch.setattr(provision, 'WindowsProvisioner', lambda request, **kw: real_provisioner(
+        request, enrollment=Enrollment(), acl=_Acl(provisioner_calls), service=_Service(provisioner_calls),
+        support_installer=lambda: {'installed': True}, **kw))
+    monkeypatch.setattr(installation_notification, 'sync_enrolled_installation',
+                        lambda _: box.deliver(str(principal.device.id), send))
+
+    with Runner() as runner:
+        try:
+            principal = runner.run(init_provider())
+            device = str(principal.device.id)
+            assert setup_entry.main(['--quiet']) == 0
+            assert provisioner_calls.count('enroll') == 1
+            assert runner.run(provider_event_count()) == 1
+            assert len(box.pending(device)) == 1
+            assert box.deliver(device, send) == 'delivered'
+            assert len(sent) == 2 and sent[0] == sent[1]
+            assert not box.pending(device)
+            assert runner.run(provider_event_count()) == 1
+        finally:
+            runner.run(engine.dispose())
 
 
 def test_resume_without_installer_state_leaves_first_install_eligible(tmp_path, monkeypatch):
@@ -1519,6 +1714,14 @@ def interrupted_repair(monkeypatch, tmp_path):
     fence_path.write_text(json.dumps(fence))
     baseline = {path: path.read_bytes() for path in (plan_path, fence_path, paths.current_path)}
     monkeypatch.setattr(installer_fence, "read_fence", lambda _: json.loads(fence_path.read_bytes()))
+    native_security_check = installer_fence.assert_state_security
+
+    def check_fixture_namespace(path, **options):
+        if path != root:
+            native_security_check(path, **options)
+
+    monkeypatch.setattr(installer_fence, 'assert_state_security', check_fixture_namespace)
+
     def check_plan(path):
         assert path in {plan_path, root / "foundation.json"}
 
@@ -1633,6 +1836,43 @@ def test_authenticated_wrapper_inspection_holds_unknown_native_outcome(monkeypat
     assert all(path.read_bytes() == original for path, original in baseline.items())
 
 
+@pytest.mark.parametrize('error_kind', ['conflict', 'generic', 'io'])
+def test_authenticated_ordinary_inspect_reports_only_destination_conflict(monkeypatch, error_kind):
+    from pc_agent.platform.windows import (
+        compound_upgrade_plan, installer_fence, installer_transaction_bridge as bridge,
+        msi_inventory, native_setup_observer,
+    )
+
+    paths = object()
+    messages = []
+    client = SimpleNamespace(
+        phase='inspect',
+        capability={'operation': 'install', 'recovery': False, 'package': {},
+                    'selected': None, 'previous': None},
+        request=lambda *args: messages.append(args),
+    )
+    monkeypatch.setattr(bridge.sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(bridge, '_request_data', lambda *_: {'package_path': 'fixture'})
+    monkeypatch.setattr(bridge, '_settled', lambda _: None)
+    monkeypatch.setattr(installer_fence, 'read_fence', lambda _: None)
+    monkeypatch.setattr(compound_upgrade_plan, 'has_active_upgrade', lambda _: False)
+    monkeypatch.setattr(msi_inventory, 'read_expected_package', lambda *_: object())
+    errors = {'conflict': native_setup_observer.ObserverDestinationConflict,
+              'generic': ValueError, 'io': OSError}
+
+    def reject(_):
+        raise errors[error_kind]('UPDATE_STATE_INVALID')
+
+    monkeypatch.setattr(native_setup_observer, 'preflight_packaged_observer', reject)
+    if error_kind == 'conflict':
+        assert bridge._execute_authorized_phase(client, paths) == {'observer_destination_conflict': True}
+        assert messages == [('complete', {'observer_destination_conflict': True})]
+    else:
+        with pytest.raises(errors[error_kind], match='UPDATE_STATE_INVALID'):
+            bridge._execute_authorized_phase(client, paths)
+        assert messages == []
+
+
 def test_direct_recovery_wrapper_exits_before_scm_and_msi():
     import base64
     import shutil
@@ -1671,6 +1911,61 @@ exit 99
     result = subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
                             check=False, capture_output=True, timeout=30)
     assert result.returncode == 21, result.stderr
+
+
+@pytest.mark.parametrize(('operation', 'late', 'expected'), [
+    ('Install', False, 72), ('Install', True, 92), ('RecoverInterruptedInstall', False, 92),
+])
+def test_native_wrapper_only_reports_first_ordinary_observer_conflict(operation, late, expected):
+    import base64
+    import shutil
+    import subprocess
+
+    powershell = shutil.which("powershell.exe") or shutil.which("pwsh")
+    if powershell is None:
+        pytest.skip("PowerShell needed to exercise the wrapper gate")
+    wrapper = Path(__file__).resolve().parents[3] / "packaging/windows/Install-EndpointAgentCanary.ps1"
+    snippet = r"""
+$ErrorActionPreference = 'Stop'
+$tokens = $null
+$errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile('__PATH__', [ref]$tokens, [ref]$errors)
+if ($errors.Count) {exit 90}
+$helper = $ast.Find({param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Invoke-InstallerHelper'
+}, $true)
+$gate = $ast.Find({param($node)
+    $node -is [Management.Automation.Language.StatementBlockAst] -and
+    $node.Statements.Count -eq 4 -and $node.Statements[1].Extent.Text.StartsWith('$reportObserverConflict =')
+}, $true)
+if ($null -eq $helper -or $null -eq $gate) {exit 91}
+$stop = $ast.Extent.Text.IndexOf('Stop-ManagedAgentServices -PreviousStates', $gate.Extent.EndOffset)
+if ($stop -lt 0 -or $ast.Extent.Text.IndexOf('Start-WindowsInstaller', $stop) -le $stop) {exit 93}
+. ([scriptblock]::Create($helper.Extent.Text))
+function Assert-ExistingPathChain {}
+function Assert-InstallerCacheProtection {}
+function Start-InstallerWarmPhase {return 'fixture'}
+function Invoke-InstallerOwnerPump {return [pscustomobject]@{observer_destination_conflict=$true}}
+function New-InstallerBridge {return $script:fixtureBridge}
+$policy = [pscustomobject]@{Lost=$false}
+$policy | Add-Member -MemberType ScriptMethod -Name OwnerLost -Value {$this.Lost=$true}
+$script:fixtureBridge = @{SessionId='00000000-0000-0000-0000-000000000001'; Policy=$policy}
+$script:InstallerLaunchBroker = $fixtureBridge
+$Operation = '__OPERATION__'
+try {
+    if (__LATE__) {Invoke-InstallerHelper -Bridge $fixtureBridge -Phase 'inspect'; exit 94}
+    . ([scriptblock]::Create(($gate.Statements.Extent.Text -join [Environment]::NewLine)))
+} catch {
+    if ($_.Exception.Message -ceq 'UPDATE_STATE_INVALID' -and $policy.Lost) {exit 92}
+    throw
+}
+exit 99
+""".replace("__PATH__", str(wrapper).replace("'", "''")).replace("__OPERATION__", operation)
+    snippet = snippet.replace("__LATE__", "$true" if late else "$false")
+    encoded = base64.b64encode(snippet.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                            check=False, capture_output=True, timeout=30)
+    assert result.returncode == expected, result.stderr
 
 
 def test_same_package_interruption_selects_wrapper_recovery_without_clearing_fence(monkeypatch,tmp_path):
@@ -1969,6 +2264,155 @@ def test_accepted_native_upgrade_attempts_support_before_core_health_check(monke
     assert result['status'] == 'unavailable'
 
 
+@pytest.mark.parametrize('core_ready', [True, False])
+def test_native_upgrade_arms_manual_support_retry_only_after_accepted_native_setup(
+        monkeypatch, tmp_path, core_ready):
+    from pc_agent.platform.windows import installation_notification, offline_reinstall, support_upgrade_ack
+
+    _write_public_payload(tmp_path)
+    monkeypatch.setattr(setup_entry, '_data_root', lambda: tmp_path / 'data')
+    monkeypatch.setattr(setup_entry, '_resource_root', lambda: tmp_path)
+    monkeypatch.setattr(setup_entry, '_classify_installation_state', lambda *_a, **_kw: 'valid')
+    monkeypatch.setattr(setup_entry, '_installed_msi_version', lambda: '1.0.0')
+    monkeypatch.setattr(setup_entry, '_msi_reconciliation_required', lambda _: True)
+    events = []
+    monkeypatch.setattr(setup_entry, '_install_embedded_msi', lambda _: events.append('native-accepted') or 0)
+    monkeypatch.setattr(installation_notification, 'sync_enrolled_installation',
+                        lambda _: events.append('ack-pending') or 'pending')
+    monkeypatch.setattr(setup_entry, '_activate_enrolled_support', lambda _: pytest.fail('Support before ACK'))
+    monkeypatch.setattr(setup_entry, '_wait_for_agent_service_running', lambda: events.append('core-health') or core_ready)
+    monkeypatch.setattr(support_upgrade_ack, 'arm', lambda *_: events.append('console-check'))
+    monkeypatch.setattr(offline_reinstall, 'schedule_manual_retry',
+                        lambda _, msi: events.append(('manual-retry', msi)))
+
+    assert setup_entry.main(['--quiet']) == (0 if core_ready else setup_entry.EXIT_SERVICE_FAILED)
+    expected = ['native-accepted', 'ack-pending', 'core-health']
+    if core_ready:
+        expected.append('console-check')
+    expected.append(('manual-retry', tmp_path / 'EndpointAgent.msi'))
+    assert events == expected
+    result = json.loads((tmp_path / 'diagnostics' / 'install-result.json').read_text())
+    assert result['status'] == ('UPDATED' if core_ready else 'SERVICE_FAILED')
+
+
+@pytest.mark.parametrize(('processes', 'detail', 'exit_code'), [
+    ([{'name': 'chrome.exe', 'exe': r'C:\Program Files\Google\Chrome\Application\chrome.exe'}],
+     'LEGACY_BROWSER_ACTIVE', 70),
+    ([{'name': 'browser.exe', 'exe': None}], 'LEGACY_BROWSER_STATE_UNKNOWN', 71),
+])
+@pytest.mark.parametrize('mode', ['--quiet', '--preflight'])
+@pytest.mark.parametrize(('source_version', 'source_digest'), [
+    ('3.2.205', '689e1d9dc0dcbd0e1943e98f27cfa88cc36fe99dbf9316e58e54d4292a1fc26f'),
+    ('3.2.196', 'fc20bc2a5492f5b2c64edd93f546d0591747d072c6a8edf92f4f85c0efe409ce'),
+])
+def test_legacy_browser_gate_at_setup_entry(
+    tmp_path, monkeypatch, capsys, processes, detail, exit_code, mode, source_version, source_digest,
+):
+    from pc_agent.platform.windows import companion_processes, fleet_preflight, installation_provenance, native_setup_observer
+
+    foundation = {'version': source_version, 'package_sha256': source_digest}
+    _write_public_payload(tmp_path)
+    monkeypatch.setattr(setup_entry.sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(setup_entry, '_data_root', lambda: tmp_path / 'data')
+    monkeypatch.setattr(setup_entry, '_resource_root', lambda: tmp_path)
+    monkeypatch.setattr(setup_entry, '_read_public_setup_config', lambda *_: {
+        'installer_version': '3.2.280', 'installer_release_id': '3.2.280',
+        'endpoint_origin': 'https://endpoint.sosnadmin.local',
+    })
+    monkeypatch.setattr(setup_entry, '_classify_installation_state', lambda *_a, **_kw: 'valid')
+    monkeypatch.setattr(setup_entry, '_installed_msi_version', lambda: source_version)
+    monkeypatch.setattr(setup_entry, '_verify_embedded_msi', lambda *_: (None, None))
+    monkeypatch.setattr(setup_entry, '_embedded_recovery_operation', lambda *_: None)
+    monkeypatch.setattr(native_setup_observer, 'preflight_core_archive_observer', lambda *_: None)
+    monkeypatch.setattr(setup_entry, '_require_setup_disk', lambda *_: None)
+    monkeypatch.setattr(installation_provenance, 'verified_foundation_release', lambda *_: foundation)
+    monkeypatch.setattr(fleet_preflight, 'collect_fleet_preflight',
+                        lambda *_a, **_kw: {'eligibility': 'READY_FOR_SETUP_UPGRADE', 'foundation': foundation})
+    monkeypatch.setattr(companion_processes, 'read_process_images',
+                        lambda _: [(process['name'], process['exe']) for process in processes])
+    monkeypatch.setattr(setup_entry, '_install_embedded_msi', lambda *_: pytest.fail('native Setup started'))
+    if mode == '--preflight':
+        assert setup_entry.main([mode]) == 0
+        assert json.loads(capsys.readouterr().out)['eligibility'] == detail
+    else:
+        assert setup_entry.main([mode]) == exit_code
+        result = json.loads((tmp_path / 'diagnostics/install-result.json').read_text())
+        assert result['stage'] == 'PREFLIGHT' and result['detail'] == detail
+
+
+@pytest.mark.parametrize(('name', 'path', 'detail'), [
+    ('browser.exe', r'C:\Users\example\AppData\Local\Yandex\YandexBrowser\Application\browser.exe',
+     'LEGACY_BROWSER_ACTIVE'),
+    ('EndpointBrowserBridge.exe', r'C:\Program Files\Endpoint Platform\Agent\EndpointBrowserBridge.exe',
+     'LEGACY_BROWSER_ACTIVE'),
+    ('EndpointBrowserBridge.exe', r'C:\Temp\EndpointBrowserBridge.exe', None),
+    ('chrome.exe', r'C:\Portable\Chrome.exe', 'LEGACY_BROWSER_STATE_UNKNOWN'),
+    ('browser.exe', r'D:\Nonstandard\browser.exe', 'LEGACY_BROWSER_STATE_UNKNOWN'),
+    ('msedge.exe', r'C:\Program Files\Microsoft\Edge\Application\msedge.exe', None),
+    ('EndpointBrowserBridge.exe', None, 'LEGACY_BROWSER_STATE_UNKNOWN'),
+    (None, None, 'LEGACY_BROWSER_STATE_UNKNOWN'),
+])
+def test_legacy_browser_gate_classifies_any_session_by_image(monkeypatch, name, path, detail):
+    from pathlib import PureWindowsPath
+    from pc_agent.platform.windows import browser_status, companion_processes
+
+    assert browser_status.legacy_browser_upgrade_block is companion_processes.legacy_browser_upgrade_block
+    foundation = {'version': '3.2.205',
+                  'package_sha256': '689e1d9dc0dcbd0e1943e98f27cfa88cc36fe99dbf9316e58e54d4292a1fc26f'}
+    root = SimpleNamespace(install_root=PureWindowsPath(r'C:\Program Files\Endpoint Platform\Agent'))
+    monkeypatch.setattr(companion_processes, 'read_process_images',
+                        lambda _: [(name.casefold() if name is not None else None, path)])
+    assert companion_processes.legacy_browser_upgrade_block(root, foundation, '3.2.280') == detail
+    assert companion_processes.legacy_browser_upgrade_block(root, foundation, '3.2.205') is None
+    assert companion_processes.legacy_browser_upgrade_block(root, {**foundation, 'package_sha256': 'a' * 64}, '3.2.280') is None
+
+
+@pytest.mark.parametrize(('exit_code', 'detail'), [(70, 'LEGACY_BROWSER_ACTIVE'),
+                                                   (71, 'LEGACY_BROWSER_STATE_UNKNOWN')])
+def test_late_unowned_wrapper_browser_admission_maps_exact_reason(tmp_path, monkeypatch, exit_code, detail):
+    _write_public_payload(tmp_path)
+    monkeypatch.setattr(setup_entry.subprocess, 'run', lambda *_a, **_kw: SimpleNamespace(returncode=exit_code))
+    with pytest.raises(setup_entry.SetupInstallError) as failure:
+        setup_entry._install_embedded_msi(tmp_path / 'EndpointAgent.msi')
+    assert failure.value.detail == detail
+
+
+@pytest.mark.parametrize(('mode', 'detail'), [
+    ('ordinary', 'OBSERVER_DESTINATION_CONFLICT'), ('interrupted', 'MSI_EVIDENCE_FAILED'),
+    ('fresh-assignment', 'MSI_EVIDENCE_FAILED'), ('failed-core-recovery', 'MSI_EVIDENCE_FAILED'),
+])
+def test_wrapper_admission_reports_observer_conflict_only_for_ordinary_setup(tmp_path, monkeypatch, mode, detail):
+    _write_public_payload(tmp_path)
+    monkeypatch.setattr(setup_entry, '_embedded_recovery_operation',
+                        lambda _: 'install' if mode == 'interrupted' else None)
+    monkeypatch.setattr(setup_entry.subprocess, 'run', lambda *_a, **_kw: SimpleNamespace(returncode=72))
+    with pytest.raises(setup_entry.SetupInstallError) as failure:
+        setup_entry._install_embedded_msi(
+            tmp_path / 'EndpointAgent.msi', inventory_fresh_only=mode == 'fresh-assignment',
+            recover_failed_core=mode == 'failed-core-recovery',
+        )
+    assert failure.value.detail == detail
+
+
+@pytest.mark.parametrize('installation_state', ['clean', 'repairable', 'valid'])
+def test_setup_receipt_identifies_observer_destination_conflict(tmp_path, monkeypatch, installation_state):
+    _write_public_payload(tmp_path)
+    monkeypatch.setattr(setup_entry, '_data_root', lambda: tmp_path / 'data')
+    monkeypatch.setattr(setup_entry, '_resource_root', lambda: tmp_path)
+    monkeypatch.setattr(setup_entry, '_classify_installation_state', lambda *a, **kw: installation_state)
+    monkeypatch.setattr(setup_entry, '_installed_msi_version', lambda: '0.9.0')
+    monkeypatch.setattr(setup_entry, '_resume_unenrolled_installation', lambda *a: None)
+    monkeypatch.setattr(setup_entry, '_embedded_recovery_operation', lambda _: None)
+    monkeypatch.setattr(setup_entry, '_require_setup_disk', lambda _: None)
+    monkeypatch.setattr(setup_entry.subprocess, 'run', lambda *_a, **_kw: SimpleNamespace(returncode=72))
+
+    assert setup_entry.main(['--quiet']) == 72
+    result = json.loads((tmp_path / 'diagnostics/install-result.json').read_text())
+    assert result['status'] == 'PREFLIGHT_FAILED'
+    assert result['stage'] == 'PREFLIGHT'
+    assert result['detail'] == 'OBSERVER_DESTINATION_CONFLICT'
+
+
 def test_fresh_provisioner_reports_support_failure_separately_without_changing_success(tmp_path):
     config=SetupConfig(endpoint_origin='https://endpoint.sosnadmin.local',ca_file=tmp_path/'ca.pem',
         installer_version='1.0.0',installer_release_id='1.0.0')
@@ -2050,6 +2494,15 @@ def test_operator_failed_core_wrapper_ineligibility_is_bounded(tmp_path, monkeyp
     with pytest.raises(setup_entry.SetupInstallError) as failure:
         setup_entry._install_embedded_msi(tmp_path/'EndpointAgent.msi', recover_failed_core=True)
     assert failure.value.detail == 'FAILED_CORE_RECOVERY_INELIGIBLE'
+
+def test_owned_legacy_browser_hold_requires_recovery(tmp_path, monkeypatch):
+    _write_public_payload(tmp_path)
+    monkeypatch.setattr(setup_entry.subprocess, "run",
+                        lambda *_args, **_kw: SimpleNamespace(returncode=60))
+    with pytest.raises(setup_entry.SetupInstallError) as failure:
+        setup_entry._install_embedded_msi(tmp_path / "EndpointAgent.msi")
+    assert failure.value.detail == "RECOVERY_REQUIRED"
+
 
 @pytest.mark.parametrize("frozen", [True, False])
 def test_setup_admits_wrapper_media_on_cache_volume(tmp_path, monkeypatch, frozen):

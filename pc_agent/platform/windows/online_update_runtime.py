@@ -20,6 +20,7 @@ from pc_agent.gateway_update_runtime import _is_eligible_recommendation
 from pc_agent.update_adapter import EndpointRecommendation, _is_operation_id
 from pc_agent.transport.base import GatewayCredentialRejected, GatewayTerminalError
 
+from .core_shutdown import Win32Error
 from .update_paths import WindowsUpdatePaths
 from .update_download_retention import (
     TRANSFER_PREFIX, CoreDownloadContentChanged, _assert_cache_security, own_core_download,
@@ -27,6 +28,7 @@ from .update_download_retention import (
     retire_update_download, retry_deferred_core_downloads,
 )
 from .update_transaction import update_transaction, UpdateInProgress, _read_state
+from .update_waiting import read_waiting_reason
 from .durable_state import (
     _checked_path, durable_unlink, flush_directory, publish_prepared, write_bytes_atomic,
 )
@@ -61,6 +63,8 @@ class _RecommendationCheck:
     """Per-call provenance; local journals and report ACKs cannot set it."""
 
     authenticated: bool = False
+    operation_id: str | None = None
+    acknowledged: str = "requested"
 
 
 class WindowsUpdatePathAcl:
@@ -100,6 +104,10 @@ class WindowsOnlineUpdateRuntime:
                 result = WindowsOnlineUpdateResult("disk_insufficient")
             else:
                 raise
+        if result.status == "disk_insufficient" and check.operation_id is not None:
+            await self._adapter.acknowledge(
+                check.operation_id, check.acknowledged, waiting_reason="disk_insufficient",
+            )
         return replace(result, authenticated_check=check.authenticated)
 
     async def _run_once(self, check: _RecommendationCheck) -> WindowsOnlineUpdateResult:
@@ -206,6 +214,7 @@ class WindowsOnlineUpdateRuntime:
             return WindowsOnlineUpdateResult("idle")
         if not await self._adapter.acknowledge(recommendation.operation_id, "requested"):
             return WindowsOnlineUpdateResult("request_ack_pending")
+        check.operation_id = recommendation.operation_id
 
         with ExitStack() as ownership:
             with update_transaction(self._paths, timeout_ms=0):
@@ -222,7 +231,7 @@ class WindowsOnlineUpdateRuntime:
             )
             staging = artifact.with_name(f"{TRANSFER_PREFIX}{nonce}.staging")
             try:
-                return await self._stage_download(recommendation, current, staging, artifact)
+                return await self._stage_download(recommendation, current, staging, artifact, check)
             finally:
                 self._discard_unpublished_download(staging)
 
@@ -242,6 +251,7 @@ class WindowsOnlineUpdateRuntime:
 
     async def _stage_download(
         self, recommendation: EndpointRecommendation, current: str, staging: Path, artifact: Path,
+        check: _RecommendationCheck,
     ) -> WindowsOnlineUpdateResult:
         try:
             actual_hash, actual_size = await self._download(recommendation, staging)
@@ -272,6 +282,7 @@ class WindowsOnlineUpdateRuntime:
             rollback_version=current,
         ):
             return WindowsOnlineUpdateResult("request_ack_pending")
+        check.acknowledged = "scheduled"
         with update_transaction(self._paths, timeout_ms=0):
             if self._has_update_recovery_state():
                 return WindowsOnlineUpdateResult("update_in_progress")
@@ -395,9 +406,24 @@ class WindowsOnlineUpdateRuntime:
 
     async def report_startup_outcome(self) -> bool:
         try:
-            return await self._report_startup_outcome()
+            if await self._report_startup_outcome():
+                return True
+            await self._report_waiting_reason()
         except UpdateInProgress:
             return False
+        return False
+
+    async def _report_waiting_reason(self) -> None:
+        with update_transaction(self._paths, timeout_ms=0):
+            if (self._paths.updates_root / _TERMINAL_OUTCOME_FILENAME).exists():
+                return
+            try:
+                pending = _read_state(self._paths.pending_path, _PENDING_LIMIT)
+            except (OSError, ValueError, Win32Error):
+                return
+            reason = read_waiting_reason(self._paths, pending)
+        if reason is not None:
+            await self._adapter.acknowledge(pending["operation_id"], "scheduled", waiting_reason=reason)
 
     async def _report_startup_outcome(self) -> bool:
         """Report a durable updater outcome or a post-handshake applied proof."""

@@ -20,6 +20,8 @@ export const setupStartBlockReasons: Record<string, string> = {
   windows_profile_source_missing: 'Setup отменён до запуска MSI. У задания отсутствуют сохранённые сведения об исходной системе.',
   setup_observer_destination_conflict: 'Setup заблокирован до запуска MSI. Проверьте содержимое и права доступа к каталогу Setup Observer.',
   setup_observer_archive_invalid: 'Setup заблокирован до запуска MSI. В подписанном пакете повреждён или отсутствует Setup Observer.',
+  artifact_file_busy: 'Файл установщика занят другим процессом. Setup остановлен до запуска MSI.',
+  artifact_security_blocked: 'Windows сообщила о блокировке файла установщика защитным ПО. Setup остановлен до запуска MSI.',
 }
 type Qualification = SetupSource & {
   qualified_at?: string | null

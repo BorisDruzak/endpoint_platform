@@ -420,6 +420,7 @@ async def test_gateway_reports_startup_outcome_after_retrying_scheduled_ack(
         data_root=tmp_path,
         current_version="3.1.77-rc.1",
         download=lambda *_args: pytest.fail("startup reporting must not download"),
+        startup_stable=lambda: True,
     )
     assert await runtime.report_startup_outcome() is True
     assert adapter.calls == [

@@ -993,6 +993,58 @@ namespace EndpointInstallerBridge {
         private bool transactionOpen,disposed,uiChanged;
         private Task<uint> task;
         private string taskKind;
+        // These references are diagnostic only. Never wait for them or use
+        // them to decide whether a native transaction can be finalized.
+        private sealed class OldCallObservation {
+            internal Task<uint> Call;
+            internal DateTimeOffset? StartedAt,ObservedAt;
+            internal double ElapsedMs;
+        }
+        private OldCallObservation diagnosticOld;
+        private Task<uint> diagnosticEnd,diagnosticAbort;
+        private uint? diagnosticEndOwnerWait,diagnosticAbortOwnerWait;
+        public int DiagnosticOwnerPid { get { return owner.Identity.Pid; } }
+        public uint? DiagnosticOldResult { get { return ObservedResult(diagnosticOld==null ? null : diagnosticOld.Call); } }
+        public DateTimeOffset? DiagnosticOldObservedAt { get {
+            var observation=diagnosticOld;
+            return observation!=null && observation.Call.Status==TaskStatus.RanToCompletion ? observation.ObservedAt : null;
+        } }
+        public DateTimeOffset? DiagnosticOldStartedAt { get {
+            var observation=diagnosticOld;
+            return observation!=null && observation.Call.Status==TaskStatus.RanToCompletion ? observation.StartedAt : null;
+        } }
+        public double? DiagnosticOldElapsedMs { get {
+            var observation=diagnosticOld;
+            return observation!=null && observation.Call.Status==TaskStatus.RanToCompletion ? (double?)observation.ElapsedMs : null;
+        } }
+        public uint? DiagnosticEndResult { get { return ObservedResult(diagnosticEnd); } }
+        public uint? DiagnosticAbortResult { get { return ObservedResult(diagnosticAbort); } }
+        public uint? DiagnosticEndOwnerWait { get { return diagnosticEndOwnerWait; } }
+        public uint? DiagnosticAbortOwnerWait { get { return diagnosticAbortOwnerWait; } }
+        private static uint? ObservedResult(Task<uint> call) {
+            return call!=null && call.Status==TaskStatus.RanToCompletion ? (uint?)call.Result : null;
+        }
+        private Task<uint> StartObservedOldCall(Func<uint> nativeCall,Func<DateTimeOffset> utcNow) {
+            var observation=new OldCallObservation();
+            observation.Call=Task.Run(()=>{
+                try { observation.StartedAt=utcNow(); }
+                catch (Exception) { } // Diagnostic clock failures cannot prevent the native call.
+                long started=Stopwatch.GetTimestamp();
+                uint result=nativeCall();
+                observation.ElapsedMs=(Stopwatch.GetTimestamp()-started)*1000.0/Stopwatch.Frequency;
+                try { observation.ObservedAt=utcNow(); }
+                catch (Exception) { } // Diagnostic clock failures cannot replace the native result.
+                return result;
+            });
+            diagnosticOld=observation;
+            return observation.Call;
+        }
+        private void ObserveEndOwnerWait(uint signal) {
+            // Reuse the existing wait. Another wait could reset this event.
+            uint value=signal==0 || signal==258 ? signal : UInt32.MaxValue;
+            if(taskKind=="end" && diagnosticEndOwnerWait!=0) diagnosticEndOwnerWait=value;
+            if(taskKind=="abort" && diagnosticAbortOwnerWait!=0) diagnosticAbortOwnerWait=value;
+        }
         public bool HasNativeTransaction { get { return transactionOpen; } }
         public Task<uint> PendingTask { get { return task; } }
         private Policy NewPolicy { get { return policy!=null ? policy.NewPackage : repair!=null ? repair.Package : reverse.Restoration ?? reverse.Control; } }
@@ -1106,6 +1158,7 @@ namespace EndpointInstallerBridge {
             CheckPhysicalOwner(authority);
             if(transactionOpen && ownerEvent!=IntPtr.Zero) {
                 uint signal=WaitForSingleObject(ownerEvent,0);
+                ObserveEndOwnerWait(signal);
                 if(signal!=258 && !(signal==0 && SuccessfulNativeClosure &&
                     (!authority || AuthenticatedClosure))) Fail();
             }
@@ -1116,6 +1169,7 @@ namespace EndpointInstallerBridge {
             CheckPhysicalOwner(true);
             if(!transactionOpen || ownerEvent==IntPtr.Zero) return false;
             uint signal=WaitForSingleObject(ownerEvent,0);
+            ObserveEndOwnerWait(signal);
             if(signal==258) return false;
             if(signal!=0 || task==null || taskKind!="end" || !AuthenticatedClosure) Fail();
             return !task.IsCompleted;
@@ -1146,7 +1200,7 @@ namespace EndpointInstallerBridge {
             if(reverse!=null)reverse.BeginRemovalScript();else policy.BeginOldScript();taskKind="old";
             string properties=reverse!=null ? "REMOVE=ALL ENDPOINT_STAGED_REMOVE=1 REBOOT=ReallySuppress ENDPOINT_INSTALLER_SESSION="+reverse.Removal.SessionId :
                 "REMOVE=ALL UPGRADINGPRODUCTCODE="+successor+" REBOOT=ReallySuppress ENDPOINT_INSTALLER_SESSION="+policy.OldPackage.SessionId;
-            task=Task.Run(()=>MsiInstallProductW(oldPath,properties));
+            task=StartObservedOldCall(()=>MsiInstallProductW(oldPath,properties),()=>DateTimeOffset.UtcNow);
         }
         public void StartNewScript() {
             Ready();if(policy!=null)policy.BeginNewScript();else if(repair!=null)repair.BeginScript();else reverse.BeginRestorationScript();taskKind="new";
@@ -1166,6 +1220,7 @@ namespace EndpointInstallerBridge {
         public void StartEnd(bool commit) {
             Ready();if(policy!=null)policy.BeginEnd(commit);else if(repair!=null)repair.BeginEnd(commit);else reverse.BeginEnd(commit);taskKind="end";
             task=Task.Run(()=>MsiEndTransaction(commit ? 1u : 0u));
+            diagnosticEnd=task;
         }
         public int CompleteEnd() {
             if((policy!=null ? policy.State : repair!=null ? repair.State : reverse.State)=="ending-rollback") {
@@ -1193,6 +1248,7 @@ namespace EndpointInstallerBridge {
             // ability to request native rollback. This cannot request commit.
             CheckOwner(false);if(!transactionOpen || task!=null) Fail();
             Revoke();taskKind="abort";task=Task.Run(()=>MsiEndTransaction(0));
+            diagnosticAbort=task;
         }
         public int CompleteAbort() {
             int code=Result("abort",false);if(code==0) transactionOpen=false;
@@ -1671,7 +1727,7 @@ function Get-NativeWrapperExitCode {
 }
 
 function Invoke-InstallerHelper {
-    param([Parameter(Mandatory)]$Bridge,[Parameter(Mandatory)][string]$Phase)
+    param([Parameter(Mandatory)]$Bridge,[Parameter(Mandatory)][string]$Phase,[switch]$ReportObserverDestinationConflict)
     if ($Phase -notin @('inspect','inspect-compound','prepare','stage-online','seal-staged-switch','adopt-staged-switch','begin-staged-trial','observe-staged-trial','accept-staged-trial','inspect-staged-state','prepare-foundation-rollback','bind-foundation-rollback-roles','rollback-candidate-removed','rollback-native-committed','verify-foundation-rollback','restore-staged-companions','inspect-staged-recovery','recover-staged-owner','record-staged-native-start','record-staged-native-success','record-staged-reboot-3010','record-staged-reboot-1641','reconcile','finish','retry-observer-cleanup','verify-settled','native-continuation','recover-native-continuation','finalize-staged-restoration-continuation','compound-old-returned','compound-new-returned','compound-commit','compound-retire','compound-complete','compound-finalize','compound-repair-returned','compound-repair-commit') -or $Bridge.SessionId -cnotmatch '^[0-9a-f-]{36}$') { throw 'OWNER_AUTH_FAILED' }
     $phaseTimer=[Diagnostics.Stopwatch]::StartNew()
     $phaseStarted=[DateTime]::UtcNow.ToString('o')
@@ -1689,6 +1745,14 @@ function Invoke-InstallerHelper {
     }
     $launchSeconds=$phaseTimer.Elapsed.TotalSeconds
     $phaseResult=Invoke-InstallerOwnerPump -Bridge $Bridge -Process $process -Phase $Phase
+    if ($null -ne $phaseResult.PSObject.Properties['observer_destination_conflict']) {
+        $Bridge.Policy.OwnerLost()
+        if ($ReportObserverDestinationConflict -and $Phase -ceq 'inspect' -and
+            $phaseResult.observer_destination_conflict -is [bool] -and $phaseResult.observer_destination_conflict) {
+            return $phaseResult
+        }
+        throw 'UPDATE_STATE_INVALID'
+    }
     $phaseSucceeded=$true
     return $phaseResult
     } finally {
@@ -2174,11 +2238,12 @@ function Read-OwnedInstallationRetryTask {
     foreach ($mask in $rights.Values) {
         if ($mask -ne $full) { throw 'INSTALLATION_RETRY_TASK_CONFLICT' }
     }
-    return @{Definition=$definition; Action=$action; Xml=$xml; Security=$sddl}
+    return @{Definition=$definition; Action=$action; Timer=$timed; Xml=$xml; Security=$sddl}
 }
 
 function Register-InstallationEventRetry {
-    param($Bridge,[switch]$FlushStagedRegistration,[switch]$ExistingOnly,[switch]$AllowHandover)
+    param($Bridge,[switch]$FlushStagedRegistration,[switch]$ExistingOnly,[switch]$AllowHandover,[switch]$RepairExistingTimer)
+    if ($RepairExistingTimer -and (!$ExistingOnly -or $AllowHandover)) { throw 'INSTALLATION_RETRY_TASK_CONFLICT' }
     $name = 'EndpointInstallationEventDelivery'
     $mode = '--installation-events-retry'
     $taskSecurity = 'O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)'
@@ -2192,7 +2257,10 @@ function Register-InstallationEventRetry {
         if ($cause.HResult -ne -2147024894) { throw }  # 0x80070002, task absent
         $existing = $null
     }
-    if ($null -eq $existing -and $ExistingOnly) { return }
+    if ($null -eq $existing -and $ExistingOnly) {
+        if ($RepairExistingTimer) { return $false }
+        return
+    }
     $helperPath = $Bridge.HelperPath
     $launchDirectory = $Bridge.LaunchDirectory
     Assert-ExistingPathChain $helperPath
@@ -2219,7 +2287,8 @@ function Register-InstallationEventRetry {
             $settings.DisallowStartIfOnBatteries = $false
             $settings.StopIfGoingOnBatteries = $false
             $trigger = $definition.Triggers.Create(1)
-            $trigger.StartBoundary = [DateTimeOffset]::Now.AddSeconds(15).ToString('yyyy-MM-ddTHH:mm:sszzz')
+            $trigger.StartBoundary = [DateTimeOffset]::Now.AddSeconds(15).ToString(
+                'yyyy-MM-ddTHH:mm:sszzz',[Globalization.CultureInfo]::InvariantCulture)
             $trigger.Repetition.Interval = 'PT1M'
             $definition.Triggers.Create(8) | Out-Null
             $action = $definition.Actions.Create(0)
@@ -2231,31 +2300,53 @@ function Register-InstallationEventRetry {
             $existing = $folder.GetTask($name)
         }
         $owned = Read-OwnedInstallationRetryTask $existing $name $mode $launchDirectory
-        if ($owned.Action.Path -ine $helperPath) {
+        $differentHelper = $owned.Action.Path -ine $helperPath
+        if ($differentHelper) {
             try { Assert-PriorInstallationRetryHelper $owned.Action.Path $helperPath }
             catch { throw 'INSTALLATION_RETRY_TASK_CONFLICT' }
-            if ($AllowHandover) {
-                $current = $folder.GetTask($name)
-                if ($current.Path -ine ('\'+$name) -or [string]$current.Xml -cne $owned.Xml -or
-                    [string]$current.GetSecurityDescriptor(7) -cne $owned.Security) {
-                    throw 'INSTALLATION_RETRY_TASK_CONFLICT'
-                }
-                # The staged owner holds the installer mutex. Move the
-                # verified incumbent in place without deleting its schedule.
+        }
+        $replaceHelper = $AllowHandover -and $differentHelper
+        $repairBoundary = $false
+        $format = 'yyyy-MM-ddTHH:mm:sszzz'
+        $culture = [Globalization.CultureInfo]::InvariantCulture
+        $now = [DateTimeOffset]::Now
+        $boundary = [DateTimeOffset]::MinValue
+        # Retry task support began on 2026-11-15 (43322b6f4c). The Thai Buddhist year adds 543.
+        if (($AllowHandover -or $RepairExistingTimer) -and [DateTimeOffset]::TryParseExact($owned.Timer.StartBoundary,$format,$culture,
+            [Globalization.DateTimeStyles]::None,[ref]$boundary) -and $boundary.Year -ge 2569) {
+            $firstRetryTask = [DateTimeOffset]::new(2026,11,15,0,0,0,[TimeSpan]::Zero)
+            $translated = $boundary.AddYears(-543)
+            $repairBoundary = $translated -ge $firstRetryTask -and $translated -le $now.AddSeconds(15)
+        }
+        if ($replaceHelper -or $repairBoundary) {
+            $current = $folder.GetTask($name)
+            if ($current.Path -ine ('\'+$name) -or [string]$current.Xml -cne $owned.Xml -or
+                [string]$current.GetSecurityDescriptor(7) -cne $owned.Security) {
+                throw 'INSTALLATION_RETRY_TASK_CONFLICT'
+            }
+            # The caller holds the installer mutex. Update the verified task in place.
+            if ($replaceHelper) {
                 $owned.Action.Path = $helperPath
                 $owned.Action.WorkingDirectory = $launchDirectory
                 $owned.Definition.Settings.ExecutionTimeLimit = 'PT5M'
-                $folder.RegisterTaskDefinition($name,$owned.Definition,4,'SYSTEM',$null,5,$taskSecurity) | Out-Null
-                $owned = Read-OwnedInstallationRetryTask ($folder.GetTask($name)) $name $mode $launchDirectory
-                if ($owned.Action.Path -ine $helperPath -or $owned.Action.WorkingDirectory -ine $launchDirectory -or
-                    $owned.Definition.Settings.ExecutionTimeLimit -cne 'PT5M') {
-                    throw 'INSTALLATION_RETRY_TASK_CONFLICT'
-                }
+            }
+            if ($repairBoundary) { $owned.Timer.StartBoundary = [DateTimeOffset]::Now.AddSeconds(15).ToString($format,$culture) }
+            $expectedHelper = $owned.Action.Path
+            $expectedWorkingDirectory = $owned.Action.WorkingDirectory
+            $expectedBoundary = $owned.Timer.StartBoundary
+            $expectedTimeLimit = $owned.Definition.Settings.ExecutionTimeLimit
+            $folder.RegisterTaskDefinition($name,$owned.Definition,4,'SYSTEM',$null,5,$taskSecurity) | Out-Null
+            $owned = Read-OwnedInstallationRetryTask ($folder.GetTask($name)) $name $mode $launchDirectory
+            if ($owned.Action.Path -ine $expectedHelper -or $owned.Action.WorkingDirectory -ine $expectedWorkingDirectory -or
+                $owned.Timer.StartBoundary -cne $expectedBoundary -or
+                $owned.Definition.Settings.ExecutionTimeLimit -cne $expectedTimeLimit) {
+                throw 'INSTALLATION_RETRY_TASK_CONFLICT'
             }
         }
         if ($FlushStagedRegistration) {
             [EndpointInstallerBridge.BootMarker]::FlushRegistration($Bridge.TransactionId)
         }
+        if ($RepairExistingTimer) { return $true }
     } finally { $pin.Dispose() }
 }
 
@@ -2525,10 +2616,38 @@ function New-CompoundNativeDriver {
     return [EndpointInstallerBridge.NativeTransaction]::new($Policy,$Owner,$OldMedia,$NewMedia,$SuccessorProduct)
 }
 
+function Assert-LegacyBrowserRemovalStillSafe {
+    param([string]$OldPackageHash)
+    if ($OldPackageHash -cne '689e1d9dc0dcbd0e1943e98f27cfa88cc36fe99dbf9316e58e54d4292a1fc26f') { return }
+    $reason=$null
+    try {
+        # This last snapshot is intentionally conservative about matching names,
+        # including portable browsers or processes whose path cannot be read.
+        $processes=@(Get-Process -ErrorAction Stop)
+        try {
+            foreach ($process in $processes) {
+                if ($process.ProcessName -in @('chrome','browser','EndpointBrowserBridge')) {
+                    $reason='LEGACY_BROWSER_ACTIVE_OR_UNCLASSIFIED'
+                    break
+                }
+            }
+        } finally {
+            foreach ($process in $processes) {
+                if ($process -is [Diagnostics.Process]) { $process.Dispose() }
+            }
+        }
+    } catch { $reason='LEGACY_BROWSER_STATE_UNKNOWN' }
+    if ($null -ne $reason) {
+        Write-Warning $reason
+        throw 'OWNED_LEGACY_BROWSER_HOLD'
+    }
+}
+
 function Invoke-CompoundFoundationUpgrade {
     param($OldBridge,[Parameter(Mandatory)]$NewBridge,$PreparedOldBridge,
-        $OldMedia,$NewMedia,[Parameter(Mandatory)][string]$SuccessorProduct,
-        [ValidateSet('fresh','replace-foundation','repair-successor')][string]$Mode='fresh')
+        $OldMedia,$NewMedia,[Parameter(Mandatory)][string]$SuccessorProduct,[Parameter(Mandatory)][string]$StateRoot,
+        [ValidateSet('fresh','replace-foundation','repair-successor')][string]$Mode='fresh',
+        [switch]$FailedCoreRecovery)
     $repair=$Mode -ceq 'repair-successor'
     $bridges=@($NewBridge)
     if ($Mode -cne 'fresh' -and ($NewBridge.Capability.recovery -ne $true -or $NewBridge.Capability.compound.recovery.mode -cne $Mode)) { throw 'OWNER_AUTH_FAILED' }
@@ -2552,10 +2671,29 @@ function Invoke-CompoundFoundationUpgrade {
         else { $compound=[EndpointInstallerBridge.CompoundPolicy]::new($OldBridge.Policy,$NewBridge.Policy) }
     }
     $driver=$null
+    $addOldCallTiming={param($metrics)
+        try {
+            $startedAt=$driver.DiagnosticOldStartedAt
+            if ($startedAt -is [DateTimeOffset] -and $startedAt.Offset -eq [TimeSpan]::Zero) {
+                $metrics.old_msi_started_at=$startedAt.ToString('o',[Globalization.CultureInfo]::InvariantCulture)
+            }
+            $elapsedMs=$driver.DiagnosticOldElapsedMs
+            if ($elapsedMs -is [double] -and $elapsedMs -ge 0 -and ![double]::IsInfinity($elapsedMs)) {
+                $metrics.old_msi_elapsed_ms=$elapsedMs
+            }
+        } catch {}
+        try {
+            $observedAt=$driver.DiagnosticOldObservedAt
+            if ($observedAt -is [DateTimeOffset] -and $observedAt.Offset -eq [TimeSpan]::Zero) {
+                $metrics.old_msi_observed_at=$observedAt.ToString('o',[Globalization.CultureInfo]::InvariantCulture)
+            }
+        } catch {}
+    }
     try {
         $driver=New-CompoundNativeDriver $compound $NewBridge.Owner $OldMedia $NewMedia $SuccessorProduct
         foreach ($bridge in $bridges) { $bridge.NativeDriver=$driver }
         $conversations=@(foreach ($bridge in $bridges) { New-InstallerConversation $bridge $bridge.Owner 'native' $true })
+        if ($Mode -ceq 'fresh' -and !$FailedCoreRecovery) { Assert-LegacyBrowserRemovalStillSafe $oldHash }
         $driver.BeginNative()
         if (-not $repair) {
             $driver.StartOldScript()
@@ -2598,6 +2736,26 @@ function Invoke-CompoundFoundationUpgrade {
                     if ($timer.Elapsed.TotalMinutes -gt 30) { throw 'RECOVERY_REQUIRED' }
                     Start-Sleep -Milliseconds 20
                 }
+                # Preserve an observed API failure before abort, which may
+                # outlive the owner. This is not a native settlement receipt.
+                if (-not $repair) {
+                    try {
+                        $oldResult=$driver.DiagnosticOldResult
+                        if ($null -ne $oldResult -and $oldResult -ne 0) {
+                            $metrics=@{phase='compound-old-api-failure';owner_pid=$driver.DiagnosticOwnerPid;old_msi_result=$oldResult}
+                            & $addOldCallTiming $metrics
+                            $guidPattern='^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$'
+                            if ($NewBridge.Capability.compound.upgrade_id -cmatch $guidPattern) {
+                                $metrics.upgrade_id=$NewBridge.Capability.compound.upgrade_id
+                            }
+                            if ($OldBridge.SessionId -cmatch $guidPattern) { $metrics.old_msi_session_id=$OldBridge.SessionId }
+                            if ($NewBridge.SessionId -cmatch $guidPattern) { $metrics.new_msi_session_id=$NewBridge.SessionId }
+                            $metricsPath=Join-Path $StateRoot ('owner-old-msi-result-'+[Guid]::NewGuid().ToString('D')+'.json')
+                            [EndpointInstallerBridge.PackageHelper]::WriteCapability($metricsPath,
+                                [Text.Encoding]::UTF8.GetBytes(($metrics|ConvertTo-Json -Compress)))
+                        }
+                    } catch {}
+                }
                 if ($null -ne $driver.PendingTask) { $driver.DiscardInterruptedCall() | Out-Null }
                 if ($driver.HasNativeTransaction) {
                     $driver.StartAbort()
@@ -2613,6 +2771,14 @@ function Invoke-CompoundFoundationUpgrade {
     } finally {
         foreach ($bridge in $bridges) { [void]$bridge.Remove('NativeDriver') }
         if ($null -ne $driver) {
+            try {
+                $metrics=@{phase='compound-native-api';owner_pid=$driver.DiagnosticOwnerPid;
+                    old_msi_result=$driver.DiagnosticOldResult;end_msi_result=$driver.DiagnosticEndResult;
+                    end_owner_event_wait=$driver.DiagnosticEndOwnerWait;abort_msi_result=$driver.DiagnosticAbortResult;
+                    abort_owner_event_wait=$driver.DiagnosticAbortOwnerWait}
+                if ($null -ne $metrics.old_msi_result) { & $addOldCallTiming $metrics }
+                $script:InstallerPhaseMetrics.Add($metrics)
+            } catch {}
             if ($driver.HasNativeTransaction -or $null -ne $driver.PendingTask) {
                 Write-Warning 'RECOVERY_REQUIRED: native ownership remains unsettled'
             } else { $driver.Dispose() }
@@ -3614,13 +3780,22 @@ try {
         $initial=Invoke-InstallerHelper -Bridge $bridge -Phase 'inspect-compound'
     } else {
         $bridge = New-InstallerBridge -Manifest $manifest -HelperPath $helperPath -HelperHash $helperHash -StateRoot $installerStateRoot -ServiceStates $previousServiceStates -Fence $interruptedFence -Intent $intent
-        $initial = Invoke-InstallerHelper -Bridge $bridge -Phase 'inspect'
+        $reportObserverConflict = $Operation -ceq 'Install' -and !$RecoverFailedCore -and
+            !$InventoryFreshOnly -and $null -eq $interruptedFence
+        $initial = Invoke-InstallerHelper -Bridge $bridge -Phase 'inspect' -ReportObserverDestinationConflict:$reportObserverConflict
+        if ($null -ne $initial.PSObject.Properties['observer_destination_conflict']) { exit 72 }
     }
     if ($Operation -ceq 'RecoverInterruptedInstall' -and
         $null -ne $initial.PSObject.Properties['msi_outcome_unconfirmed'] -and
         $initial.msi_outcome_unconfirmed -eq $true) { exit 21 }
     if ($InventoryFreshOnly -and ($null -ne $initial.selected -or $null -ne $initial.previous -or
         $null -ne $initial.PSObject.Properties['foundation_release'])) { exit 20 }
+    if ($Operation -eq 'Install' -and !$RecoverFailedCore -and $null -eq $interruptedFence -and
+        $null -ne $initial.PSObject.Properties['legacy_browser_admission']) {
+        if ($initial.legacy_browser_admission -ceq 'LEGACY_BROWSER_ACTIVE') { exit 70 }
+        if ($initial.legacy_browser_admission -ceq 'LEGACY_BROWSER_STATE_UNKNOWN') { exit 71 }
+        throw 'PROVENANCE_CONFLICT'
+    }
     $eligibleStagedInstall=($intent -ceq 'install' -and $null -eq $recoveryLocator -and $null -eq $interruptedFence -and
         $null -ne $initial.PSObject.Properties['foundation_release'] -and
         $initial.selected -is [string] -and $initial.selected -cmatch '^[0-9a-f]{64}$' -and
@@ -3780,7 +3955,7 @@ try {
     Start-WindowsInstaller
     if ($null -ne $compoundDetails) {
         $nativeStarted=$true
-        Invoke-CompoundFoundationUpgrade -OldBridge $oldBridge -NewBridge $bridge -PreparedOldBridge $preparedOldBridge -OldMedia $oldPackagePin -NewMedia $packagePin -SuccessorProduct $manifest.product_code -Mode $compoundMode
+        Invoke-CompoundFoundationUpgrade -OldBridge $oldBridge -NewBridge $bridge -PreparedOldBridge $preparedOldBridge -OldMedia $oldPackagePin -NewMedia $packagePin -SuccessorProduct $manifest.product_code -Mode $compoundMode -StateRoot $installerStateRoot -FailedCoreRecovery:$RecoverFailedCore
     } else {
     $msiArguments = @('/i', ('"{0}"' -f $executionCachePath), '/qn', '/norestart', ('ENDPOINT_INSTALLER_SESSION=' + $bridge.SessionId))
     if ($bridge.Capability.uninstall_finalization) {
@@ -3883,6 +4058,7 @@ catch {
     if ($_.Exception.Message -eq 'UPDATE_STATE_INVALID') { exit 62 }
     if ($_.Exception.Message -eq 'PROVENANCE_CONFLICT') { exit 63 }
     if ($_.Exception.Message -eq 'FAILED_CORE_RECOVERY_INELIGIBLE') { exit 65 }
+    if ($_.Exception.Message -ceq 'OWNED_LEGACY_BROWSER_HOLD') { exit 60 }
     throw
 }
 finally {
@@ -3959,6 +4135,13 @@ finally {
 }
 
 } finally {
+    $registerMissingRetry = $installationNotificationRetry
+    if ($transactionOwned -and $installationNotificationRetry -and $null -ne $installationNotification) {
+        # An incumbent can drain and remove itself once the mutex is released.
+        # Repair only its timer while we can still verify it, before the network send.
+        try { $registerMissingRetry = !(Register-InstallationEventRetry $installationNotification -ExistingOnly -RepairExistingTimer) }
+        catch { }  # Keep the existing create-only fallback if the check is unavailable.
+    }
     if ($transactionOwned) { $updateMutex.ReleaseMutex() }
     if ($null -ne $updateMutex) { $updateMutex.Dispose() }
     if ($null -ne $installationNotification) {
@@ -3967,7 +4150,7 @@ finally {
         } catch { $delivery = 'pending' }
         if ($delivery -cne 'delivered') {
             Write-Warning 'INSTALLATION_NOTIFICATION_PENDING: native result unchanged.'
-            if ($installationNotificationRetry) {
+            if ($registerMissingRetry) {
                 try { Register-InstallationEventRetry $installationNotification }
                 catch { Write-Warning 'INSTALLATION_NOTIFICATION_RETRY_PENDING' }
             }

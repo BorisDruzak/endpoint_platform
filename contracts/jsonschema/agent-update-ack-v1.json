@@ -1,5 +1,15 @@
 {
   "additionalProperties": false,
+  "if": {
+    "properties": {
+      "waiting_reason": {
+        "const": "core_stop_unverified"
+      }
+    },
+    "required": [
+      "waiting_reason"
+    ]
+  },
   "properties": {
     "schema_version": {
       "const": "agent_update_ack_v1",
@@ -13,12 +23,36 @@
       ],
       "title": "Status",
       "type": "string"
+    },
+    "waiting_reason": {
+      "anyOf": [
+        {
+          "enum": [
+            "core_stop_unverified",
+            "disk_insufficient"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Current blocking condition at this stage. Omit on an unchanged retry or send null to clear.",
+      "title": "Waiting Reason"
     }
   },
   "required": [
     "schema_version",
     "status"
   ],
+  "then": {
+    "properties": {
+      "status": {
+        "const": "scheduled"
+      }
+    }
+  },
   "title": "AgentUpdateAcknowledgementV1",
   "type": "object"
 }

@@ -166,6 +166,82 @@ def test_resumed_provisioning_binds_only_original_transaction_under_lock(tmp_pat
         assert events.index('gateway.enroll') < events.index('bind') < events.index('sync')
 
 
+@pytest.mark.parametrize('obstruction', ['transient', 'persistent', 'access-denied'])
+def test_resumed_provisioning_retries_only_busy_outbox_directory_flush(tmp_path, monkeypatch, obstruction):
+    from contextlib import contextmanager
+    from dataclasses import replace
+    import os
+    from datetime import UTC, datetime
+
+    if os.name != 'nt':
+        pytest.skip('requires a real Windows directory share')
+    import win32con
+    import win32file
+    from pc_agent.platform.windows import durable_state, installation_lifecycle, installation_notification, provision
+
+    transaction = 'd5839dc6-fcf7-41f6-8603-5aca9dce1186'
+    device = str(_DEVICE_ID)
+    request = replace(_request(tmp_path), native_transaction_id=transaction)
+    box = installation_lifecycle.NativeLifecycleOutbox(tmp_path / 'installation-events')
+    monkeypatch.setattr(installation_lifecycle, '_assert_private', lambda _: None)
+    monkeypatch.setattr(installation_lifecycle, '_protect_private', lambda _: None)
+    monkeypatch.setattr(installation_lifecycle.installer_fence, 'assert_state_security', lambda _: None)
+    monkeypatch.setattr(installation_lifecycle, 'outbox_for', lambda _: box)
+    box.record(transaction_id=transaction, action='installed', device_id=None,
+               native={'version': '3.2.205', 'product_code': '{44A74469-6221-459A-8946-8CCA6F214127}',
+                       'source_revision': 'a' * 40, 'msi_sha256': 'b' * 64, 'exit_code': 0},
+               cleanup={'support': 'complete', 'browser': 'complete'}, occurred_at=datetime.now(UTC))
+    events = []
+    attempts = []
+    held = False
+
+    @contextmanager
+    def lock():
+        nonlocal held
+        held = True
+        try:
+            yield
+        finally:
+            held = False
+
+    real_flush = durable_state.flush_directory
+
+    def flush(path):
+        if path != box.root:
+            return real_flush(path)
+        assert held and (request.data_root / 'enrollment-identity.json').is_file()
+        attempts.append(box.pending(device))
+        if obstruction == 'access-denied':
+            raise PermissionError(0, 'fixture denied', str(path), 5)
+        if obstruction == 'transient' and len(attempts) == 2:
+            return real_flush(path)
+        handle = win32file.CreateFile(str(path), win32con.GENERIC_READ,
+                                      win32con.FILE_SHARE_READ | win32con.FILE_SHARE_DELETE, None,
+                                      win32con.OPEN_EXISTING, win32con.FILE_FLAG_BACKUP_SEMANTICS, None)
+        try:
+            real_flush(path)
+        finally:
+            handle.Close()
+
+    monkeypatch.setattr(durable_state, 'flush_directory', flush)
+    monkeypatch.setattr(installation_notification, 'sync_enrolled_installation', lambda _: 'delivered')
+    provisioner = provision.WindowsProvisioner(request, enrollment=_Enrollment(events),
+        service=_Service(events), acl=_Acl(events), mutation_scope=lock, support_installer=lambda: {})
+
+    if obstruction == 'transient':
+        assert provisioner.provision_from_stdin(io.StringIO(_CLAIM)).device_id == _DEVICE_ID
+        assert events.count('service.start') == 1
+    else:
+        with pytest.raises(PermissionError) as error:
+            provisioner.provision_from_stdin(io.StringIO(_CLAIM))
+        assert error.value.winerror == (5 if obstruction == 'access-denied' else 32)
+        assert 'service.start' not in events
+    assert events.count('gateway.enroll') == 1
+    assert len(attempts) == (1 if obstruction == 'access-denied' else 2)
+    assert all(len(attempt) == 1 for attempt in attempts)
+    assert all(attempt == attempts[0] for attempt in attempts)
+
+
 def test_provisioning_rejects_non_certificate_ca_content(tmp_path: Path) -> None:
     """A readable arbitrary file must not bypass TLS trust validation."""
     request = _request(tmp_path)
@@ -468,7 +544,7 @@ def test_https_windows_enrollment_sends_a_valid_windows_contract_request(
         return _Transport()
 
     def derive(probe):
-        expected = provision.collect_windows_inventory_fingerprint if inventory else provision.collect_device_fingerprint
+        expected = provision.collect_windows_inventory_fingerprint
         assert probe is expected
         return "sha256:" + "a" * 64
 
@@ -539,3 +615,99 @@ def test_support_dependency_failure_preserves_successful_enrollment_without_clai
     assert events.count('gateway.enroll') == 1
     assert events.count('service.start') == 1
     assert (request.data_root/'device-credential').read_text() == _TOKEN
+
+
+def test_new_windows_provisioning_defers_incomplete_fingerprint(monkeypatch, tmp_path):
+    from pc_agent.enrollment_bootstrap import EnrollmentTemporaryFailure
+    from pc_agent.platform.windows import provision
+
+    def unavailable():
+        raise RuntimeError("fixture CIM subprocess exhausted")
+
+    monkeypatch.setattr(provision, "collect_windows_inventory_fingerprint", unavailable)
+    monkeypatch.setattr(provision, "HttpsEnrollmentTransport",
+                        lambda **_: pytest.fail("must not send an incomplete enrollment"))
+    with pytest.raises(EnrollmentTemporaryFailure):
+        provision.HttpsWindowsEnrollmentClient("windows-contract-001").enroll(
+            claim=_CLAIM,
+            endpoint_origin="https://endpoint.sosnadmin.local",
+            ca_file=tmp_path / "endpoint-ca.crt",
+        )
+
+
+def test_first_enrollment_retries_failed_fingerprint_with_one_original_ack(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from datetime import UTC
+
+    from pc_agent.enrollment_bootstrap import EnrollmentDelivery, EnrollmentTemporaryFailure
+    from pc_agent.platform.windows import installation_lifecycle, installation_notification, provision
+    from pc_agent.tests.windows.test_installation_lifecycle import ack
+
+    transaction = 'd5839dc6-fcf7-41f6-8603-5aca9dce1186'
+    device = str(_DEVICE_ID)
+    request = replace(_request(tmp_path), native_transaction_id=transaction,
+                      installation_id='win-11111111-1111-4111-8111-111111111111')
+    box = installation_lifecycle.NativeLifecycleOutbox(tmp_path / 'installation-events')
+    monkeypatch.setattr(installation_lifecycle, '_assert_private', lambda _: None)
+    monkeypatch.setattr(installation_lifecycle, '_protect_private', lambda _: None)
+    monkeypatch.setattr(installation_lifecycle.installer_fence, 'assert_state_security', lambda _: None)
+    monkeypatch.setattr(installation_lifecycle, 'outbox_for', lambda _: box)
+    box.record(transaction_id=transaction, action='installed', device_id=None,
+               native={'version': '3.2.284', 'product_code': '{44A74469-6221-459A-8946-8CCA6F214127}',
+                       'source_revision': 'a' * 40, 'msi_sha256': 'b' * 64, 'exit_code': 0},
+               cleanup={'support': 'not_applicable', 'browser': 'not_applicable'},
+               occurred_at=datetime.now(UTC))
+    original = box.awaiting_enrollment()
+    snapshot = {'schema': 'fixture', 'components': {'system_serial': 'c' * 64}}
+    expected_fingerprint = provision._derive_hardware_fingerprint(lambda: snapshot)
+    fresh_claim = 'fixture-fresh-authorized-claim'
+    posts = []
+    deliveries = []
+    probe_calls = 0
+    events = []
+
+    def collect():
+        nonlocal probe_calls
+        probe_calls += 1
+        if probe_calls == 1:
+            raise RuntimeError('fixture CIM attempts exhausted')
+        return snapshot
+
+    class Transport:
+        async def enroll(self, *, claim, request, **_):
+            assert claim == fresh_claim
+            assert request['installation_id'] == retry_request.installation_id
+            assert request['hardware_fingerprint'] == expected_fingerprint
+            posts.append(claim)
+            return EnrollmentDelivery(device_id=_DEVICE_ID, device_token=_TOKEN)
+
+    def send(event):
+        deliveries.append(event)
+        return ack(event)
+
+    monkeypatch.setattr(provision, 'collect_windows_inventory_fingerprint', collect)
+    monkeypatch.setattr(provision, 'HttpsEnrollmentTransport', Transport)
+    monkeypatch.setattr(installation_notification, 'sync_enrolled_installation', lambda _: box.deliver(device, send))
+
+    def enroll(req, claim):
+        return provision.WindowsProvisioner(
+            req, service=_Service(events), acl=_Acl(events), support_installer=lambda: {},
+        ).provision_from_stdin(io.StringIO(claim))
+
+    with pytest.raises(EnrollmentTemporaryFailure):
+        enroll(request, _CLAIM)
+    assert box.awaiting_enrollment() == original
+    assert not posts and not deliveries and 'service.start' not in events
+    assert not (request.data_root / provision.CREDENTIAL_FILENAME).exists()
+
+    retry_request = replace(request, installation_id='win-22222222-2222-4222-8222-222222222222')
+    assert enroll(retry_request, fresh_claim).device_id == _DEVICE_ID
+    assert posts == [fresh_claim] and probe_calls == 2
+    assert events.count('service.start') == 1
+    assert box.deliver(device, send) == 'delivered'
+    delivered, = deliveries
+    assert delivered['sequence'] == 1 and delivered['native'] == original['native']
+    _, journal = box._load()
+    fact, = journal['facts']
+    assert fact['transaction_id'] == transaction
+    assert fact['ack']['event_id'] == delivered['event_id']

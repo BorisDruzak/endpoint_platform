@@ -38,6 +38,7 @@ from .service_control import SERVICE_NAME, UPDATER_SERVICE_NAME
 from .update_paths import UPDATE_EXECUTABLE_NAME, WindowsUpdatePaths
 from .update_download_retention import retire_update_download
 from .update_transaction import update_transaction, UpdateInProgress
+from .update_waiting import write_waiting_reason
 
 
 _PENDING_FIELDS = frozenset(
@@ -380,6 +381,18 @@ class WindowsUpdater:
         candidate_confirmed = False
         self._proof_confirmed = False
         self._transition = None
+
+        def deferred(status, message):
+            if pending is not None and held:
+                try:
+                    write_waiting_reason(
+                        self._paths, pending, status, protect=PyWin32AclAdapter().protect_update_path,
+                    )
+                except (OSError, ValueError, WindowsAclError):
+                    # Preserve the retry even if the diagnostic cannot be written.
+                    pass
+            return UpdateResult(status, message)
+
         try:
             self._transition = _load_selector_transition(self._paths)
             if self._transition is not None and self._transition["status"] == "accepted":
@@ -489,7 +502,7 @@ class WindowsUpdater:
         except UpdateInProgress:
             return UpdateResult("update_in_progress", "UPDATE_IN_PROGRESS")
         except CoreShutdownUnconfirmed:
-            return UpdateResult(_CORE_STOP_UNVERIFIED, "CORE_STOP_UNVERIFIED")
+            return deferred(_CORE_STOP_UNVERIFIED, "CORE_STOP_UNVERIFIED")
         except (OSError, ValueError, WindowsAclError, zipfile.BadZipFile) as error:
             # Extraction errors also mutate terminal state under the boundary.
             if not held:
@@ -512,7 +525,7 @@ class WindowsUpdater:
                     observed = self._selector_bytes()
                     if observed != expected:
                         if _validate_selector(json.loads(observed)) != self._transition["candidate"]:
-                            return UpdateResult(_CORE_STOP_UNVERIFIED, "CORE_STOP_UNVERIFIED")
+                            return deferred(_CORE_STOP_UNVERIFIED, "CORE_STOP_UNVERIFIED")
                         # A failing service start can already have admitted the
                         # candidate. The old owner's proof cannot restore it.
                         if not self._restore_unadmitted_candidate(observed):
@@ -520,7 +533,7 @@ class WindowsUpdater:
                                 self._restore_prepared()
                     self._start_selected_service()
                 except (OSError, ValueError, WindowsAclError):
-                    return UpdateResult(_CORE_STOP_UNVERIFIED, "CORE_STOP_UNVERIFIED")
+                    return deferred(_CORE_STOP_UNVERIFIED, "CORE_STOP_UNVERIFIED")
             if not disk_full and pending is not None and previous is not None:
                 self._record_terminal_outcome(
                     operation_id=pending.operation_id,
@@ -544,7 +557,7 @@ class WindowsUpdater:
                     reason_code="UPDATE_APPLY",
                 )
             if disk_full:
-                return UpdateResult("disk_insufficient", "DISK_INSUFFICIENT")
+                return deferred("disk_insufficient", "DISK_INSUFFICIENT")
             return UpdateResult("rejected", str(error))
         finally:
             transaction.close()

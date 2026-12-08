@@ -14,7 +14,7 @@ from sqlalchemy import and_, case, func, select
 from sqlalchemy.orm import aliased
 
 from endpoint_contracts import UpdateBuildManifestV1, UpdateRolloutCreateV1
-from endpoint_contracts.updates import SafeCodeV1, SemanticVersionV1
+from endpoint_contracts.updates import SafeCodeV1, SemanticVersionV1, UpdateWaitingReasonV1
 from endpoint_server.audit.request_ids import audit_request_id
 from endpoint_server.auth.admin_sessions import (
     AdminPrincipal,
@@ -30,6 +30,7 @@ from .errors import (
     UpdateConflict,
     UpdateError,
     UpdateNotFound,
+    UpdateRolloutBlocked,
     UpdateStateError,
     UpdateValidationError,
 )
@@ -56,6 +57,7 @@ from .bulk_cancellation import bulk_cancellation_context, cancel_unrequested_bul
 router = APIRouter(prefix="/api/admin/updates", tags=["admin-updates"])
 _REPORT_VERSION = TypeAdapter(SemanticVersionV1)
 _REPORT_CODE = TypeAdapter(SafeCodeV1)
+_WAITING_REASON = TypeAdapter(UpdateWaitingReasonV1)
 _CANCELLATION_COOKIE = APIKeyCookie(name="endpoint_admin_session", auto_error=False,
     scheme_name="UpdateAdminCookie", description="Persisted interactive administrator with updates:write")
 _CANCELLATION_RESPONSES = {code: {"description": description} for code, description in (
@@ -176,6 +178,8 @@ def target_observability(target: UpdateTarget, row) -> dict[str, object]:
         "assigned_at": target.assigned_at, "requested_at": target.requested_at,
         "scheduled_at": target.scheduled_at, "updated_at": target.updated_at,
         "terminal_at": target.terminal_at, "safe_reason": target.safe_reason,
+        "waiting_reason": validated(target.waiting_reason, _WAITING_REASON)
+        if target.status in {"requested", "scheduled"} else None,
         "report_status": row.report_status,
         "reported_version": validated(row.reported_version, _REPORT_VERSION),
         "safe_code": validated(row.safe_code, _REPORT_CODE),
@@ -416,6 +420,8 @@ def _admin_error(error: UpdateError) -> HTTPException:
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Invalid update request",
         )
+    if isinstance(error, UpdateRolloutBlocked):
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=error.blocker.value)
     if isinstance(error, (UpdateConflict, UpdateStateError)):
         return HTTPException(
             status_code=status.HTTP_409_CONFLICT,

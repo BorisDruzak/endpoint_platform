@@ -27,6 +27,10 @@ PREFIX = '/agent/v1/support-access/linux/'
 REGISTRATION_CONFLICT = 'registration_conflict'
 
 
+class RetainedRegistrationConflict(SupportError):
+    """Support registration rejected the verified retained configuration."""
+
+
 def _write_policy_failure(stage, failure):
     """Send a bounded local journal record without waiting on the journal."""
     categories = (SupportError, PermissionError, FileNotFoundError, TimeoutError,
@@ -230,9 +234,14 @@ def install_from_enrollment(*, device_id, credential_reader, endpoint_origin, ca
             client = SupportHTTPS(endpoint_origin,paths.private/'ca.crt')
             host,tunnel = store.registration_keys()
             credential = credential_reader()
-            response,_ = bounded_request(lambda: client.request('register',credential,
-                dict(platform='linux_amd64',component_version=COMPONENT_VERSION,
-                     host_public_key=host,tunnel_public_key=tunnel)))
+            try:
+                response,_ = bounded_request(lambda: client.request('register',credential,
+                    dict(platform='linux_amd64',component_version=COMPONENT_VERSION,
+                         host_public_key=host,tunnel_public_key=tunnel)))
+            except SupportError as error:
+                if existing is not None and str(error) == REGISTRATION_CONFLICT:
+                    raise RetainedRegistrationConflict(REGISTRATION_CONFLICT) from None
+                raise
             config = validate_config(dict(device_id=response['device_id'],credential_id=response['credential_id'],
                 support_token=response['support_token'],origin=endpoint_origin,
                 environment='production' if endpoint_origin=='https://endpoint.sosnadmin.local' else 'staging'))

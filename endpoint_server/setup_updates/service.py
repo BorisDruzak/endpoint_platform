@@ -11,11 +11,11 @@ from sqlalchemy import select
 from endpoint_contracts.setup_updates import (
     ACTIVE_SETUP_PHASES, TERMINAL_SETUP_PHASES, PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS, QUALIFIED_SETUP_CLIENT_VERSIONS,
     INTERRUPTED_SOURCE_RECOVERY_OBSERVER_VERSIONS, LEGACY_SETUP_CLIENT_VERSION, SetupReleaseManifestV1,
-    SetupClientHelloV1, SetupInterruptedSourceV1, SetupProgressV1, validate_setup_transition,
+    SetupClientHelloV1, SetupInterruptedSourceV1, SetupObserverTlsDiagnosticV1, SetupProgressV1, validate_setup_transition,
 )
 from endpoint_contracts.update_safety import validate_public_update_prose
 from endpoint_server.audit.service import append_audit_event
-from endpoint_server.db.models import Device, DeviceInstance, DeviceSession, UpdateTarget
+from endpoint_server.db.models import AuditEvent, Device, DeviceInstance, DeviceSession, UpdateTarget
 from endpoint_server.db.instance_order import latest_instance_order
 from endpoint_server.updates.agent_routes import _artifact_path
 
@@ -130,6 +130,92 @@ async def setup_platform_unsupported(session, device_id):
     platform = await session.scalar(select(DeviceInstance.platform).where(DeviceInstance.device_id == device_id)
         .order_by(*latest_instance_order()).limit(1))
     return platform is not None and platform != 'windows_amd64'
+
+
+_SUPPORT_INSTALL_RESULT = 'setup_updates.support_install_result'
+_SUPPORT_INSTALL_FAILURE_DETAIL = 'setup_updates.support_install_failure_detail'
+_SUPPORT_RESULT_MAX_AGE = timedelta(days=30)
+_OBSERVER_TLS_ACTION = 'setup_updates.observer_tls'
+_OBSERVER_TLS_MAX_AGE = timedelta(minutes=30)
+
+
+async def latest_observer_tls(session, device_id, *, after=None, now=None):
+    now = now_utc(now)
+    entry = await session.scalar(select(AuditEvent).where(
+        AuditEvent.action == _OBSERVER_TLS_ACTION, AuditEvent.object_kind == 'device',
+        AuditEvent.object_identifier == str(device_id),
+        AuditEvent.created_at >= now - _OBSERVER_TLS_MAX_AGE,
+    ).order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc()).limit(1))
+    if entry is None:
+        return None
+    result = SetupObserverTlsDiagnosticV1.model_validate(entry.details)
+    if (now - result.observed_at > _OBSERVER_TLS_MAX_AGE or (after is not None
+            and min(result.observed_at, utc(entry.created_at)) <= utc(after))):
+        return None
+    return result
+
+
+async def record_observer_tls(session, device_id, result, *, request_id, now=None):
+    """Caller holds the authenticated Support row lock for this device."""
+    from endpoint_server.device_binding.service import consume_budget
+
+    now = now_utc(now)
+    if not -timedelta(minutes=1) <= now - result.observed_at <= _OBSERVER_TLS_MAX_AGE:
+        raise SetupConflict('Observer diagnostic timestamp is outside its reporting window')
+    previous = await latest_observer_tls(session, device_id, now=now)
+    if previous is not None and result.observed_at <= previous.observed_at:
+        return
+    await consume_budget(session, 'windows-setup-observer-tls:' + str(device_id),
+                         limit=12, window_seconds=3600, now=now)
+    await append_audit_event(session, actor_kind='agent', actor_identifier=str(device_id),
+        action=_OBSERVER_TLS_ACTION, object_kind='device', object_identifier=str(device_id),
+        request_id=request_id, details=result.model_dump(mode='json'), occurred_at=now)
+
+
+async def latest_support_install_result(session, device_id, *, now=None):
+    from endpoint_contracts.setup_updates import SetupSupportInstallResultV1
+
+    now = now_utc(now)
+    scope = (
+        AuditEvent.object_kind == 'device',
+        AuditEvent.object_identifier == str(device_id),
+        AuditEvent.created_at >= now - _SUPPORT_RESULT_MAX_AGE,
+    )
+    latest_ids = [
+        select(AuditEvent.id).where(AuditEvent.action == action, *scope)
+        .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc()).limit(1)
+        .correlate(None).scalar_subquery()
+        for action in (_SUPPORT_INSTALL_RESULT, _SUPPORT_INSTALL_FAILURE_DETAIL)
+    ]
+    details = await session.scalars(select(AuditEvent.details).where(AuditEvent.id.in_(latest_ids)))
+    results = (SetupSupportInstallResultV1.model_validate(detail) for detail in details)
+    return max((result for result in results if now - result.observed_at <= _SUPPORT_RESULT_MAX_AGE),
+               key=lambda result: result.observed_at, default=None)
+
+
+async def record_support_install_result(session, device_id, result, *, request_id, now=None):
+    from endpoint_server.device_binding.service import consume_budget
+    from endpoint_server.installation_lifecycle.service import removed
+
+    now = now_utc(now)
+    if not -timedelta(minutes=5) <= now - result.observed_at <= _SUPPORT_RESULT_MAX_AGE:
+        raise SetupConflict('Support Setup result timestamp is outside its reporting window')
+    await lock_device(session, device_id)
+    if await setup_platform_unsupported(session, device_id) or await removed(session, device_id):
+        raise SetupConflict('Support Setup result is unavailable for this source')
+    previous = await latest_support_install_result(session, device_id, now=now)
+    if previous is not None and result.observed_at <= previous.observed_at:
+        return
+    await consume_budget(session, 'windows-setup-support:' + str(device_id), limit=12, window_seconds=3600, now=now)
+    # Older providers validate the legacy audit action against their fixed schema.
+    details = result.model_dump(mode='json')
+    action = _SUPPORT_INSTALL_FAILURE_DETAIL
+    if details['error_code'] is None:
+        details.pop('error_code')
+        action = _SUPPORT_INSTALL_RESULT
+    await append_audit_event(session, actor_kind='agent', actor_identifier=str(device_id),
+        action=action, object_kind='device', object_identifier=str(device_id),
+        request_id=request_id, details=details, occurred_at=now)
 
 
 async def assign_setup(session, device_id, release_id, reason, *, actor, request_id, now=None, assignment_id=None):
@@ -289,6 +375,7 @@ async def require_restored_source(session, job, release, report, now):
     """Close a failed attempt only after independent source recovery evidence."""
     from endpoint_contracts.runtime_payload import version_tuple
     from endpoint_server.db.models import WindowsSetupRelease
+    from .policy import matches_windows_profile
     from .preparation import ACTIVE_PREPARATIONS
 
     proof, descriptor = report.proof, report.proof.source_recovery
@@ -298,6 +385,11 @@ async def require_restored_source(session, job, release, report, now):
         if (job.source_client_version not in {'1.0.11', '1.0.13', *PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS} or presence is None
                 or presence.client_version not in {job.source_client_version, *INTERRUPTED_SOURCE_RECOVERY_OBSERVER_VERSIONS}):
             raise SetupConflict('matching qualified source observer required')
+    elif job.source_client_version in PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS:
+        if (presence is None or presence.client_version != job.source_client_version
+                or job.source_msi_sha256 != proof.msi_sha256 or presence.foundation_msi_sha256 != proof.msi_sha256
+                or not matches_windows_profile(job, presence)):
+            raise SetupConflict('matching qualified source observer and Windows profile required')
     elif job.source_client_version not in {'1.0.7', '1.0.8'} or presence is None or presence.client_version != '1.0.8':
         raise SetupConflict('known native21 and fresh qualified source recovery required')
     if (job.status != 'recovery_required' or job.safe_code != 'native_exit_requires_recovery'

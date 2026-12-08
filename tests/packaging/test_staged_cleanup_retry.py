@@ -89,6 +89,69 @@ $script:steps -join ','
     assert ('INSTALLATION_RETRY_TASK_CONFLICT' in result.stdout) == (case == 'conflict')
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='actual Task Scheduler COM XML validation')
+@pytest.mark.parametrize('culture', ['en-US', 'th-TH', 'ar-SA'])
+def test_installation_retry_start_boundary_is_culture_independent(tmp_path, culture):
+    source = Path(__file__).resolve().parents[2] / 'packaging/windows/Install-EndpointAgentCanary.ps1'
+    script = tmp_path / 'retry-task-boundary.ps1'
+    script.write_text(r'''param($Source,$Culture)
+$ErrorActionPreference='Stop';$tokens=$null;$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($Source,[ref]$tokens,[ref]$errors)
+if($errors.Count){throw 'wrapper parse failure'}
+$registration=$ast.Find({param($n)
+ $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Register-InstallationEventRetry'
+},$true)
+$boundary=$registration.Find({param($n)
+ $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -ceq '$trigger.StartBoundary'
+},$true)
+if(!$boundary){throw 'retry task lacks a start boundary assignment'}
+
+# Operate on in-memory COM task definitions only. Never register or run a task.
+$scheduler=New-Object -ComObject Schedule.Service
+$scheduler.Connect()
+$definition=$scheduler.NewTask(0)
+$definition.Principal.UserId='SYSTEM'
+$definition.Principal.LogonType=5
+$definition.Principal.RunLevel=1
+$action=$definition.Actions.Create(0)
+$action.Path=Join-Path $PSHOME 'powershell.exe'
+$trigger=$definition.Triggers.Create(1)
+$trigger.Repetition.Interval='PT1M'
+$null=$definition.Triggers.Create(8)
+[Threading.Thread]::CurrentThread.CurrentCulture=[Globalization.CultureInfo]::GetCultureInfo($Culture)
+$before=[DateTimeOffset]::UtcNow
+Invoke-Expression $boundary.Extent.Text
+$after=[DateTimeOffset]::UtcNow
+
+[xml]$xml=$definition.XmlText
+$serialized=[string]$xml.Task.Triggers.TimeTrigger.StartBoundary
+$roundTrip=$scheduler.NewTask(0)
+$roundTrip.XmlText=$xml.OuterXml
+$timeTrigger=$roundTrip.Triggers.Item(1)
+$bootTrigger=$roundTrip.Triggers.Item(2)
+if($timeTrigger.StartBoundary -cne $serialized -or $timeTrigger.Repetition.Interval -cne 'PT1M' -or
+   $bootTrigger.Type -ne 8 -or !$bootTrigger.Enabled){throw 'unexpected retry task XML'}
+$invariant=[Globalization.CultureInfo]::InvariantCulture
+$actual=[DateTimeOffset]::ParseExact($serialized,'yyyy-MM-ddTHH:mm:sszzz',$invariant)
+# StartBoundary serializes whole seconds, so allow the fractional second to be truncated.
+if($actual -lt $before.AddSeconds(14) -or $actual -gt $after.AddSeconds(15)){
+ throw "incorrect retry boundary under ${Culture}: $serialized"
+}
+# In UTC the wrapper writes an explicit +00:00 offset. COM preserves it.
+$utcBoundary=$actual.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:sszzz',$invariant)
+$trigger.StartBoundary=$utcBoundary
+$roundTrip.XmlText=$definition.XmlText
+if(!$utcBoundary.EndsWith('+00:00') -or $roundTrip.Triggers.Item(1).StartBoundary -cne $utcBoundary){
+ throw 'retry task XML changed the explicit UTC offset'
+}
+''', encoding='utf-8')
+    result = subprocess.run(
+        ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(script), str(source), culture],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.skipif(os.name != 'nt', reason='actual PowerShell registration and security descriptor checks')
 @pytest.mark.parametrize('case', [
     'new', 'resume', 'wrong-owner', 'wrong-principal', 'wrong-action', 'foreign-write',
@@ -96,6 +159,10 @@ $script:steps -join ','
     'no-boot-trigger', 'create-race', 'normalized-dacl', 'missing-admin-rights', 'inherited-rights',
     'settled-absent', 'settled-prior-helper', 'settled-access-denied',
     'changed-before-update', 'unlocked-prior-helper',
+    'thai-prior-helper', 'thai-same-helper', 'thai-unlocked', 'thai-foreign',
+    'thai-changed-xml', 'thai-changed-acl', 'thai-before-release', 'nearby-prior-helper',
+    'unrelated-far-future',
+    'thai-ordinary-same', 'thai-ordinary-prior', 'ordinary-missing',
 ])
 def test_installation_retry_registration_preserves_other_scheduled_tasks(tmp_path, case):
     source = Path(__file__).resolve().parents[2] / 'packaging/windows/Install-EndpointAgentCanary.ps1'
@@ -181,16 +248,33 @@ function New-Definition {
 $existing=New-Definition
 $timed=$existing.Triggers.Create(1)
 $timed.Repetition.Interval='PT1M'
+$invariant=[Globalization.CultureInfo]::InvariantCulture
+$format='yyyy-MM-ddTHH:mm:sszzz'
+$timed.StartBoundary=[DateTimeOffset]::Now.AddDays(-1).ToString($format,$invariant)
+if($Case -clike 'thai-*'){
+ $timed.StartBoundary=[DateTimeOffset]::UtcNow.AddMinutes(-1).AddYears(543).ToString($format,$invariant)
+}
+if($Case -ceq 'thai-before-release'){
+ $timed.StartBoundary='2569-11-14T00:00:00+00:00'
+}
+if($Case -ceq 'nearby-prior-helper'){
+ $timed.StartBoundary=[DateTimeOffset]::Now.AddMinutes(5).ToString($format,$invariant)
+}
+if($Case -ceq 'unrelated-far-future'){
+ $timed.StartBoundary=[DateTimeOffset]::UtcNow.AddYears(544).ToString($format,$invariant)
+}
+$originalBoundary=$timed.StartBoundary
 $null=$existing.Triggers.Create($(if($Case -ceq 'no-boot-trigger'){9}else{8}))
 $action=$existing.Actions.Create(0)
 $action.Path=if($Case -ceq 'different-helper'){Join-Path $cache 'msi-other\endpoint-installer-host.exe'}
- elseif($Case -cin @('previous-helper','foreign-publisher','tampered-helper','settled-prior-helper','changed-before-update','unlocked-prior-helper')){$priorHelper}else{$helper}
+ elseif($Case -cin @('previous-helper','foreign-publisher','tampered-helper','settled-prior-helper','changed-before-update','unlocked-prior-helper','thai-prior-helper','nearby-prior-helper','thai-ordinary-prior')){$priorHelper}else{$helper}
+$originalHelper=$action.Path
 $action.Arguments=if($Case -ceq 'wrong-action'){'--setup'}else{$mode}
 $action.WorkingDirectory=$prior
 if($Case -ceq 'wrong-principal'){$existing.Principal.UserId='S-1-5-19'}
 $owner=if($Case -ceq 'wrong-owner'){'LS'}else{'BA'}
 $sddl="O:${owner}G:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"
-if($Case -ceq 'foreign-write'){$sddl+='(A;;FA;;;BU)'}
+if($Case -cin @('foreign-write','thai-foreign')){$sddl+='(A;;FA;;;BU)'}
 if($Case -ceq 'missing-system'){$sddl="O:${owner}G:BAD:P(A;;FA;;;BA)"}
 if($Case -cin @('normalized-dacl','previous-helper','settled-prior-helper')){$sddl='O:BAG:BAD:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;SY)'}
 if($Case -ceq 'missing-admin-rights'){$sddl=$sddl.Replace('(A;;FA;;;BA)','(A;;FR;;;BA)')}
@@ -198,12 +282,13 @@ if($Case -ceq 'inherited-rights'){$sddl=$sddl.Replace('(A;;FA;;;BA)','(A;ID;FA;;
 $task=[pscustomobject]@{Path=('\'+$name);Definition=$existing;Enabled=$true;Sddl=$sddl;Xml='<retry-task/>'}
 $task|Add-Member ScriptProperty Actions {$this.Definition.Actions.Items}
 $task|Add-Member ScriptMethod GetSecurityDescriptor {$this.Sddl}
-$folder=[pscustomobject]@{Task=$task;Reads=0;Present=$Case -cnotin @('new','create-race','settled-absent')}
+$folder=[pscustomobject]@{Task=$task;Reads=0;Present=$Case -cnotin @('new','create-race','settled-absent','ordinary-missing')}
 $folder|Add-Member ScriptMethod GetTask {
  $this.Reads++
  if($Case -ceq 'settled-access-denied'){throw [UnauthorizedAccessException]::new()}
  if(!$this.Present){throw [IO.FileNotFoundException]::new()}
- if($Case -ceq 'changed-before-update' -and $this.Reads -gt 1){$this.Task.Xml='<different-task/>'}
+ if($Case -cin @('changed-before-update','thai-changed-xml') -and $this.Reads -gt 1){$this.Task.Xml='<different-task/>'}
+ if($Case -ceq 'thai-changed-acl' -and $this.Reads -gt 1){$this.Task.Sddl+='(A;;FA;;;BU)'}
  $this.Task
 }
 $folder|Add-Member ScriptMethod RegisterTaskDefinition {
@@ -222,21 +307,36 @@ function New-Object { $scheduler }
 $hash=(Get-FileHash -LiteralPath $helper).Hash.ToLowerInvariant()
 $failure=$null
 try {
- Register-InstallationEventRetry @{HelperPath=$helper;HelperHash=$hash;LaunchDirectory=$launch} `
-   -ExistingOnly:($Case -clike 'settled-*') -AllowHandover:($Case -cne 'unlocked-prior-helper')
+ $ordinary=$Case -clike '*ordinary-*'
+ $incumbent=Register-InstallationEventRetry @{HelperPath=$helper;HelperHash=$hash;LaunchDirectory=$launch} `
+   -ExistingOnly:($ordinary -or $Case -clike 'settled-*') -RepairExistingTimer:$ordinary `
+   -AllowHandover:(!$ordinary -and $Case -cnotin @('unlocked-prior-helper','thai-unlocked'))
 }
 catch {$failure=$_}
-$expected=if($Case -cin @('new','create-race')){'2'}elseif($Case -cin @('previous-helper','settled-prior-helper')){'4'}else{''}
+$handoverCases=@('previous-helper','settled-prior-helper','thai-prior-helper','nearby-prior-helper')
+$repairCases=@('thai-prior-helper','thai-same-helper','thai-ordinary-same','thai-ordinary-prior')
+$expected=if($Case -cin @('new','create-race')){'2'}elseif($Case -cin ($handoverCases+$repairCases)){'4'}else{''}
 if(($script:registrations -join ',') -cne $expected){throw "unexpected Scheduler creation flags: $script:registrations"}
-if(($null -ne $failure) -ne ($Case -cnotin @('new','resume','previous-helper','normalized-dacl','settled-absent','settled-prior-helper','unlocked-prior-helper'))){throw "unexpected Scheduler ownership result: $Case : $failure"}
+if(($null -ne $failure) -ne ($Case -cnotin (@('new','resume','normalized-dacl','settled-absent','unlocked-prior-helper','thai-unlocked','thai-before-release','unrelated-far-future','ordinary-missing')+$handoverCases+$repairCases))){throw "unexpected Scheduler ownership result: $Case : $failure"}
+if($ordinary -and $incumbent -cne ($Case -cne 'ordinary-missing')){throw 'incorrect incumbent status'}
 if($Case -ceq 'new' -and ($task.Definition.Actions.Item(1).Arguments -cne $mode -or $task.Definition.Triggers.Item(2).Type -ne 8)){
  throw 'registered task may not resume notification only after reboot'
 }
-if($Case -cin @('previous-helper','settled-prior-helper') -and $task.Definition.Actions.Item(1).Path -cne $helper){
+if($Case -cin $handoverCases -and ($task.Definition.Actions.Item(1).Path -cne $helper -or $task.Definition.Actions.Item(1).WorkingDirectory -cne $launch)){
  throw 'handed-over task still runs the previous sender'
 }
-if($Case -cin @('new','previous-helper','settled-prior-helper') -and $task.Definition.Settings.ExecutionTimeLimit -cne 'PT5M'){
+if($Case -cin (@('new')+$handoverCases) -and $task.Definition.Settings.ExecutionTimeLimit -cne 'PT5M'){
  throw 'retry task cannot complete bounded Support activation'
+}
+$boundaryAfter=$task.Definition.Triggers.Item(1).StartBoundary
+if($Case -cin $repairCases){
+ $repaired=[DateTimeOffset]::ParseExact($boundaryAfter,$format,$invariant)
+ $now=[DateTimeOffset]::UtcNow
+ if($repaired -lt $now -or $repaired -gt $now.AddSeconds(15)){throw 'retry boundary was not restored to near-term'}
+ if($Case -cnotin $handoverCases -and ($task.Definition.Actions.Item(1).WorkingDirectory -cne $prior -or
+    $task.Definition.Actions.Item(1).Path -cne $originalHelper)){throw 'timing-only update changed the action'}
+}elseif($Case -cne 'new' -and $boundaryAfter -cne $originalBoundary){
+ throw 'existing retry boundary unexpectedly changed'
 }
 'passed'
 ''', encoding='utf-8')
@@ -246,6 +346,64 @@ if($Case -cin @('new','previous-helper','settled-prior-helper') -and $task.Defin
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == 'passed'
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='actual Windows scheduled task settings')
+@pytest.mark.parametrize('case', [
+    'incumbent-drained', 'missing-pending', 'missing-delivered', 'precheck-transient', 'foreign-task',
+])
+def test_same_msi_repair_checks_existing_retry_under_native_mutex(tmp_path, case):
+    source = Path(__file__).resolve().parents[2] / 'packaging/windows/Install-EndpointAgentCanary.ps1'
+    script = tmp_path / 'repair-notification-finally.ps1'
+    script.write_text(r'''param($Source,$Case)
+$ErrorActionPreference='Stop';$tokens=$null;$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($Source,[ref]$tokens,[ref]$errors)
+$node=$ast.Find({param($n)
+ $n -is [Management.Automation.Language.TryStatementAst] -and $null -ne $n.Finally -and
+ $n.Finally.Extent.Text.Contains('$updateMutex.ReleaseMutex()') -and
+ $n.Finally.Extent.Text.Contains('Invoke-InstallationNotification')
+},$true)
+if($errors.Count -or !$node){throw 'wrapper parse failure'}
+$script:steps=@()
+$updateMutex=[pscustomobject]@{}
+$updateMutex|Add-Member ScriptMethod ReleaseMutex {$script:steps+='released'}
+$updateMutex|Add-Member ScriptMethod Dispose {}
+$transactionOwned=$true
+$installationNotificationRetry=$true
+$installationNotification=@{HelperPath='retained signed helper';HelperHash='bound hash';LaunchDirectory='private launch'}
+function Register-InstallationEventRetry {
+ param($Bridge,[switch]$ExistingOnly,[switch]$RepairExistingTimer)
+ if($RepairExistingTimer){
+  if(!$ExistingOnly -or $script:steps.Count){throw 'incumbent repair escaped native mutex'}
+  $script:steps+='precheck'
+  if($Case -ceq 'precheck-transient'){throw 'scheduler unavailable'}
+  if($Case -ceq 'foreign-task'){throw 'INSTALLATION_RETRY_TASK_CONFLICT'}
+  return ($Case -ceq 'incumbent-drained')
+ }
+ if($ExistingOnly -or $script:steps[-1] -cne 'foreground'){throw 'fallback was not create-only after the send'}
+ $script:steps+='fallback'
+ if($Case -ceq 'foreign-task'){throw 'INSTALLATION_RETRY_TASK_CONFLICT'}
+}
+function Invoke-InstallationNotification {
+ param($HelperPath,$HelperHash,$LaunchDirectory)
+ if($script:steps[-1] -cne 'released'){throw 'network called under native mutex'}
+ $script:steps+='foreground'
+ # When an incumbent drains between the foreground outcome and fallback,
+ # that stale outcome must not create a second task.
+ return $(if($Case -ceq 'missing-delivered'){'delivered'}else{'pending'})
+}
+$body=$node.Finally.Extent.Text
+Invoke-Expression $body.Substring(1,$body.Length-2)
+$expected='precheck,released,foreground'
+if($Case -cin @('missing-pending','precheck-transient','foreign-task')){$expected+=',fallback'}
+if(($script:steps -join ',') -cne $expected){throw "wrong notification action order: $script:steps"}
+''', encoding='utf-8')
+    result = subprocess.run(
+        ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(script), str(source), case],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    assert ('INSTALLATION_NOTIFICATION_RETRY_PENDING' in result.stdout) == (case == 'foreign-task')
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='actual Windows scheduled task settings')

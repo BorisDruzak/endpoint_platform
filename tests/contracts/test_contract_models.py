@@ -274,6 +274,17 @@ def test_agent_update_acknowledgement_accepts_only_nonterminal_progress() -> Non
         )
 
 
+def test_agent_update_acknowledgement_bounds_waiting_reasons_and_stage() -> None:
+    base = {"schema_version": "agent_update_ack_v1", "status": "requested"}
+    assert AgentUpdateAcknowledgementV1.model_validate({**base, "waiting_reason": "disk_insufficient"}).waiting_reason == "disk_insufficient"
+    assert AgentUpdateAcknowledgementV1.model_validate({**base, "status": "scheduled", "waiting_reason": "core_stop_unverified"}).waiting_reason == "core_stop_unverified"
+    assert "waiting_reason" not in AgentUpdateAcknowledgementV1.model_validate(base).model_fields_set
+    assert "waiting_reason" in AgentUpdateAcknowledgementV1.model_validate({**base, "waiting_reason": None}).model_fields_set
+    for reason in ("arbitrary output", "core_stop_unverified"):
+        with pytest.raises(ValidationError):
+            AgentUpdateAcknowledgementV1.model_validate({**base, "waiting_reason": reason})
+
+
 def test_agent_update_report_excludes_raw_diagnostics() -> None:
     """Reject traceback/log fields so opaque diagnostics cannot reach storage."""
     with pytest.raises(ValidationError):

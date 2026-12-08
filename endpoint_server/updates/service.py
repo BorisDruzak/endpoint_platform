@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,16 +32,20 @@ from endpoint_server.audit.service import append_audit_event
 from endpoint_server.db.models import (
     Device,
     AuditEvent,
+    DeviceCredential,
     DeviceInstance,
     UpdateBuild,
     UpdateReport,
     UpdateRollout,
     UpdateTarget,
 )
+from endpoint_server.enrollment.linux_models import LinuxEnrollmentBinding
 
 from .errors import (
+    RolloutBlocker,
     UpdateConflict,
     UpdateNotFound,
+    UpdateRolloutBlocked,
     UpdateStateError,
     UpdateValidationError,
 )
@@ -214,6 +218,7 @@ async def cancel_paused_singleton_rollout(
         raise _cancellation_conflict()
     response = _cancellation_response(body, occurred_at)
     target.status = "cancelled"
+    target.waiting_reason = None
     target.terminal_at = target.updated_at = occurred_at
     rollout.status = "cancelled"
     rollout.cancelled_at = occurred_at
@@ -306,10 +311,9 @@ def _acknowledgement(
     value: AgentUpdateAcknowledgementV1 | Mapping[str, object],
 ) -> AgentUpdateAcknowledgementV1:
     try:
-        return (
-            value
-            if isinstance(value, AgentUpdateAcknowledgementV1)
-            else AgentUpdateAcknowledgementV1.model_validate(value)
+        return AgentUpdateAcknowledgementV1.model_validate(
+            value.model_dump(exclude_unset=True)
+            if isinstance(value, AgentUpdateAcknowledgementV1) else value
         )
     except ValidationError as error:
         raise UpdateValidationError("invalid update acknowledgement") from error
@@ -548,20 +552,100 @@ async def _lock_assignable_devices(
         raise UpdateConflict("one or more devices already have an active full Setup update")
 
 
-async def _require_completed_canary(session: AsyncSession, build_id: UUID) -> None:
+async def _require_successful_canary(session: AsyncSession, build_id: UUID) -> None:
+    # Callers hold the build lock, which also serializes target reports and new waves.
     canary = await session.scalar(
         select(UpdateRollout)
         .where(
             UpdateRollout.build_id == build_id,
             UpdateRollout.mode == "canary",
-            UpdateRollout.status == "completed",
+            UpdateRollout.started_at.is_not(None),
         )
-        .order_by(UpdateRollout.completed_at.desc(), UpdateRollout.id)
+        .order_by(UpdateRollout.started_at.desc(), UpdateRollout.created_at.desc(), UpdateRollout.id.desc())
         .limit(1)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
-    if canary is None:
-        raise UpdateStateError("bulk rollout requires a completed canary")
+    if canary is None or canary.status != "completed":
+        raise UpdateRolloutBlocked(RolloutBlocker.CANARY_NOT_SUCCESSFUL)
+    statuses = await session.scalars(select(UpdateTarget.status).where(UpdateTarget.rollout_id == canary.id))
+    if set(statuses) != {"applied"}:
+        raise UpdateRolloutBlocked(RolloutBlocker.CANARY_NOT_SUCCESSFUL)
+
+
+def _foundation_blocker(minimum: str | None, reported: str | None) -> RolloutBlocker | None:
+    if minimum is None:
+        return None
+    try:
+        reported_version = _SEMANTIC_VERSION.validate_python(reported)
+        minimum_version = _SEMANTIC_VERSION.validate_python(minimum)
+    except ValidationError:
+        return RolloutBlocker.FOUNDATION_UNKNOWN
+    if _compare_semver(reported_version, minimum_version) < 0:
+        return RolloutBlocker.FOUNDATION_TOO_OLD
+    return None
+
+
+async def _require_compatible_channel(
+    session: AsyncSession, build: UpdateBuild, device_ids: Sequence[UUID]
+) -> None:
+    if build.platform != "linux_amd64" or build.channel == "canary":
+        return
+    # This binding is issued only for a consumed native ALT RPM enrollment.
+    # The Linux WSS platform alone does not distinguish ALT from DEB installs.
+    native_credential = await session.scalar(
+        select(LinuxEnrollmentBinding.id)
+        .join(DeviceCredential, DeviceCredential.id == LinuxEnrollmentBinding.credential_id)
+        .where(DeviceCredential.device_id.in_(device_ids), DeviceCredential.revoked_at.is_(None))
+        .limit(1)
+    )
+    if native_credential is not None:
+        raise UpdateRolloutBlocked(RolloutBlocker.ALT_REQUIRES_CANARY_CHANNEL)
+
+
+async def _require_eligible_targets(
+    session: AsyncSession, build: UpdateBuild, mode: str, device_ids: Sequence[UUID]
+) -> None:
+    # Match the recommendation's latest-instance order, including incomplete reports.
+    ranked = (
+        select(
+            DeviceInstance.device_id,
+            DeviceInstance.agent_version,
+            DeviceInstance.launcher_version,
+            DeviceInstance.platform,
+            func.row_number().over(
+                partition_by=DeviceInstance.device_id, order_by=latest_instance_order(),
+            ).label("position"),
+        )
+        .where(DeviceInstance.device_id.in_(device_ids))
+        .subquery()
+    )
+    rows = (await session.execute(select(
+        ranked.c.device_id, ranked.c.agent_version, ranked.c.launcher_version, ranked.c.platform,
+    ).where(ranked.c.position == 1))).all()
+    latest = {row.device_id: row for row in rows}
+    for device_id in device_ids:
+        instance = latest.get(device_id)
+        if instance is not None and instance.platform is not None and instance.platform != build.platform:
+            raise UpdateRolloutBlocked(RolloutBlocker.PLATFORM_MISMATCH)
+        launcher = instance.launcher_version if instance is not None else None
+        blocker = _foundation_blocker(build.minimum_launcher_version, launcher)
+        if blocker is not None:
+            raise UpdateRolloutBlocked(blocker)
+        if instance is None:
+            # Legacy, ungated installs may receive their assignment on their first connection.
+            continue
+        try:
+            installed = _SEMANTIC_VERSION.validate_python(instance.agent_version)
+        except ValidationError as error:
+            raise UpdateRolloutBlocked(RolloutBlocker.VERSION_UNKNOWN) from error
+        comparison = _compare_semver(build.version, installed)
+        if comparison == 0:
+            raise UpdateRolloutBlocked(RolloutBlocker.VERSION_ALREADY_INSTALLED)
+        if mode == "rollback" and comparison > 0:
+            raise UpdateRolloutBlocked(RolloutBlocker.ROLLBACK_REQUIRES_OLDER_BUILD)
+        if mode != "rollback" and comparison < 0:
+            raise UpdateRolloutBlocked(RolloutBlocker.REQUIRES_NEWER_BUILD)
 
 
 async def _create_active_rollout(
@@ -576,6 +660,8 @@ async def _create_active_rollout(
     now: datetime,
 ) -> UpdateRollout:
     await _lock_assignable_devices(session, device_ids)
+    await _require_compatible_channel(session, build, device_ids)
+    await _require_eligible_targets(session, build, mode, device_ids)
     rollout = UpdateRollout(
         id=uuid4(),
         rollout_identifier=f"ur_{uuid4().hex}",
@@ -666,7 +752,7 @@ async def create_rollout(
         reason,
     )
     if mode == "bulk":
-        await _require_completed_canary(session, build.id)
+        await _require_successful_canary(session, build.id)
     return await _create_active_rollout(
         session,
         build,
@@ -978,12 +1064,7 @@ async def recommendation_for_device(
             .order_by(*latest_instance_order())
             .limit(1)
         )
-        try:
-            reported = _SEMANTIC_VERSION.validate_python(launcher_version)
-            minimum = _SEMANTIC_VERSION.validate_python(build.minimum_launcher_version)
-        except ValidationError:
-            return None
-        if _compare_semver(reported, minimum) < 0:
+        if _foundation_blocker(build.minimum_launcher_version, launcher_version) is not None:
             return None
     return AgentUpdateRecommendationV1(
         schema_version="agent_update_recommendation_v1",
@@ -1044,6 +1125,14 @@ async def _locked_target_context(
     return target, rollout, build
 
 
+def _advance_acknowledgement(target: UpdateTarget, status: str, occurred_at: datetime) -> None:
+    target.status = status
+    if status == "requested":
+        target.requested_at = occurred_at
+    else:
+        target.scheduled_at = occurred_at
+
+
 async def record_ack(
     session: AsyncSession,
     *,
@@ -1067,31 +1156,38 @@ async def record_ack(
         raise UpdateStateError("update rollout is not active")
     desired = validated.status
     if desired == "requested":
-        if target.status in {"requested", "scheduled"}:
-            return target
-        if target.status != "assigned":
-            raise UpdateStateError("update target cannot acknowledge requested")
-    elif desired == "scheduled":
         if target.status == "scheduled":
             return target
-        if target.status != "requested":
-            raise UpdateStateError("requested acknowledgement must precede scheduled")
+        if target.status not in {"assigned", "requested"}:
+            raise UpdateStateError("update target cannot acknowledge requested")
+    elif target.status not in {"requested", "scheduled"}:
+        raise UpdateStateError("requested acknowledgement must precede scheduled")
+
+    progressed = target.status != desired
+    reason = target.waiting_reason
+    if progressed or "waiting_reason" in validated.model_fields_set:
+        reason = validated.waiting_reason
+    reason_changed = reason != target.waiting_reason
+    if not progressed and not reason_changed:
+        return target
+
     occurred_at = _timestamp(now)
-    target.status = desired
+    if progressed:
+        _advance_acknowledgement(target, desired, occurred_at)
+    target.waiting_reason = reason
     target.updated_at = occurred_at
-    if desired == "requested":
-        target.requested_at = occurred_at
-    else:
-        target.scheduled_at = occurred_at
+    details: dict[str, object] = {"status": desired}
+    if reason_changed:
+        details["waiting_reason"] = reason
     await append_audit_event(
         session,
         actor_kind="agent",
         actor_identifier=str(target.device_id),
-        action="updates.target_acknowledged",
+        action="updates.target_acknowledged" if progressed else "updates.target_waiting_changed",
         object_kind="update_target",
         object_identifier=str(target.id),
         request_id=_request_id(request_id),
-        details={"status": desired},
+        details=details,
         occurred_at=occurred_at,
     )
     await session.flush()
@@ -1159,6 +1255,7 @@ async def record_report(
     )
     session.add(record)
     target.status = validated.status
+    target.waiting_reason = None
     target.terminal_at = occurred_at
     target.updated_at = occurred_at
     await append_audit_event(

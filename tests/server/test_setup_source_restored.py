@@ -55,6 +55,48 @@ async def test_restored_source_settles_original_failed_native21_without_qualifyi
     await record_progress(db, r.job.device_id, r.job.id, r.report, now=r.when + timedelta(hours=1))
 
 
+@pytest.mark.parametrize('fault', [None, 'observer', 'assigned_msi', 'reported_msi', 'build', 'edition'])
+async def test_profiled_observer_settles_known_native21_only_with_its_source_profile(db, source_restored, fault):
+    r = source_restored
+    r.catalog.version = '3.2.290-setup.8'
+    r.catalog.agent_version = '3.2.290'
+    r.job.source_core_version = r.job.source_foundation_version = '3.2.290'
+    r.presence.core_version = r.presence.foundation_version = '3.2.290'
+    r.instance.agent_version = r.instance.launcher_version = '3.2.290'
+    r.job.source_client_version = r.presence.client_version = '1.0.16'
+    r.job.windows_edition = r.presence.windows_edition = 'EnterpriseSEval'
+    r.job.windows_build = r.presence.windows_build = '26100.9457'
+    r.job.source_msi_sha256 = r.presence.foundation_msi_sha256 = r.catalog.msi_sha256
+    r.release.version = '3.2.315'
+    raw = r.report.model_dump()
+    raw['proof'].update(foundation_version='3.2.290', core_version='3.2.290')
+    raw['proof']['source_recovery']['target_version'] = r.release.version
+
+    if fault == 'observer':
+        r.presence.client_version = '1.0.18'
+    elif fault == 'assigned_msi':
+        r.job.source_msi_sha256 = None
+    elif fault == 'reported_msi':
+        r.presence.foundation_msi_sha256 = 'f' * 64
+    elif fault == 'build':
+        r.presence.windows_build = '26100.9974'
+    elif fault == 'edition':
+        r.presence.windows_edition = 'EnterpriseS'
+    await db.flush()
+
+    if fault is not None:
+        with pytest.raises(SetupConflict, match='matching qualified source observer and Windows profile required'):
+            await record_progress(db, r.job.device_id, r.job.id, raw, now=r.when)
+        assert r.job.status == 'recovery_required'
+        assert r.job.finished_at is None
+    else:
+        await record_progress(db, r.job.device_id, r.job.id, raw, now=r.when)
+        assert r.job.status == 'failed'
+        assert r.job.finished_at == r.when
+        assert r.job.safe_code == 'native_failed_source_restored'
+        assert r.job.last_report['proof']['exit_code'] == 21
+
+
 @pytest.mark.parametrize('fault', ['unknown_hold', 'old_observer', 'stale_observer', 'source_version',
     'catalog_digest', 'catalog_source', 'catalog_unsigned', 'catalog_retired', 'product',
     'target_digest', 'target_setup', 'target_source', 'target_version', 'stale_sensor',

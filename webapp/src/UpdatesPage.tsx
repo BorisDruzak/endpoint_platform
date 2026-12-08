@@ -38,6 +38,10 @@ const statuses: Record<string, string> = {
 const modes: Record<string, string> = { canary: 'Канареечное', bulk: 'Массовое', rollback: 'Откат' }
 const platforms: Record<string, string> = { windows_amd64: 'Windows', linux_amd64: 'Linux' }
 const connections = { online: 'В сети', offline: 'Нет свежей связи', unobserved: 'Связь ещё не наблюдалась' }
+const waitingReasons = {
+  core_stop_unverified: 'Остановка Core не подтверждена',
+  disk_insufficient: 'Недостаточно места на диске',
+}
 
 function assignmentAge(seconds: number) {
   if (seconds >= 86400) return `${Math.floor(seconds / 86400)} дн.`
@@ -67,10 +71,12 @@ function TargetAssignment({ target }: { target: Target }) {
 }
 
 export function UpdateTimeline({ target }: { target: UpdateObservability }) {
+  const waitingReason = target.waiting_reason ? waitingReasons[target.waiting_reason] : null
   return <dl className="simple-facts" aria-label="Этапы обновления">
     <dt>Назначено</dt><dd>{dateText(target.assigned_at)}</dd>
     <dt>Запрошено</dt><dd>{dateText(target.requested_at)}</dd>
     <dt>Запланировано</dt><dd>{dateText(target.scheduled_at)}</dd>
+    {waitingReason ? <><dt>Причина ожидания</dt><dd>{waitingReason}</dd></> : null}
     <dt>Изменено</dt><dd>{dateText(target.updated_at)}</dd>
     <dt>Завершено</dt><dd>{dateText(target.terminal_at)}</dd>
     <dt>Последний отчёт</dt><dd>{target.report_status ? statuses[target.report_status] ?? target.report_status : '—'} · {target.reported_version ?? '—'}</dd>

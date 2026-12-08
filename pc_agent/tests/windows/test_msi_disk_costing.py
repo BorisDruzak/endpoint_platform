@@ -124,7 +124,8 @@ def test_exact_recovery_inventory_counts_missing_or_larger_files(
         costing._recovery_rollback_allocations(native, tmp_path / "exact.msi", context)
 
 
-def test_restricted_native_session_has_exact_flags_actions_and_no_fallback(monkeypatch):
+@pytest.mark.parametrize("failure", [None, "open", "FileCost", "body", "close"])
+def test_restricted_native_session_has_exact_flags_actions_and_no_fallback(monkeypatch, failure):
     from types import SimpleNamespace
 
     costing = importlib.import_module("pc_agent.platform.windows.msi_disk_costing")
@@ -143,31 +144,54 @@ def test_restricted_native_session_has_exact_flags_actions_and_no_fallback(monke
         raising=False,
     )
     native = costing._NativeMsi.__new__(costing._NativeMsi)
+    previous_ui = 0x43
 
     def api(name, _args, *_):
         def run(*args):
+            if name == "MsiSetInternalUI":
+                calls.append(("ui", *args))
+                return previous_ui
             if name == "MsiOpenPackageExW":
                 calls.append(("open", args[1]))
+                if failure == "open":
+                    return 1603
                 args[2]._obj.value = 5
             elif name == "MsiDoActionW":
                 calls.append(("action", args[1]))
+                if failure == args[1]:
+                    return 1603
             else:
                 calls.append(("close", args[0]))
+                if failure == "close":
+                    raise RuntimeError("close")
             return 0
 
         return run
 
     native.api = api
-    with native.session(Path("exact.msi")) as handle:
-        assert handle == 5
-    assert calls == [
-        ("open", 1),
-        ("action", "CostInitialize"),
-        ("action", "FileCost"),
-        ("action", "CostFinalize"),
-        ("close", 5),
-        ("uninitialize",),
-    ]
+
+    def cost_package():
+        with native.session(Path("exact.msi")) as handle:
+            assert handle == 5
+            if failure == "body":
+                raise RuntimeError("body")
+
+    if failure is None:
+        cost_package()
+    elif failure in {"open", "FileCost"}:
+        with pytest.raises(costing.MsiCostError):
+            cost_package()
+    else:
+        with pytest.raises(RuntimeError, match=failure):
+            cost_package()
+
+    expected = [("ui", 2, None), ("open", 1)]
+    if failure != "open":
+        expected += [("action", "CostInitialize"), ("action", "FileCost")]
+        if failure != "FileCost":
+            expected += [("action", "CostFinalize")]
+        expected += [("close", 5)]
+    assert calls == [*expected, ("ui", previous_ui, None), ("uninitialize",)]
 
 
 def test_authorized_product_never_hides_unrelated_cache_failure(tmp_path):

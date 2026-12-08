@@ -1,7 +1,7 @@
 """Validate historical Support activation using externally supplied Windows FoD."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 import re
 
@@ -23,6 +23,71 @@ _AUDIT_FIELDS = {
     'component_version', 'historical_servicing', 'dependency_source', 'operation_id',
     'boot_id', 'recorded_at',
 }
+
+_LOG_TIME = r'(?P<time>[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})'
+_DISM_SERVER_ADD = re.compile(
+    _LOG_TIME + r', Info +DISM +API: PID=[0-9]+ TID=[0-9]+ Input parameters: Session: [0-9]+, '
+    r'Feature: OpenSSH\.Server~~~~0\.0\.1\.0, [^\r\n]* - DismAddCapabilityInternal')
+_SESSION = r'(?P<session>[0-9]+_[0-9]+)'
+_CBS_FORMAT = _LOG_TIME + r', Info +CBS +'
+_CBS_PROOF = {
+    'start': re.compile(_CBS_FORMAT + r'Session: ' + _SESSION +
+                        r' initialized by client DISM Package Manager Provider'),
+    'package': re.compile(_CBS_FORMAT + r'Exec: Processing started\.  Client: DISM Package Manager Provider, Session: '
+                          + _SESSION + r', Package: OpenSSH-Server-Package~31bf3856ad364e35~amd64~~[0-9.]+, '
+                          r'Identifier: OpenSSH-Server-Package'),
+    'capability': re.compile(_CBS_FORMAT + r'Reporting capability session finalize status: (?P<status>[^,]+), '
+                             r'client id: DISM Package Manager Provider, reboot count: (?P<reboots>[0-9]+), '
+                             r'capabilities: OpenSSH\.Server~~1\.0, state: (?P<state>[^,]+), ID: ' + _SESSION
+                             + r', RetryID: \(null\), retryStatus: 0, torn state reservicing: 0x0, download source: [0-9]+'),
+    'end': re.compile(_CBS_FORMAT + r'Session: ' + _SESSION +
+                      r' finalized\. Reboot required: (?P<reboot>[^,]+), RepairNeeded: (?P<repair>[^ ]+) '
+                      r'\[HRESULT = (?P<result>[^\]]+)\]'),
+}
+
+
+def verify_legacy_cbs(cbs_lines, dism_lines, receipt_created: datetime) -> str:
+    """Correlate the older receipt's creation with one completed CBS Server FoD session."""
+    failure = 'support_legacy_cbs_unverified'
+    receipt_created = receipt_created.replace(microsecond=0)
+    starts = []
+    for line in dism_lines:
+        match = _DISM_SERVER_ADD.fullmatch(line.rstrip('\r\n'))
+        if match:
+            timestamp = datetime.fromisoformat(match['time'])
+            if receipt_created <= timestamp <= receipt_created + timedelta(minutes=1):
+                starts.append(timestamp)
+                if len(starts) > 1:
+                    raise ValueError(failure)
+    if not starts:
+        raise ValueError(failure)
+    started, = starts
+    evidence = {step: {} for step in _CBS_PROOF}
+    for line in cbs_lines:
+        if ', Info ' not in line or 'CBS ' not in line:
+            continue
+        for step, pattern in _CBS_PROOF.items():
+            match = pattern.fullmatch(line.rstrip('\r\n'))
+            if match:
+                timestamp = datetime.fromisoformat(match['time'])
+                if started - timedelta(seconds=5) <= timestamp <= started + timedelta(hours=2):
+                    evidence[step].setdefault(match['session'], []).append((timestamp, match.groupdict()))
+                break
+
+    candidates = [session for session, entries in evidence['package'].items()
+                  if any(abs(timestamp - started) <= timedelta(seconds=5) for timestamp, _ in entries)]
+    if len(candidates) != 1:
+        raise ValueError(failure)
+    session, = candidates
+    if any(len(step.get(session, ())) != 1 for step in evidence.values()):
+        raise ValueError(failure)
+    (begin, _), (package, _), (capability, installed), (end, result) = (
+        entries[session][0] for entries in evidence.values())
+    if (abs(begin - started) > timedelta(seconds=5) or not begin <= package < capability <= end
+            or (installed['status'], installed['reboots'], installed['state']) != ('0x0', '0', 'Installed')
+            or (result['reboot'], result['repair'], result['result']) != ('no', 'no', '0x00000000 - S_OK')):
+        raise ValueError(failure)
+    return session
 
 
 def host_state(*, require_idle=True):

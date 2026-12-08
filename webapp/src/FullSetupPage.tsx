@@ -32,7 +32,32 @@ type Job = WindowsProfile & {
   source_msi_sha256?: string | null
   last_report?: { phase?: string; proof?: { exit_code?: number | null; soak?: Soak | null } | null } | null
 }
-type State = { client: Client | null; data: Job[] }
+type State = {
+  client: Client | null
+  data: Job[]
+  support_setup?: { installed: boolean; error_code?: string | null; reason: string | null; observed_at: string } | null
+  observer_tls?: { client_version: string; safe_code: string; observed_at: string } | null
+}
+const observerTlsReasons: Record<string, string> = {
+  default_os_tls_required: 'Setup Observer не смог включить штатную проверку TLS Windows.',
+  endpoint_tls_trust_failed: 'Setup Observer не подтвердил сертификат сервера.',
+  endpoint_tls_handshake_failed: 'Setup Observer не смог согласовать защищённое соединение с сервером.',
+}
+const supportServicingReasons: Record<string, string> = {
+  worker_lock_missing: 'Отсутствует блокировка прежнего процесса обслуживания OpenSSH.',
+  worker_lock_held: 'Блокировка процесса обслуживания OpenSSH ещё удерживается.',
+  worker_completion_missing: 'Отсутствует квитанция завершения обслуживания OpenSSH.',
+  servicing_host_not_settled: 'Текущее состояние обслуживания Windows или границы доступа OpenSSH требует проверки.',
+  servicing_boot_unverified: 'Не удалось подтвердить загрузку Windows после обслуживания OpenSSH.',
+  servicing_reboot_not_observed: 'После прерванного обслуживания OpenSSH более поздняя загрузка Windows не подтверждена.',
+  servicing_capabilities_unexpected: 'Состояние компонентов OpenSSH не допускает штатное восстановление.',
+}
+const supportSetupErrors: Record<string, string> = {
+  support_dependency_recovery_required: 'Для Support требуется восстановление OpenSSH.',
+  support_dependency_reboot_required: 'Для установки Support требуется перезагрузка Windows.',
+  support_registration_conflict: 'Обнаружен конфликт при регистрации Support на сервере.',
+  support_service_not_ready: 'Служба Support не подтвердила готовность после запуска.',
+}
 const labels: Record<string, string> = { recovering_client: 'Восстановление клиента обновления', recovering_source: 'Возврат исходной версии Core', recovery_required: 'Требуется восстановление', preparing_client: 'Подготовка клиента', restoring_core: 'Подготовка полного Setup', assigned: 'Назначено', downloading: 'Загрузка', verified: 'Проверено перед установкой', installing: 'Установка', verifying: 'Проверка после перезапуска', applied: 'Установлено и проверено', already_current: 'Уже установлено', blocked: 'Требуется разбор', failed: 'Ошибка', cancelled: 'Отменено', rolled_back: 'Выполнен откат' }
 const cancellable = ['preparing_client', 'restoring_core', 'assigned', 'downloading', 'verified']
 const active = [...cancellable, 'recovering_client', 'recovering_source', 'installing', 'verifying', 'recovery_required']
@@ -157,6 +182,17 @@ export function FullSetupPage({ canWrite, initialDevice = '', revision }: { canW
       {state?.client?.safe_code === 'local_native_outcome_unconfirmed' && <p role="status">
         Локальная установка Setup требует внимания. Результат MSI не подтверждён.
         {' '}Последнее наблюдение <time dateTime={state.client.last_seen_at}>{new Date(state.client.last_seen_at).toLocaleString('ru-RU')}</time>.
+      </p>}
+      {state?.observer_tls && <p role="status">
+        {observerTlsReasons[state.observer_tls.safe_code] ?? 'Setup Observer сообщил об ошибке TLS.'}
+        {' '}Версия {state.observer_tls.client_version}. Наблюдение от <time dateTime={state.observer_tls.observed_at}>{new Date(state.observer_tls.observed_at).toLocaleString('ru-RU')}</time>.
+      </p>}
+      {state?.support_setup?.installed === false && <p role="status">
+        {supportServicingReasons[state.support_setup.reason ?? '']
+          ?? supportSetupErrors[state.support_setup.error_code ?? 'support_dependency_recovery_required']
+          ?? 'Windows Setup не активировал Support.'}
+        {state.support_setup.error_code && <> Код <code>{state.support_setup.error_code}</code>.</>}
+        {' '}Квитанция Setup от <time dateTime={state.support_setup.observed_at}>{new Date(state.support_setup.observed_at).toLocaleString('ru-RU')}</time>.
       </p>}
       {canWrite && <><label>Причина<input required maxLength={256} value={reason} onChange={e => { pinTarget(); setReason(e.target.value) }} /></label><div><button className="primary" disabled={busy || !state || !device || !release || !reason.trim() || state.data.some(j => active.includes(j.status))}>Обновить полным Setup</button></div></>}
     </form>

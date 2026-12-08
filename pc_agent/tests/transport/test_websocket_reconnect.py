@@ -804,12 +804,21 @@ async def test_windows_update_task_reports_a_confirmed_startup_before_polling(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("startup_remaining", [None, 0.0, 15.0])
 async def test_runtime_wss_periodically_checks_updates_without_http_command_receive(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    startup_remaining: float | None,
 ) -> None:
     """One connected WSS session must continue its HTTPS-only update checks."""
     from pc_agent.runtime import application
+
+    if startup_remaining is not None:
+        monotonic_samples = iter([20.0, startup_remaining])
+        monkeypatch.setenv("ENDPOINT_AGENT_ALT_UPDATE_MODE", "1")
+        monkeypatch.setattr(application, "startup_window_remaining", lambda: next(monotonic_samples))
+    else:
+        monkeypatch.delenv("ENDPOINT_AGENT_ALT_UPDATE_MODE", raising=False)
 
     settings = application.RuntimeSettings(
         data_root=tmp_path / "data",
@@ -852,7 +861,9 @@ async def test_runtime_wss_periodically_checks_updates_without_http_command_rece
         )
 
     assert update_events == ["https:connect:agent_hello_v1", "https:close"]
-    assert sleeps == [endpoint_gateway.GATEWAY_UPDATE_POLL_INTERVAL_SEC]
+    assert sleeps == [
+        endpoint_gateway.GATEWAY_UPDATE_POLL_INTERVAL_SEC if startup_remaining is None else startup_remaining
+    ]
 
 
 @pytest.mark.asyncio

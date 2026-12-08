@@ -13,6 +13,7 @@ import secrets
 import ssl
 import sys
 import tempfile
+import time
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -21,13 +22,11 @@ from typing import Callable, Protocol, Sequence, TextIO
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from endpoint_contracts import AgentEnrollmentRequestV1
-from pc_agent.core.device_fingerprint import (
-    collect_device_fingerprint,
-    collect_windows_inventory_fingerprint,
-)
+from endpoint_contracts.enrollment import AgentEnrollmentRequestV1
+from pc_agent.core.device_fingerprint import collect_windows_inventory_fingerprint
 from pc_agent.device_credential import read_device_credential
 from pc_agent.enrollment_bootstrap import (
+    EnrollmentTemporaryFailure,
     HttpsEnrollmentTransport,
     _derive_hardware_fingerprint,
 )
@@ -138,27 +137,17 @@ class ProvisioningResult:
 
 # Only fixed component codes may leave its process boundary. Never forward
 # exception strings, stderr, paths, enrollment identity or bearer material.
-_SUPPORT_ERROR_CODES = frozenset({
-    'support_not_installed','support_install_failed','support_dependency_install_failed',
-    'support_dependency_reboot_required','support_process_identity_unavailable',
-    'support_process_exit_timeout','support_dependency_firewall_conflict',
-    'support_dependency_signature_invalid','support_dependency_changed',
-    'support_identity_conflict','support_key_role_conflict','support_key_generation_failed',
-    'support_key_read_failed','support_enrollment_unavailable','unsafe_support_acl',
-    'unsafe_support_path','invalid_support_origin','support_signature_invalid',
-    'support_payload_recovery_required','support_service_not_ready','support_install_busy',
-    'support_bundle_invalid','support_bundle_signature_invalid','support_dependency_migration_unsupported'})
-_SUPPORT_ERROR_CODES = _SUPPORT_ERROR_CODES | {'support_dependency_recovery_required', 'support_registration_conflict'}
-
-
 def safe_support_error_code(value) -> str:
-    from .support_access import RESTORED_ACTIVATION_CODES
-    return value if isinstance(value,str) and value in (_SUPPORT_ERROR_CODES | RESTORED_ACTIVATION_CODES) else 'support_install_failed'
+    from endpoint_contracts.setup_updates import SUPPORT_SETUP_FAILURE_CODES
+
+    return value if isinstance(value, str) and value in SUPPORT_SETUP_FAILURE_CODES else 'support_install_failed'
 
 
 def safe_support_prerequisite_reason(value, *, installed, error_code) -> str | None:
+    from endpoint_contracts.setup_updates import SERVICING_PREREQUISITE_REASONS
+
     if (installed is False and error_code == 'support_dependency_recovery_required'
-            and isinstance(value, str) and value == 'worker_lock_missing'):
+            and isinstance(value, str) and value in SERVICING_PREREQUISITE_REASONS):
         return value
     return None
 
@@ -216,12 +205,16 @@ class HttpsWindowsEnrollmentClient:
         self, *, claim: str, endpoint_origin: str, ca_file: Path
     ) -> EnrollmentDelivery:
         inventory = self._installation_id.startswith(INVENTORY_PREFIX)
+        try:
+            fingerprint = _derive_hardware_fingerprint(collect_windows_inventory_fingerprint)
+        except RuntimeError as error:
+            if inventory:
+                raise
+            raise EnrollmentTemporaryFailure() from error
         request = AgentEnrollmentRequestV1(
             schema_version="agent_enrollment_request_v1",
             platform="windows",
-            hardware_fingerprint=_derive_hardware_fingerprint(
-                collect_windows_inventory_fingerprint if inventory else collect_device_fingerprint
-            ),
+            hardware_fingerprint=fingerprint,
             installation_id=self._installation_id,
             delivery_nonce=secrets.token_urlsafe(32),
             requested_at=datetime.now(UTC),
@@ -332,7 +325,20 @@ class WindowsProvisioner:
             ):
                 raise RuntimeError("permanent enrollment credential proof failed")
             if native_outbox is not None:
-                native_outbox.bind_installation(transaction, str(device_id))
+                try:
+                    native_outbox.bind_installation(transaction, str(device_id))
+                except OSError as error:
+                    # The journal rename can be visible before a sharing violation
+                    # prevents flushing its directory. Confirm the same binding
+                    # under the lock and finish the durability barrier exactly once.
+                    if (getattr(error, 'winerror', None) not in {32, 33}
+                            or error.filename != str(native_outbox.root.absolute())):
+                        raise
+                    from .durable_state import flush_directory
+
+                    time.sleep(0.05)
+                    native_outbox.bind_installation(transaction, str(device_id))
+                    flush_directory(native_outbox.root)
         support_prerequisite_reason = None
         try:
             from .installation_notification import sync_enrolled_installation

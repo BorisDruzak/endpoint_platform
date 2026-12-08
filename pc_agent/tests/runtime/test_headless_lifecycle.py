@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import builtins
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 from dataclasses import replace
@@ -193,6 +195,25 @@ def test_headless_runtime_prints_its_compiled_version_without_runtime_inputs(
     """RPM assembly must be able to query the frozen core before publishing it."""
     assert runtime_main.main(["--print-version"]) == 0
     assert capsys.readouterr().out.strip() == AGENT_VERSION
+
+
+def test_direct_version_probe_does_not_load_agent_runtime(monkeypatch, capsys) -> None:
+    original_import = builtins.__import__
+
+    def reject_runtime_import(name, *args, **kwargs):
+        if name.startswith(("pc_agent.runtime", "pc_agent.linux_enrollment_runtime", "aiohttp")):
+            pytest.fail(f"version probe attempted to load {name}")
+        return original_import(name, *args, **kwargs)
+
+    entry = str(Path(runtime_main.__file__).resolve())
+    monkeypatch.setattr(sys, "argv", [entry, "--print-version"])
+    monkeypatch.setattr(builtins, "__import__", reject_runtime_import)
+    with pytest.raises(SystemExit) as result:
+        runpy.run_path(entry, run_name="__main__")
+    assert result.value.code == 0
+    output = capsys.readouterr()
+    assert output.out == f"{AGENT_VERSION}\n"
+    assert output.err == ""
 
 
 def test_headless_runtime_prints_one_canonical_hardware_fingerprint_without_runtime_inputs(

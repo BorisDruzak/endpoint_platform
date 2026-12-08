@@ -27,12 +27,15 @@ import endpoint_server.updates.service as update_service_module
 from endpoint_server.db.models import (
     AuditEvent,
     Device,
+    DeviceCredential,
     DeviceInstance,
     UpdateBuild,
     UpdateReport,
     UpdateRollout,
     UpdateTarget,
 )
+from endpoint_server.enrollment.linux_models import LinuxEnrollmentBinding
+from endpoint_server.installation_lifecycle.linux_sources import LinuxNativeRelease
 from endpoint_server.updates.errors import (
     UpdateConflict,
     UpdateNotFound,
@@ -175,7 +178,7 @@ async def session(tmp_path) -> AsyncIterator[AsyncSession]:
         __import__('endpoint_server.setup_updates.models', fromlist=['SetupAssignment']).SetupAssignment.__table__,
         __import__('endpoint_server.setup_updates.models', fromlist=['SetupPreparation']).SetupPreparation.__table__,
         Device.metadata.tables["installation_states"], Device.__table__,
-        DeviceInstance.__table__,
+        DeviceInstance.__table__, DeviceCredential.__table__, LinuxEnrollmentBinding.__table__, LinuxNativeRelease.__table__,
         UpdateBuild.__table__,
         UpdateRollout.__table__,
         UpdateTarget.__table__,
@@ -264,10 +267,12 @@ async def _instance(
     *,
     instance_id: UUID | None = None,
     seen_at: datetime = NOW,
+    agent_version: str = "3.2.82",
+    platform: str | None = None,
 ) -> DeviceInstance:
     instance = DeviceInstance(
         id=instance_id or uuid4(), device_id=device.id,
-        instance_identifier=uuid4().hex, agent_version="3.2.83",
+        instance_identifier=uuid4().hex, agent_version=agent_version, platform=platform,
         last_seen_at=seen_at,
         launcher_version=launcher_version,
     )
@@ -289,6 +294,13 @@ async def test_core83_requires_reported_foundation82(session, platform, launcher
     )
     device = await _device(session, "foundation")
     await _instance(session, device, launcher)
+    if not allowed:
+        code = "core_target_foundation_unknown" if launcher in {None, "invalid", "3.02.82"} else "core_target_foundation_too_old"
+        with pytest.raises(UpdateStateError, match=code):
+            await create_rollout(session, build.id, "canary", [device.id], None,
+                                 ADMIN_ID, "foundation-rollout", now=NOW)
+        assert await session.scalar(select(func.count()).select_from(UpdateTarget)) == 0
+        return
     await create_rollout(session, build.id, "canary", [device.id], None,
                          ADMIN_ID, "foundation-rollout", now=NOW)
     recommendation = await recommendation_for_device(session, device.id, platform)
@@ -306,18 +318,44 @@ async def test_latest_unknown_foundation_does_not_reuse_older_known_instance(ses
     await _instance(session, device, "3.2.82", instance_id=UUID(int=1))
     await _instance(session, device, None, instance_id=UUID(int=2),
                     seen_at=NOW if equal_seen else NOW + timedelta(seconds=1))
-    await create_rollout(session, build.id, "canary", [device.id], None,
-                         ADMIN_ID, "latest-rollout", now=NOW)
-    assert await recommendation_for_device(session, device.id, "linux_amd64") is None
+    with pytest.raises(UpdateStateError, match="core_target_foundation_unknown"):
+        await create_rollout(session, build.id, "canary", [device.id], None,
+                             ADMIN_ID, "latest-rollout", now=NOW)
 
 
 @pytest.mark.asyncio
 async def test_missing_instance_cannot_receive_foundation_gated_build(session):
     build = await _build(session, version="3.2.83", minimum_launcher_version="3.2.82")
     device = await _device(session, "missing-instance")
-    await create_rollout(session, build.id, "canary", [device.id], None,
-                         ADMIN_ID, "missing-rollout", now=NOW)
-    assert await recommendation_for_device(session, device.id, "linux_amd64") is None
+    with pytest.raises(UpdateStateError, match="core_target_foundation_unknown"):
+        await create_rollout(session, build.id, "canary", [device.id], None,
+                             ADMIN_ID, "missing-rollout", now=NOW)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("installed", "platform", "code"), [
+    ("1.0.0", "windows_amd64", "core_target_platform_mismatch"),
+    ("2.0.0+build.1", "linux_amd64", "core_target_version_already_installed"),
+    ("2.1.0", "linux_amd64", "core_target_requires_newer_build"),
+    ("unknown", "linux_amd64", "core_target_version_unknown"),
+])
+async def test_rollout_checks_latest_report_before_assigning_any_targets(session, installed, platform, code):
+    build = await _build(session)
+    eligible = await _device(session, "eligible")
+    blocked = await _device(session, "blocked")
+    await _instance(session, blocked, None, agent_version="1.0.0", platform="linux_amd64")
+    await _instance(session, blocked, None, agent_version=installed, platform=platform,
+                    seen_at=NOW + timedelta(seconds=1))
+    with pytest.raises(UpdateStateError, match=code):
+        await create_rollout(session, build.id, "canary", [eligible.id, blocked.id], None,
+                             ADMIN_ID, "reject-rollout", now=NOW)
+
+    assert await session.scalar(select(func.count()).select_from(UpdateRollout)) == 0
+    assert await session.scalar(select(func.count()).select_from(UpdateTarget)) == 0
+    assert await session.scalar(select(func.count()).select_from(AuditEvent).where(
+        AuditEvent.action.in_(("updates.rollout_created", "updates.target_assigned")))) == 0
+    await create_rollout(session, build.id, "canary", [eligible.id], None,
+                         ADMIN_ID, "valid-rollout", now=NOW)
 
 
 @pytest.mark.asyncio
@@ -329,6 +367,7 @@ async def test_foundation83_allows_rollback_to_core82(session):
     await _instance(session, device, "3.2.83")
     rollout = await create_rollout(session, trigger.id, "canary", [device.id], None,
                                    ADMIN_ID, "trigger-rollout", now=NOW)
+    await _instance(session, device, "3.2.83", agent_version="3.2.83", seen_at=NOW + timedelta(seconds=1))
     target = await session.scalar(select(UpdateTarget).where(UpdateTarget.rollout_id == rollout.id))
     target.status = "applied"
     target.terminal_at = NOW
@@ -348,6 +387,37 @@ async def test_null_foundation_requirement_preserves_canary79(session):
     recommendation = await recommendation_for_device(session, device.id, "linux_amd64")
     assert recommendation.version == "3.2.79"
     assert "minimum_launcher_version" not in recommendation.model_dump()
+
+
+@pytest.mark.asyncio
+async def test_stable_rollout_rejects_native_alt_while_preserving_existing_assignment(session):
+    stable = await _build(session)
+    canary = await _build(session, channel="canary", suffix="supported-alt")
+    alt = await _device(session, "native-alt")
+    existing_alt = await _device(session, "legacy-assigned-alt")
+    other_linux = await _device(session, "other-linux")
+    for device in (alt, existing_alt, other_linux):
+        await _instance(session, device, None, agent_version="1.0.0", platform="linux_amd64")
+
+    await create_rollout(session, stable.id, "canary", [existing_alt.id], None,
+                         ADMIN_ID, "existing-stable-assignment", now=NOW)
+    for device in (alt, existing_alt, other_linux):
+        credential = DeviceCredential(id=uuid4(), device_id=device.id,
+            credential_identifier="initial", token_digest=uuid4().hex)
+        session.add(credential)
+        if device is not other_linux:
+            session.add(LinuxEnrollmentBinding(enrollment_request_id=uuid4(), native_release_id=uuid4(),
+                claim_id=uuid4(), credential_id=credential.id, claim_fingerprint_digest="4" * 64))
+    await session.flush()
+
+    with pytest.raises(UpdateStateError, match="alt_core_requires_canary_channel"):
+        await create_rollout(session, stable.id, "canary", [alt.id, other_linux.id], None,
+                             ADMIN_ID, "blocked-alt-stable-assignment", now=NOW)
+    await create_rollout(session, stable.id, "canary", [other_linux.id], None,
+                         ADMIN_ID, "valid-linux-stable-assignment", now=NOW)
+    await create_rollout(session, canary.id, "canary", [alt.id], None,
+                         ADMIN_ID, "valid-alt-canary-assignment", now=NOW)
+    assert (await recommendation_for_device(session, existing_alt.id, "linux_amd64")).channel == "stable"
 
 
 @pytest.mark.asyncio
@@ -586,6 +656,43 @@ async def test_bulk_requires_completed_canary_for_same_build(
     )
     assert bulk.mode == "bulk"
     assert bulk.status == "active"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later_statuses", [("failed",), ("applied", "rolled_back"), (None,)])
+async def test_later_unsuccessful_canary_blocks_bulk_even_after_an_earlier_success(session, later_statuses):
+    build = await _build(session)
+
+    async def run_canary(statuses, now):
+        devices = [await _device(session, uuid4().hex) for _ in statuses]
+        rollout = await create_rollout(session, build.id, "canary", [device.id for device in devices],
+                                       None, ADMIN_ID, "gate-canary", now=now)
+        for device, status in zip(devices, statuses, strict=True):
+            if status is None:
+                continue
+            target = await session.scalar(select(UpdateTarget).where(
+                UpdateTarget.rollout_id == rollout.id, UpdateTarget.device_id == device.id))
+            for phase in ("requested", "scheduled"):
+                await record_ack(session, device_id=device.id, operation_id=target.operation_id,
+                                 acknowledgement={"schema_version": "agent_update_ack_v1", "status": phase},
+                                 request_id=f"canary-{phase}", now=now)
+            await record_report(session, device_id=device.id, operation_id=target.operation_id,
+                                report={"schema_version": "agent_update_report_v1", "report_key": "gate-result",
+                                        "status": status, "reported_version": "2.0.0", "safe_code": None},
+                                request_id="gate-result", now=now)
+        return rollout
+
+    await run_canary(("applied",), NOW)
+    later = await run_canary(later_statuses, NOW + timedelta(minutes=1))
+    assert later.status == ("active" if None in later_statuses else "completed")
+    device = await _device(session, "bulk-gated")
+    with pytest.raises(UpdateStateError, match="core_canary_not_successful"):
+        await create_rollout(session, build.id, "bulk", [device.id], None,
+                             ADMIN_ID, "gate-bulk", now=NOW + timedelta(minutes=2))
+
+    await run_canary(("applied",), NOW + timedelta(minutes=3))
+    await create_rollout(session, build.id, "bulk", [device.id], None,
+                         ADMIN_ID, "gate-bulk-recovery", now=NOW + timedelta(minutes=4))
 
 
 @pytest.mark.asyncio

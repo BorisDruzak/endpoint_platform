@@ -270,6 +270,90 @@ def _verify_original_state(paths, record):
     _verify_original_core(paths, record)
 
 
+def _verify_retained_setup_signature(paths, record):
+    from .authenticode_timestamp import has_verified_timestamp
+    from .native_setup_observer import _PUBLISHER
+
+    digest = record.binding.new_release['package_sha256']
+    setup = paths.install_root.parent / 'installer-cache' / f'msi-{digest}' / 'EndpointAgentSetup.exe'
+    return has_verified_timestamp(setup, _PUBLISHER, cache_only=True)
+
+
+def inspect_interrupted_source(paths, operation_id):
+    """Verify the retained source without inferring the original MSI outcome."""
+    from . import compound_upgrade_plan as compound, installer_data_security as data, msi_inventory
+    from .staged_foundation_rollback import _assert_quiescent, _capture_request, _verify_original_core
+    from .update_transaction import active_update_state
+
+    record = state.read_staged_update(paths)
+    if (record is None or record.binding.operation_id != operation_id
+            or record.phase != 'switching' or record.attempt_id is not None
+            or active_update_state(paths) is not None):
+        _fail()
+    binding = record.binding
+    _validate_recovery_inputs(paths, record)
+    attempt = _native_attempt(paths, record)
+    if (attempt is None or attempt['schema_version'] != 2 or attempt['owner'] != record.owner
+            or attempt['native_exit'] is not None):
+        _fail()
+    _assert_owner_dead(record.owner)
+
+    authority = compound.inspect_recovery_authority(paths, binding.new_release)
+    if (authority is None or authority.get('msi_outcome_unconfirmed') is not True
+            or authority['parent_upgrade_id'] != authority['original_upgrade_id']
+            or authority['transaction_id'] != operation_id
+            or authority['old']['package'] != binding.old_release):
+        _fail()
+    root = fence.state_root(paths)
+    compound_id = authority['parent_upgrade_id']
+    history = root / 'upgrade-history' / compound_id
+    for leaf in (history / 'ready.json', history / 'complete.json', root / 'native-continuation.json',
+                 root / 'staged-rollback' / operation_id / 'plan.json'):
+        try:
+            leaf.lstat()
+        except FileNotFoundError:
+            continue
+        _fail()
+
+    # The ordinary recovery inspector can use a prepared backup for a torn
+    # journal. This observation requires the exact live prepared plan itself.
+    raw_plan = compound._read_bytes(root / 'upgrades' / compound_id / 'plan.json', secret=True)
+    if hashlib.sha256(raw_plan).hexdigest() != authority['original_plan_sha256']:
+        _fail()
+    plan = read_json(raw_plan, compound._MAX_PLAN)
+    if plan['schema_version'] != 1 or plan['phase'] != 'prepared' or plan['sequence'] != 0:
+        _fail()
+
+    old = fence.read_fence(paths)
+    with fence.child_fence(operation_id):
+        child = fence.read_fence(paths)
+    if (old is None or old['phase'] not in {'msi-starting', 'msi-executing'} or old['startup_restored']
+            or child is None or child['phase'] != 'msi-starting' or child['startup_restored']
+            or not compound._unconfirmed_fence(old, plan['old'], 'uninstall', plan, starting_is_ambiguous=True)
+            or not compound._unconfirmed_fence(child, plan['new'], 'install', plan, starting_is_ambiguous=True)):
+        _fail()
+    for helper in (*old['helpers'], *child['helpers']):
+        _assert_owner_dead({'pid': helper['pid'], 'created': helper['creation_time']})
+
+    if (not _verify_retained_setup_signature(paths, record)
+            or msi_inventory.NativeMsi().product(binding.new_release['product_code']) != -1
+            or provenance.verified_foundation_release(paths) != binding.old_release
+            or provenance._selector(paths.current_path)[0] != binding.selected_before):
+        _fail()
+    previous = provenance._selector(paths.previous_path)[0] if provenance._present(paths.previous_path) else None
+    if previous != binding.previous_before:
+        _fail()
+    _assert_quiescent(paths)
+    _verify_original_core(paths, record)
+    data.before_native(paths, _capture_request(paths, record))
+    return {
+        'operation_id': operation_id, 'native_attempt_id': attempt['attempt_id'], 'compound_id': compound_id,
+        'binding_sha256': _binding_hash(record), 'original_plan_sha256': authority['original_plan_sha256'],
+        'source_version': binding.old_release['version'], 'source_msi_sha256': binding.old_release['package_sha256'],
+        'source_state': 'verified-retained', 'native_outcome': 'unconfirmed',
+    }
+
+
 def _native_attempt(paths, record):
     from . import staged_boot_marker as marker
     leaf = _root(paths, record.binding.operation_id) / 'reboot.json'
@@ -314,10 +398,10 @@ def begin_native_attempt(paths, operation_id, owner):
     prior = _native_attempt(paths, record)
     if prior and prior['schema_version'] == 2 and prior['owner'] != owner:
         _assert_owner_dead(prior['owner'])
-    # MSI checks file use before its deferred actions run. Stop the staged
-    # companions here so their foundation archives can be removed without a reboot.
+    # MSI checks file use before its deferred actions run. A native messaging
+    # port can keep the installed Browser Bridge alive after Core has stopped.
     durable_state.installer_mutation_checkpoint(required=True)
-    stop_tray_companions(paths)
+    stop_tray_companions(paths, include_browser_bridge=True)
     durable_state.installer_mutation_checkpoint(required=True)
     # Publish unresolved BEFORE any new native attempt. Failed publication
     # leaves the old authoritative record intact and launches no native work.

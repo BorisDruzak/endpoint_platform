@@ -83,6 +83,24 @@ def test_event_bounds_chained_errors_and_keeps_native_error_number(event_sink):
     assert json.loads(calls[1][5][0])["exceptions"][-1]["winerror"] == 5
 
 
+@pytest.mark.parametrize('reason,code,expected', [
+    ('timeout', 'PROVENANCE_CONFLICT', 'timeout'),
+    ('output_limit', 'PROVENANCE_CONFLICT', 'output_limit'),
+    ('nonzero_exit', 'PROVENANCE_CONFLICT', 'nonzero_exit'),
+    ('version_mismatch', 'PROVENANCE_CONFLICT', 'version_mismatch'),
+    ('private-sentinel', 'PROVENANCE_CONFLICT', None),
+    ('timeout', 'OWNER_AUTH_FAILED', None),
+])
+def test_candidate_probe_event_only_reports_fixed_failure_reason(event_sink, reason, code, expected):
+    error = ValueError(code)
+    error.candidate_probe_reason = reason
+    diagnostics.report_installer_phase_failure('stage-online', error)
+    payload = event_sink[0][0][5][0]
+    context = json.loads(payload)['exceptions'][0]
+    assert context.get('candidate_probe_reason') == expected
+    assert 'private-sentinel' not in payload
+
+
 def test_error_string_failure_does_not_escape_diagnostic(event_sink):
     calls, _, _ = event_sink
     class PrivateError(Exception):

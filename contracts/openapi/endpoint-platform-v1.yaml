@@ -2961,10 +2961,65 @@ paths:
       responses:
         "200":
           description: "Successful Response"
+          headers:
+            X-Endpoint-Setup-Observer-Tls:
+              description: "Availability of the independent Setup Observer TLS diagnostic route"
+              schema:
+                type: "string"
+                enum:
+                  - "1"
           content:
             "application/json":
               schema:
                 "$ref": "#/components/schemas/SupportPolicy"
+      security:
+        -
+          SupportBearer: []
+  "/agent/v1/setup-updates/support-install-result":
+    post:
+      tags:
+        - "agent-setup-updates"
+      summary: "Support Install Result"
+      operationId: "support_install_result_agent_v1_setup_updates_support_install_result_post"
+      requestBody:
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/SetupSupportInstallResultV1"
+        required: true
+      responses:
+        "204":
+          description: "Successful Response"
+        "422":
+          description: "Validation Error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+      security:
+        -
+          AgentBearer: []
+  "/agent/v1/support-access/setup-observer-tls":
+    post:
+      tags:
+        - "agent-support-access"
+      summary: "Observer Tls"
+      operationId: "observer_tls_agent_v1_support_access_setup_observer_tls_post"
+      requestBody:
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/SetupObserverTlsDiagnosticV1"
+        required: true
+      responses:
+        "204":
+          description: "Successful Response"
+        "422":
+          description: "Validation Error"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
       security:
         -
           SupportBearer: []
@@ -6469,6 +6524,12 @@ components:
       type: "object"
     AgentUpdateAcknowledgementV1:
       additionalProperties: false
+      if:
+        properties:
+          waiting_reason:
+            const: "core_stop_unverified"
+        required:
+          - "waiting_reason"
       properties:
         schema_version:
           const: "agent_update_ack_v1"
@@ -6480,9 +6541,25 @@ components:
             - "scheduled"
           title: "Status"
           type: "string"
+        waiting_reason:
+          anyOf:
+            -
+              enum:
+                - "core_stop_unverified"
+                - "disk_insufficient"
+              type: "string"
+            -
+              type: "null"
+          default: null
+          description: "Current blocking condition at this stage. Omit on an unchanged retry or send null to clear."
+          title: "Waiting Reason"
       required:
         - "schema_version"
         - "status"
+      then:
+        properties:
+          status:
+            const: "scheduled"
       title: "AgentUpdateAcknowledgementV1"
       type: "object"
     AgentUpdateReportV1:
@@ -16011,6 +16088,495 @@ components:
       required:
         - "interactive_session_present"
       title: "SessionSectionsV1"
+    SetupClientHelloV1:
+      properties:
+        client_version:
+          type: "string"
+          pattern: "^1\\.0\\.[0-9]+$"
+          title: "Client Version"
+        foundation_version:
+          anyOf:
+            -
+              type: "string"
+              pattern: "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+            -
+              type: "null"
+          title: "Foundation Version"
+        foundation_msi_sha256:
+          anyOf:
+            -
+              type: "string"
+              maxLength: 64
+              minLength: 64
+              pattern: "^[0-9a-f]{64}(?![\\s\\S])"
+            -
+              type: "null"
+          title: "Foundation Msi Sha256"
+        core_version:
+          anyOf:
+            -
+              type: "string"
+              pattern: "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+            -
+              type: "null"
+          title: "Core Version"
+        ready:
+          type: "boolean"
+          title: "Ready"
+        safe_code:
+          anyOf:
+            -
+              type: "string"
+              maxLength: 128
+              minLength: 1
+              pattern: "^[a-z][a-z0-9._-]{0,127}(?![\\s\\S])"
+            -
+              type: "null"
+          title: "Safe Code"
+        windows_edition:
+          anyOf:
+            -
+              type: "string"
+              pattern: "^[A-Za-z0-9]{1,64}$"
+            -
+              type: "null"
+          title: "Windows Edition"
+        windows_build:
+          anyOf:
+            -
+              type: "string"
+              pattern: "^[1-9][0-9]{0,8}\\.(0|[1-9][0-9]{0,8})$"
+            -
+              type: "null"
+          title: "Windows Build"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "client_version"
+        - "ready"
+      title: "SetupClientHelloV1"
+    SetupInterruptedSourceV1:
+      properties:
+        schema_version:
+          type: "string"
+          const: "windows_setup_interrupted_source_v1"
+          title: "Schema Version"
+        operation_id:
+          type: "string"
+          format: "uuid"
+          title: "Operation Id"
+        native_attempt_id:
+          type: "string"
+          format: "uuid"
+          title: "Native Attempt Id"
+        scope_sha256:
+          type: "string"
+          maxLength: 64
+          minLength: 64
+          pattern: "^[0-9a-f]{64}(?![\\s\\S])"
+          title: "Scope Sha256"
+        restore_receipt_sha256:
+          type: "string"
+          maxLength: 64
+          minLength: 64
+          pattern: "^[0-9a-f]{64}(?![\\s\\S])"
+          title: "Restore Receipt Sha256"
+        native_outcome:
+          type: "string"
+          const: "unconfirmed"
+          title: "Native Outcome"
+        target_version:
+          type: "string"
+          pattern: "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+          title: "Target Version"
+        target_source_revision:
+          type: "string"
+          pattern: "^[0-9a-f]{40}$"
+          title: "Target Source Revision"
+        target_msi_sha256:
+          type: "string"
+          maxLength: 64
+          minLength: 64
+          pattern: "^[0-9a-f]{64}(?![\\s\\S])"
+          title: "Target Msi Sha256"
+        target_setup_sha256:
+          type: "string"
+          maxLength: 64
+          minLength: 64
+          pattern: "^[0-9a-f]{64}(?![\\s\\S])"
+          title: "Target Setup Sha256"
+        source_product_code:
+          type: "string"
+          pattern: "^\\{[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}\\}$"
+          title: "Source Product Code"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "schema_version"
+        - "operation_id"
+        - "native_attempt_id"
+        - "scope_sha256"
+        - "restore_receipt_sha256"
+        - "native_outcome"
+        - "target_version"
+        - "target_source_revision"
+        - "target_msi_sha256"
+        - "target_setup_sha256"
+        - "source_product_code"
+      title: "SetupInterruptedSourceV1"
+      description: "Attestation of a separately restored source after interrupted MSI."
+    SetupNativeProofV1:
+      properties:
+        foundation_version:
+          type: "string"
+          pattern: "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+          title: "Foundation Version"
+        core_version:
+          type: "string"
+          pattern: "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+          title: "Core Version"
+        source_revision:
+          type: "string"
+          pattern: "^[0-9a-f]{40}$"
+          title: "Source Revision"
+        msi_sha256:
+          type: "string"
+          maxLength: 64
+          minLength: 64
+          pattern: "^[0-9a-f]{64}(?![\\s\\S])"
+          title: "Msi Sha256"
+        native_phase:
+          type: "string"
+          enum:
+            - "accepted"
+            - "rolled-back"
+            - "unchanged"
+          title: "Native Phase"
+        exit_code:
+          anyOf:
+            -
+              type: "integer"
+              maximum: 65535.0
+              minimum: 0.0
+            -
+              type: "null"
+          title: "Exit Code"
+        native_verified:
+          type: "boolean"
+          title: "Native Verified"
+        core_verified:
+          type: "boolean"
+          title: "Core Verified"
+        provenance_verified:
+          type: "boolean"
+          title: "Provenance Verified"
+        pending:
+          type: "boolean"
+          title: "Pending"
+        services_verified:
+          type: "boolean"
+          title: "Services Verified"
+        companions_restored:
+          type: "boolean"
+          title: "Companions Restored"
+        private:
+          "$ref": "#/components/schemas/SetupPrivateProofV1"
+        soak:
+          anyOf:
+            -
+              "$ref": "#/components/schemas/SetupSoakProofV1"
+            -
+              type: "null"
+        source_recovery:
+          anyOf:
+            -
+              "$ref": "#/components/schemas/SetupSourceRecoveryV1"
+            -
+              "$ref": "#/components/schemas/SetupInterruptedSourceV1"
+            -
+              type: "null"
+          title: "Source Recovery"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "foundation_version"
+        - "core_version"
+        - "source_revision"
+        - "msi_sha256"
+        - "native_phase"
+        - "native_verified"
+        - "core_verified"
+        - "provenance_verified"
+        - "pending"
+        - "services_verified"
+        - "companions_restored"
+        - "private"
+      title: "SetupNativeProofV1"
+    SetupObserverTlsDiagnosticV1:
+      properties:
+        client_version:
+          type: "string"
+          maxLength: 17
+          pattern: "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+          title: "Client Version"
+        safe_code:
+          type: "string"
+          enum:
+            - "default_os_tls_required"
+            - "endpoint_tls_trust_failed"
+            - "endpoint_tls_handshake_failed"
+          title: "Safe Code"
+        observed_at:
+          type: "string"
+          format: "date-time"
+          title: "Observed At"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "client_version"
+        - "safe_code"
+        - "observed_at"
+      title: "SetupObserverTlsDiagnosticV1"
+    SetupPrivateProofV1:
+      properties:
+        credential:
+          type: "boolean"
+          title: "Credential"
+        identity:
+          type: "boolean"
+          title: "Identity"
+        origin:
+          type: "boolean"
+          title: "Origin"
+        ca:
+          type: "boolean"
+          title: "Ca"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "credential"
+        - "identity"
+        - "origin"
+        - "ca"
+      title: "SetupPrivateProofV1"
+    SetupProgressV1:
+      properties:
+        attempt_id:
+          type: "string"
+          format: "uuid"
+          title: "Attempt Id"
+        phase:
+          type: "string"
+          enum:
+            - "downloading"
+            - "verified"
+            - "installing"
+            - "verifying"
+            - "already_current"
+            - "applied"
+            - "failed"
+            - "rolled_back"
+            - "blocked"
+            - "recovery_required"
+          title: "Phase"
+        safe_code:
+          anyOf:
+            -
+              type: "string"
+              maxLength: 128
+              minLength: 1
+              pattern: "^[a-z][a-z0-9._-]{0,127}(?![\\s\\S])"
+            -
+              type: "null"
+          title: "Safe Code"
+        proof:
+          anyOf:
+            -
+              "$ref": "#/components/schemas/SetupNativeProofV1"
+            -
+              type: "null"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "attempt_id"
+        - "phase"
+      title: "SetupProgressV1"
+    SetupSoakProofV1:
+      properties:
+        duration_seconds:
+          type: "number"
+          maximum: 3600.0
+          minimum: 180.0
+          title: "Duration Seconds"
+        samples:
+          type: "integer"
+          maximum: 120.0
+          minimum: 6.0
+          title: "Samples"
+        sensor_count:
+          type: "integer"
+          maximum: 1024.0
+          minimum: 0.0
+          title: "Sensor Count"
+        sensor_cpu_percent_max:
+          type: "number"
+          maximum: 100.0
+          minimum: 0.0
+          title: "Sensor Cpu Percent Max"
+        services_stable:
+          type: "boolean"
+          title: "Services Stable"
+        companions_stable:
+          type: "boolean"
+          title: "Companions Stable"
+        connected:
+          type: "boolean"
+          title: "Connected"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "duration_seconds"
+        - "samples"
+        - "sensor_count"
+        - "sensor_cpu_percent_max"
+        - "services_stable"
+        - "companions_stable"
+        - "connected"
+      title: "SetupSoakProofV1"
+    SetupSourceRecoveryV1:
+      properties:
+        schema_version:
+          type: "string"
+          const: "windows_setup_source_recovery_v1"
+          title: "Schema Version"
+        operation_id:
+          type: "string"
+          format: "uuid"
+          title: "Operation Id"
+        binding_sha256:
+          type: "string"
+          maxLength: 64
+          minLength: 64
+          pattern: "^[0-9a-f]{64}(?![\\s\\S])"
+          title: "Binding Sha256"
+        inputs_sha256:
+          type: "string"
+          maxLength: 64
+          minLength: 64
+          pattern: "^[0-9a-f]{64}(?![\\s\\S])"
+          title: "Inputs Sha256"
+        owner_sha256:
+          type: "string"
+          maxLength: 64
+          minLength: 64
+          pattern: "^[0-9a-f]{64}(?![\\s\\S])"
+          title: "Owner Sha256"
+        target_version:
+          type: "string"
+          pattern: "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+          title: "Target Version"
+        target_source_revision:
+          type: "string"
+          pattern: "^[0-9a-f]{40}$"
+          title: "Target Source Revision"
+        target_msi_sha256:
+          type: "string"
+          maxLength: 64
+          minLength: 64
+          pattern: "^[0-9a-f]{64}(?![\\s\\S])"
+          title: "Target Msi Sha256"
+        target_setup_sha256:
+          type: "string"
+          maxLength: 64
+          minLength: 64
+          pattern: "^[0-9a-f]{64}(?![\\s\\S])"
+          title: "Target Setup Sha256"
+        source_product_code:
+          type: "string"
+          pattern: "^\\{[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}\\}$"
+          title: "Source Product Code"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "schema_version"
+        - "operation_id"
+        - "binding_sha256"
+        - "inputs_sha256"
+        - "owner_sha256"
+        - "target_version"
+        - "target_source_revision"
+        - "target_msi_sha256"
+        - "target_setup_sha256"
+        - "source_product_code"
+      title: "SetupSourceRecoveryV1"
+      description: "Observer attestation of a protected pre-native preparation cancellation."
+    SetupSupportInstallResultV1:
+      properties:
+        installed:
+          type: "boolean"
+          title: "Installed"
+        error_code:
+          anyOf:
+            -
+              type: "string"
+              enum:
+                - "support_not_installed"
+                - "support_install_failed"
+                - "support_dependency_install_failed"
+                - "support_dependency_reboot_required"
+                - "support_process_identity_unavailable"
+                - "support_process_exit_timeout"
+                - "support_dependency_firewall_conflict"
+                - "support_dependency_signature_invalid"
+                - "support_dependency_changed"
+                - "support_identity_conflict"
+                - "support_key_role_conflict"
+                - "support_key_generation_failed"
+                - "support_key_read_failed"
+                - "support_enrollment_unavailable"
+                - "unsafe_support_acl"
+                - "unsafe_support_path"
+                - "invalid_support_origin"
+                - "support_signature_invalid"
+                - "support_payload_recovery_required"
+                - "support_service_not_ready"
+                - "support_install_busy"
+                - "support_bundle_invalid"
+                - "support_bundle_signature_invalid"
+                - "support_dependency_migration_unsupported"
+                - "support_dependency_recovery_required"
+                - "support_registration_conflict"
+                - "support_activation_image_restored"
+                - "support_activation_start_restored"
+                - "support_activation_readiness_restored"
+            -
+              type: "null"
+          title: "Error Code"
+        reason:
+          anyOf:
+            -
+              type: "string"
+              enum:
+                - "worker_lock_missing"
+                - "worker_lock_held"
+                - "worker_completion_missing"
+                - "servicing_host_not_settled"
+                - "servicing_boot_unverified"
+                - "servicing_reboot_not_observed"
+                - "servicing_capabilities_unexpected"
+            -
+              type: "null"
+          title: "Reason"
+        observed_at:
+          type: "string"
+          format: "date-time"
+          title: "Observed At"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "installed"
+        - "observed_at"
+      title: "SetupSupportInstallResultV1"
     SoftwareFactV1:
       properties:
         name:

@@ -24,10 +24,15 @@ from . import installation_provenance as provenance, staged_update_state as stat
 
 _SCHEMA = 'endpoint_staged_candidate_payload_v1'
 _LIMIT = 4096
+_PROBE_TIMEOUT_SECONDS = 120
+_PROBE_OUTPUT_LIMIT = 4096
 
 
-def _fail():
-    raise ValueError('PROVENANCE_CONFLICT')
+def _fail(probe_reason=None):
+    error = ValueError('PROVENANCE_CONFLICT')
+    if probe_reason is not None:
+        error.candidate_probe_reason = probe_reason
+    raise error
 
 
 def _present(path):
@@ -179,7 +184,9 @@ def check_candidate_executable(paths, record, expected):
             if isinstance(output.name, str):
                 fence.protect_state(Path(output.name), secret=True)
             durable_state.installer_mutation_checkpoint(required=True)
-            deadline = time.monotonic() + 60
+            # Windows image admission can dominate cold launch time. Budget it
+            # before marking the payload ready, while the old service still runs.
+            deadline = time.monotonic() + _PROBE_TIMEOUT_SECONDS
             child = subprocess.Popen(
                 [str(target / 'pc_agent.exe'), '--print-version'],
                 cwd=str(target), stdin=subprocess.DEVNULL,
@@ -190,17 +197,22 @@ def check_candidate_executable(paths, record, expected):
             try:
                 while child.poll() is None:
                     durable_state.installer_mutation_checkpoint(required=True)
-                    if os.fstat(output.fileno()).st_size > 4096 or time.monotonic() >= deadline:
-                        _fail()
+                    if os.fstat(output.fileno()).st_size > _PROBE_OUTPUT_LIMIT:
+                        _fail('output_limit')
+                    if time.monotonic() >= deadline:
+                        _fail('timeout')
                     time.sleep(0.1)
                 child.wait(timeout=5)
                 durable_state.installer_mutation_checkpoint(required=True)
-                if (child.returncode != 0 or time.monotonic() >= deadline
-                        or os.fstat(output.fileno()).st_size > 4096):
-                    _fail()
+                if os.fstat(output.fileno()).st_size > _PROBE_OUTPUT_LIMIT:
+                    _fail('output_limit')
+                if time.monotonic() >= deadline:
+                    _fail('timeout')
+                if child.returncode != 0:
+                    _fail('nonzero_exit')
                 output.seek(0)
-                if output.read(4097).strip() != expected.identity.version.encode('ascii'):
-                    _fail()
+                if output.read(_PROBE_OUTPUT_LIMIT + 1).strip() != expected.identity.version.encode('ascii'):
+                    _fail('version_mismatch')
             finally:
                 if child.poll() is None:
                     # Popen retains the exact native process handle. Never kill

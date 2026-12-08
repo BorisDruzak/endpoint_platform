@@ -202,3 +202,34 @@ def test_shared_host_context_cannot_silently_switch_to_modern_command(shared79):
         api.values['EndpointAgentUpdater'][3]=f'"{paths.install_root / "endpoint-agent-updater.exe"}" --updater-service'
         with pytest.raises(ValueError,match='PROVENANCE_CONFLICT'):services.quarantine({})
     assert events[-1]=='release' and api.calls==[]
+
+
+def test_restore_lost_service_sid_rechecks_all_registrations(tmp_path):
+    api = Services(tmp_path, browser=True)
+    sids = dict.fromkeys(api.values, 1)
+    query = api.QueryServiceConfig2
+    api.SERVICE_CONFIG_SERVICE_SID_INFO = 5
+    api.QueryServiceConfig2 = lambda name, level: sids[name] if level == 5 else query(name, level)
+    def change(name, level, value):
+        assert level == 5
+        sids[name] = value
+    api.ChangeServiceConfig2 = change
+    flushed = []
+    with bridge.InstallerServices(SimpleNamespace(install_root=tmp_path), include_browser=True,
+                                  api=api, flush=flushed.append) as services:
+        original = services.service_sids()
+        assert original == dict.fromkeys(api.values, 1)
+        sids['EndpointAgent'] = 0
+        sids['EndpointAgentUpdater'] = 3
+        with pytest.raises(ValueError, match='RESTORE_SERVICE_SID_CHANGED'):
+            services.restore_service_sids(original, apply=True)
+        assert sids['EndpointAgent'] == 0 and not flushed
+        sids['EndpointAgentUpdater'] = 1
+        services.restore_service_sids(original, apply=False)
+        assert sids['EndpointAgent'] == 0 and not flushed
+        services.restore_service_sids(original, apply=True)
+        assert sids == original and 'EndpointAgent' in flushed
+        sids['EndpointAgent'] = 0
+        api.ChangeServiceConfig2 = lambda *_: None
+        with pytest.raises(ValueError, match='RESTORE_SERVICE_SID_CHANGED'):
+            services.restore_service_sids(original, apply=True)

@@ -120,6 +120,26 @@ def test_registration_waits_for_both_durable_key_pairs(monkeypatch, registration
     assert {name: (paths.private/name).read_bytes() for name in KEY_FILES} == first
 
 
+@pytest.mark.parametrize("retained", [False, True])
+def test_registration_conflict_only_certifies_locally_verified_retained_support(
+    monkeypatch, registration, retained
+):
+    paths, install, _, _ = registration
+    if retained:
+        install()
+    before = {path.name: path.read_bytes() for path in paths.private.glob('*.json')}
+
+    def reject(*_):
+        raise SupportError(service.REGISTRATION_CONFLICT)
+
+    monkeypatch.setattr(service.SupportHTTPS, 'request', reject)
+    with pytest.raises(SupportError) as error:
+        install(retained=True)
+    assert str(error.value) == service.REGISTRATION_CONFLICT
+    assert isinstance(error.value, service.RetainedRegistrationConflict) is retained
+    assert {path.name: path.read_bytes() for path in paths.private.glob('*.json')} == before
+
+
 @pytest.mark.parametrize('fail_at', ['file', 'directory'])
 def test_key_writeback_error_rewrites_same_pairs_before_retry(monkeypatch, registration, fail_at):
     paths, install, requests, credential_reads = registration

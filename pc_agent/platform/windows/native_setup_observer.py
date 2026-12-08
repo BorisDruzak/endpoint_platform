@@ -10,6 +10,7 @@ import base64
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -85,10 +86,14 @@ try{{$store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite);
     return result.returncode
 
 
-def _administrative_directory(parent, name):
+def _administrative_directory(parent, name, *, create=True):
     path = parent / name
     fence.assert_namespace_security(parent, include_self=True)
-    if not path.exists():
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        if not create:
+            return None
         durable_state.installer_mutation_checkpoint(required=True)
         path.mkdir()
         fence.protect_state(path, secret=True)
@@ -189,11 +194,83 @@ def _register_observer(target):
     _verify_task(task, target, powershell)
 
 
-def provision_packaged_observer(paths):
+def _packaged_observer_root(paths):
     from .update_paths import WindowsUpdatePaths
     if not getattr(sys, 'frozen', False) or paths != WindowsUpdatePaths.production():
         _fail()
-    root = Path(sys._MEIPASS) / 'setup-updater'
+    return Path(sys._MEIPASS) / 'setup-updater'
+
+
+def _matching_administrative_observer(target, raw):
+    try:
+        target.lstat()
+    except FileNotFoundError:
+        return False
+    _assert_administrative_file(target)
+    with durable_state._pinned_copy_source(target) as descriptor:
+        _assert_administrative_file(target)
+        with os.fdopen(descriptor, 'rb', closefd=False) as stream:
+            if stream.read(_LIMIT + 1) != raw:
+                raise ValueError('UPDATE_STATE_INVALID')
+    return True
+
+
+def preflight_packaged_observer(paths):
+    """Reject a conflicting existing destination without changing it."""
+    root = _packaged_observer_root(paths)
+    with durable_state._pinned_copy_source(root / 'EndpointSetupUpdater.ps1'):
+        _, raw, metadata = read_packaged_observer(root)
+        _preflight_destination(paths, metadata['client_version'], raw)
+
+
+class ObserverArchiveFormatError(ValueError):
+    """The immutable Setup archive does not contain a usable Observer payload."""
+
+
+def preflight_core_archive_observer(paths, archive_path):
+    """Check the Observer bytes embedded in the signed Setup's Core archive."""
+    from zipfile import BadZipFile, ZipFile
+    from zlib import error as DeflateError
+
+    try:
+        with ZipFile(archive_path) as archive:
+            assets = [entry for entry in archive.infolist()
+                      if entry.filename == '_internal/setup-updater/EndpointSetupUpdater.ps1']
+            if len(assets) != 1 or not 0 < assets[0].file_size <= _LIMIT or assets[0].flag_bits & 1:
+                raise ObserverArchiveFormatError('Invalid Observer archive entry')
+            with archive.open(assets[0]) as stream:
+                raw = stream.read(_LIMIT + 1)
+        text = raw.decode('utf-8-sig').replace('\r\n', '\n')
+    except (BadZipFile, UnicodeError, NotImplementedError, DeflateError, EOFError) as error:
+        if isinstance(error.__context__, OSError):
+            # ZipFile wraps failures while seeking the end record as BadZipFile.
+            raise error.__context__ from None
+        raise ObserverArchiveFormatError('Invalid Observer archive content') from error
+    source, marker, signature = text.partition('# SIG # Begin signature block')
+    versions = re.findall(r"^\$script:ClientVersion='([0-9]+\.[0-9]+\.[0-9]+)'$", source, re.M)
+    if len(raw) != assets[0].file_size or len(versions) != 1 or not marker or '# SIG # End signature block' not in signature:
+        raise ObserverArchiveFormatError('Invalid Observer script payload')
+    _preflight_destination(paths, versions[0], raw)
+
+
+class ObserverDestinationConflict(ValueError):
+    """An existing Observer installation or state path cannot be reused."""
+
+
+def _preflight_destination(paths, version, raw):
+    try:
+        _administrative_directory(paths.updates_root.parent.parent.parent, 'EndpointPlatformSetupUpdates', create=False)
+        client_root = _administrative_directory(paths.install_root.parent.parent, 'EndpointPlatformSetupUpdater', create=False)
+        if client_root is not None:
+            version_root = _administrative_directory(client_root, version, create=False)
+            if version_root is not None:
+                _matching_administrative_observer(version_root / 'EndpointSetupUpdater.ps1', raw)
+    except ValueError as error:
+        raise ObserverDestinationConflict('UPDATE_STATE_INVALID') from error
+
+
+def provision_packaged_observer(paths):
+    root = _packaged_observer_root(paths)
     asset = root / 'EndpointSetupUpdater.ps1'
     with durable_state._pinned_copy_source(asset):
         asset, raw, metadata = read_packaged_observer(root)
@@ -203,11 +280,7 @@ def provision_packaged_observer(paths):
         state_root = _administrative_directory(paths.updates_root.parent.parent.parent, 'EndpointPlatformSetupUpdates')
         version_root = _administrative_directory(client_root, metadata['client_version'])
         target = version_root / 'EndpointSetupUpdater.ps1'
-        if target.exists():
-            _assert_administrative_file(target)
-            if target.read_bytes() != raw:
-                _fail()
-        else:
+        if not _matching_administrative_observer(target, raw):
             durable_state.write_bytes_atomic(target, raw, trusted_root=version_root, max_bytes=_LIMIT,
                 protect=lambda path: fence.protect_state(path, secret=True))
         with durable_state._pinned_copy_source(target):

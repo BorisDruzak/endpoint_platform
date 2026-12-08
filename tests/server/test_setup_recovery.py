@@ -31,7 +31,12 @@ async def test_recovery_children_preserve_native_hold_and_do_not_replay_setup(db
         phase='recovery_required', safe_code='native_exit_requires_recovery'), now=NOW)
     bridge = build('3.2.163', 'endpoint-windows-core-3.2.163-setup-client')
     source = build('3.2.157', 'endpoint-windows-core-3.2.157-setup-source')
-    db.add_all([bridge, source]); await db.flush()
+    source_instance = DeviceInstance(
+        id=uuid4(), device_id=job.device_id, instance_identifier='before-recovery',
+        agent_version='3.2.157', launcher_version='3.2.158', platform='windows_amd64',
+        last_seen_at=NOW - timedelta(seconds=2),
+    )
+    db.add_all([bridge, source, source_instance]); await db.flush()
     await record_presence(db, job.device_id, dict(client_version='1.0.3', ready=True, core_version='3.2.157', foundation_version='3.2.158'), now=NOW)
     prep = await request_client_recovery(db, job.id, 'Repair observer after verified native exit',
         actor='test-admin', request_id='recover', now=NOW)
@@ -43,6 +48,11 @@ async def test_recovery_children_preserve_native_hold_and_do_not_replay_setup(db
     child.status = 'applied'
     await record_presence(db, job.device_id, dict(client_version='1.0.5', ready=True,
         core_version='3.2.163', foundation_version='3.2.158'), now=NOW)
+    await advance_preparations(db, now=NOW)
+    assert job.status == 'recovery_required' and prep.status == 'recovering_client'
+    assert prep.return_rollout_id is None
+    source_instance.agent_version = '3.2.163'
+    source_instance.last_seen_at = NOW - timedelta(seconds=1)
     await advance_preparations(db, now=NOW)
     assert job.status == 'recovery_required' and prep.status == 'recovering_source'
     returned = await db.scalar(select(UpdateTarget).where(UpdateTarget.rollout_id == prep.return_rollout_id))

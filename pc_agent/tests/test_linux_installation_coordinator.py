@@ -660,8 +660,8 @@ def test_machine_unit_proof_keeps_legacy_shape_outside_repair(monkeypatch):
     assert backend._unit_state('endpoint-agent.service') == {**legacy, 'SubState': 'running'}
 
 
-@pytest.mark.parametrize('core_marker_written', [False, True])
-def test_pre_native_abort_preserves_owned_partial_ready_files(monkeypatch, core_marker_written):
+@pytest.mark.parametrize('core_marker', [None, 'core-ready', 'core-updater-ready'])
+def test_pre_native_abort_preserves_owned_partial_ready_files(monkeypatch, core_marker):
     from pc_agent.platform.linux.installation_coordinator import NativeCoordinator, RPMBackend
     from pc_agent.platform.linux.installation_lifecycle import LifecycleJournal
     from pc_agent.platform.linux import installation_user_sessions as sensors
@@ -673,8 +673,8 @@ def test_pre_native_abort_preserves_owned_partial_ready_files(monkeypatch, core_
     journal.settle(exact_native_state=True, device_id=str(uuid4()))
     proof = {'operation_id': prior['id'], 'source_revision': prior['source']['source_revision']}
     store.save('support-pending', proof)
-    if core_marker_written:
-        store.save('core-ready', proof)
+    if core_marker:
+        store.save(core_marker, proof)
     monkeypatch.setattr(backend, 'preflight', lambda *_: None)
     monkeypatch.setattr(backend, '_unit_state', lambda _: {'LoadState':'not-found','NeedDaemonReload':'no'})
     monkeypatch.setattr(sensors, 'session_ids', lambda: [])
@@ -685,11 +685,13 @@ def test_pre_native_abort_preserves_owned_partial_ready_files(monkeypatch, core_
     with pytest.raises(KeyboardInterrupt):
         coordinator.operate('upgrade', source(), [], device_id=None)
     assert store.json('support-pending') == proof
-    assert store.json('core-ready', missing=True) == (proof if core_marker_written else None)
+    if core_marker:
+        assert store.json(core_marker) == proof
     assert coordinator.reconcile(device_id=None) == 'preparation_recovered'
     assert journal.state()['operation']['id'] == prior['id']
     assert store.json('support-pending') == proof
-    assert store.json('core-ready', missing=True) == (proof if core_marker_written else None)
+    if core_marker:
+        assert store.json(core_marker) == proof
     assert store.read('runtime-ready', missing=True) is None
 
 @pytest.mark.parametrize('fault', [

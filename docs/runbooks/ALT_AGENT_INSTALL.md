@@ -420,8 +420,11 @@ Missing authorization or a bad signature rejects the operation before stopping
 Core. Use the signed native RPM workflow to deploy the fixed launcher itself.
 
 Verify the lifecycle in this order: `requested`, `scheduled`, service restart, then
-`applied` (or `failed`/`rolled_back`). A `scheduled` acknowledgement alone is
-not success. Pausing a rollout stops new recommendations and acknowledgements,
+`applied` (or `failed`/`rolled_back`). Core reports `applied` after the selected
+process survives the launcher's 20-second immediate-crash window and reaches
+the Gateway. ALT OTA accepts the canary channel. A legacy stable assignment
+reports `failed` with `unsupported_alt_channel` before scheduling a handoff.
+Pausing a rollout stops new recommendations and acknowledgements,
 but an already assigned target may still submit its terminal launcher outcome;
 complete the paused rollout only after every target is terminal.
 
@@ -458,10 +461,11 @@ account and cannot write `/opt/endpoint-agent`. A root-owned
 version and source-revision identities; it contains no path or command. A
 successful root update first re-verifies the selected release and records it in
 root-owned `/opt/endpoint-agent/previous.json`, then publishes the candidate.
-Selector publication is the commit point: replay of the same pending operation
-preserves the distinct previous selector and resumes only durable history and
-request cleanup. A failed selector replacement restores the former
-`previous.json` record. If that authority is missing or inconsistent on replay,
+The worker reports success after syncing selector and history directories and
+removing the pending request. If the selector is already visible when its
+directory flush fails, the worker preserves the pending request and rollback
+selector for replay. A failure before replacing the selector restores the
+former `previous.json` record. If that authority is missing or inconsistent on replay,
 the worker quarantines the pending record and publishes a fixed failure record
 instead of leaving the path unit in an activation loop.
 The root update helper asks the fixed stable launcher to check the archive

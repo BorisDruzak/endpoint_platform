@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import struct
+import sys
 import uuid
 import time
 
@@ -110,6 +111,39 @@ class InstallerServices:
             if self.api.QueryServiceStatus(handle)[1]!=1: raise ValueError('UPDATE_IN_PROGRESS')
             result[name]={'start_type':config[1],'delayed_auto':delayed}
         return result
+
+    def service_sids(self):
+        # The compound prepare and restore callers also check the stopped SCM
+        # registrations through snapshot() while holding these same handles.
+        if any(handle is None for handle in self.handles.values()):
+            raise ValueError('RESTORE_SERVICE_SID_CHANGED')
+        values = {name: self.api.QueryServiceConfig2(handle, self.api.SERVICE_CONFIG_SERVICE_SID_INFO)
+                  for name, handle in self.handles.items()}
+        if any(type(value) is not int or value not in {0, 1, 3} for value in values.values()):
+            raise ValueError('RESTORE_SERVICE_SID_CHANGED')
+        return values
+
+    def restore_service_sids(self, expected, *, apply):
+        current = self.service_sids()
+        if expected is None:
+            # Legacy plans have no pre-MSI SID evidence. Verify the package
+            # contract, but never infer authority to repair a missing SID.
+            if any(value != 1 for value in current.values()):
+                raise ValueError('RESTORE_SERVICE_SID_CHANGED')
+            return
+        if (not isinstance(expected, dict) or expected.keys() != current.keys()
+                or any(type(value) is not int or value not in {1, 3}
+                       or current[name] not in {0, value} for name, value in expected.items())):
+            raise ValueError('RESTORE_SERVICE_SID_CHANGED')
+        if apply:
+            for name, value in expected.items():
+                if current[name] != value:
+                    self.checkpoint()
+                    self.api.ChangeServiceConfig2(self.handles[name], self.api.SERVICE_CONFIG_SERVICE_SID_INFO, value)
+                self.checkpoint()
+                self.flush(name)
+            if self.service_sids() != expected:
+                raise ValueError('RESTORE_SERVICE_SID_CHANGED')
 
     def _apply(self,desired):
         # Validate both registrations before the first configuration mutation.
@@ -795,7 +829,7 @@ def _verify_normal_support_uninstall(expected, paths, capability):
 
 def _execute_authorized_phase(client,paths,*,feature_states=None,rollback_disabled='',uninstall_finalization='',upgrade_detected=None,complete=True):
     """One fixed phase after native peer authentication; no mutex reacquisition."""
-    from . import durable_state,installation_provenance as provenance,msi_inventory,installer_data_security
+    from . import core_genesis,durable_state,installation_provenance as provenance,msi_inventory,installer_data_security
     from .installer_fence import read_fence,publish_fence,protect_state
     capability=client.capability
     request=_request_data(paths,capability)
@@ -827,6 +861,19 @@ def _execute_authorized_phase(client,paths,*,feature_states=None,rollback_disabl
         else:
             from .compound_upgrade_plan import has_active_upgrade
             if has_active_upgrade(paths) or read_fence(paths) is not None: raise ValueError('UPDATE_IN_PROGRESS')
+            # The initial target inspection has no bound selectors. The
+            # predecessor helper also inspects with install intent, but its
+            # pre-bound selection is not the Observer being provisioned.
+            if (capability['operation'] == 'install' and getattr(sys, 'frozen', False)
+                    and capability['selected'] is None and capability['previous'] is None):
+                from .native_setup_observer import ObserverDestinationConflict, preflight_packaged_observer
+                try:
+                    preflight_packaged_observer(paths)
+                except ObserverDestinationConflict:
+                    result = {'observer_destination_conflict': True}
+                    if complete:
+                        client.request('complete', result)
+                    return result
             inspected=(provenance.inspect_runtime_retirement(paths,expected) if capability['operation']=='retire-initial-runtime' else
                 provenance.inspect_installed_core(paths,resulting_foundation=expected.package.version))
             result=_digests(inspected)
@@ -834,6 +881,12 @@ def _execute_authorized_phase(client,paths,*,feature_states=None,rollback_disabl
                 foundation=provenance.verified_foundation_release(paths)
                 if foundation is not None:
                     result['foundation_release']=foundation
+                    if (getattr(sys, 'frozen', False) and capability['selected'] is None
+                            and capability['previous'] is None):
+                        from .companion_processes import legacy_browser_upgrade_block
+                        blocked = legacy_browser_upgrade_block(paths, foundation, expected.package.version)
+                        if blocked:
+                            result['legacy_browser_admission'] = blocked
                     from .legacy_foundation_upgrade import canonical_release
                     if canonical_release(foundation) is not None:result['foundation_kind']='canonical-legacy'
     elif phase=='verify-settled':
@@ -885,6 +938,7 @@ def _execute_authorized_phase(client,paths,*,feature_states=None,rollback_disabl
         with durable_state.installer_mutation_checkpoints(client.checkpoint):
             if phase=='prepare':
                 _settled(paths)
+                pristine_core=False
                 if capability['recovery']:
                     fence=read_fence(paths)
                     if fence is None or any(fence[key]!=_public_fence(expected,capability)[key] for key in ('transaction_id','package','operation','selected','previous')):
@@ -897,6 +951,7 @@ def _execute_authorized_phase(client,paths,*,feature_states=None,rollback_disabl
                     if read_fence(paths) is not None: raise ValueError('UPDATE_IN_PROGRESS')
                     _matching_inspection(paths,expected,capability,retirement=capability['operation']=='retire-initial-runtime')
                 if not capability['recovery'] and capability['operation']=='install':
+                    pristine_core=core_genesis.observe_pristine_core(paths,capability)
                     foundation=(provenance.verified_foundation_release(paths) if 'compound' not in capability else None)
                     installer_data_security.prepare(paths,data_request)
                     result={'result':provenance.prepare_installer_provenance(paths,request)}
@@ -924,6 +979,9 @@ def _execute_authorized_phase(client,paths,*,feature_states=None,rollback_disabl
                 else:
                     with InstallerServices(paths,checkpoint=client.checkpoint) as services:
                         original=(fence['service_startup'] if capability['recovery'] else services.snapshot())
+                        if pristine_core and all(value is None for value in original.values()):
+                            core_genesis.record_pristine_core(
+                                paths,capability,expected.package.sha256,provenance._selector_bytes(expected.identity))
                         if not capability['recovery']: publish_fence(paths,_public_fence(expected,capability,original))
                         services.quarantine(original,recovery=capability['recovery'])
                         _settled(paths)
@@ -1020,9 +1078,22 @@ def _execute_authorized_phase(client,paths,*,feature_states=None,rollback_disabl
                         verify_completed_replacement(paths,request)
                     installer_data_security.verify_preserved(paths,data_request)
                     msi_inventory.verify_installed(expected.package,paths.install_root)
-                    provenance.inspect_installed_core(paths,resulting_foundation=expected.package.version)
+                    installed=provenance.inspect_installed_core(paths,resulting_foundation=expected.package.version)
                     with msi_inventory.verified_foundation_bytes(expected,paths.install_root):
-                        with InstallerServices(paths,checkpoint=client.checkpoint,include_browser=True) as services: services.restore_final()
+                        with InstallerServices(paths,checkpoint=client.checkpoint,include_browser=True) as services:
+                            fence=read_fence(paths)
+                            if (
+                                installed.current is not None and fence is not None
+                                and fence['transaction_id']==capability['transaction_id']
+                                and fence['phase'] in {'reconciling','complete'}
+                                and all(value is None for value in fence['service_startup'].values())
+                            ):
+                                installed_services=services.snapshot()
+                                if all((installed_services[name] or {}).get('start_type') == 4
+                                       for name in ('EndpointAgent','EndpointAgentUpdater')):
+                                    core_genesis.establish_pristine_core(
+                                        paths,capability,expected.package.sha256,installed.current.selector_bytes)
+                            services.restore_final()
                 elif capability['operation']=='retire-initial-runtime':
                     if msi_inventory.verify_foundation(expected.package,paths.install_root,expected=expected)!='foundation_only': raise ValueError('PROVENANCE_CONFLICT')
                     _matching_inspection(paths,expected,capability)

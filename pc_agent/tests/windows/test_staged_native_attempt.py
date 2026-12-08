@@ -22,7 +22,7 @@ def attempt(recovery, staged, monkeypatch):
     monkeypatch.setattr(module,'_validate_recovery_inputs',lambda *_:{'boot':original})
     monkeypatch.setattr(marker,'capture',capture)
     monkeypatch.setattr(marker,'present',lambda _,token:tokens[token])
-    monkeypatch.setattr(companion_processes, 'stop_tray_companions', lambda _: None)
+    monkeypatch.setattr(companion_processes, 'stop_tray_companions', lambda *_, **__: None)
     return paths,binding,cap,tokens,original
 
 
@@ -32,8 +32,9 @@ def test_native_attempt_stops_companions_before_publication(attempt, monkeypatch
     paths, binding, cap, _, _ = attempt
     stopped = []
 
-    def stop(companion_paths):
+    def stop(companion_paths, *, include_browser_bridge=False):
         assert companion_paths == paths
+        assert include_browser_bridge
         assert module._native_attempt(paths, module.state.read_staged_update(paths)) is None
         stopped.append(True)
 
@@ -51,7 +52,8 @@ def test_native_attempt_does_not_publish_when_companion_stop_fails(attempt, monk
 
     paths, binding, cap, _, _ = attempt
 
-    def stop(_):
+    def stop(_, *, include_browser_bridge=False):
+        assert include_browser_bridge
         raise RuntimeError('companion did not stop')
 
     monkeypatch.setattr(companion_processes, 'stop_tray_companions', stop)

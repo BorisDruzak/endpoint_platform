@@ -105,6 +105,19 @@ returning SCM status or scheduling an update. The Core allows five seconds
 for cancellation before exiting itself. The updater requires confirmed SCM
 stop before selector publication or restart after a failed stop.
 
+For a verified first install, `core_genesis.py` binds the absence of a prior
+Core to the authenticated Setup transaction and its exact MSI and selector.
+Setup initializes the stopped owner while both services are still disabled.
+Setup writes the update directory and initial journal with SYSTEM ownership
+so the offline updater accepts the same protected paths on the first attempt.
+The first OTA can use the normal shutdown receipt in the same Windows boot.
+An existing or unreadable owner remains subject to the shutdown proof rules.
+
+A protected `update-waiting.json` binds a deferred worker result to the
+pending operation ID and artifact digest. The Windows online owner sends
+the allowlisted reason in the update acknowledgement. The rollout remains in
+its active stage until an ordinary terminal report arrives.
+
 Gateway WSS EOF/abnormal closure (including aiohttp CLOSED/CLOSING sentinels)
 uses the existing retry lifecycle instead of ending the Windows service. A
 sentinel retains the socket's real close code, so credential and policy
@@ -725,7 +738,11 @@ Before switching, `check_candidate_executable` runs only the fixed
 `pc_agent.exe --print-version` CLI from the published candidate while the old
 agent remains selected. It holds every candidate-file pin, verifies the full
 payload before and after execution, and requires exact bounded output and a
-live owner. Windows execution metadata binds the retained handle owner, group,
+live owner. The exact version-only CLI returns before importing the service
+runtime. The probe allows up to 120 seconds for cold launch and result. Native
+diagnostics distinguish timeout, excess output, nonzero exit and unexpected
+version without recording the child output. Windows execution metadata binds
+the retained handle owner, group,
 DACL and file attributes; loader-updated ChangeTime is not a content identity.
 This offline executability check grants no Native or trial proof.
 

@@ -500,7 +500,7 @@ def _barrier(record):
             'new_package_sha256': record['new']['package']['package_sha256']}
 
 
-def publish_plan(paths, capability, record):
+def publish_plan(paths, capability, record, *, source_service_sids=None):
     from .installation_provenance import _archive_directory
     validate_bound_plan(record, capability)
     root = _root(paths, capability)
@@ -527,6 +527,9 @@ def publish_plan(paths, capability, record):
     _immutable_json(history/'barrier.json',_barrier(record))
     if previous is not None:
         _immutable_json(root/'predecessor.json',previous,secret=True)
+    if source_service_sids is not None:
+        _immutable_json(root/'source-service-sids.json',
+                        {'barrier': _barrier(record), 'services': source_service_sids}, secret=True)
     _immutable_json(root/'prepared-plan.json',record,secret=True,maximum=_MAX_PLAN)
     durable_state.write_json_atomic(path, record, trusted_root=root, max_bytes=_MAX_PLAN,
         protect=lambda target: installer_fence.protect_state(target, secret=True))

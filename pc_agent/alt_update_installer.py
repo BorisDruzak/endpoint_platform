@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, Iterator
 
+from pc_agent.update_eligibility import ALT_UNSUPPORTED_CHANNEL
+
 
 _SEMVER = re.compile(
     r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
@@ -58,6 +60,10 @@ class _Manifest:
     files: dict[str, tuple[str, int]]
 
 
+class _DirectoryCommitPending(OSError):
+    """The rename is visible but its parent directory flush failed."""
+
+
 def preflight_alt_update(
     install_root: Path, data_root: Path, pending_path: Path
 ) -> tuple[bool, str]:
@@ -70,33 +76,32 @@ def preflight_alt_update(
     except (OSError, ValueError):
         # The existing recovery path repairs invalid update state after stopping Core.
         return True, "pending state requires worker validation"
-    try:
-        _require_update_space(data_root / "updates", _MAX_HISTORY_BYTES, 4)
-        source_revision = _authorized_source_revision(payload)
-        with _verified_artifact(install_root, data_root, payload) as artifact:
-            manifest, expanded, inodes = _inspect_archive(artifact, payload["version"])
-            if manifest.source_revision != source_revision:
-                raise ValueError("ALT OTA authorization source mismatch")
-            _require_update_space(install_root / "versions" / "_alt_update_staging", expanded, inodes)
-    except (OSError, ValueError, EOFError, tarfile.TarError, zlib.error) as exc:
-        reason = (
-            "alt_update_no_space"
-            if isinstance(exc, OSError) and exc.errno == errno.ENOSPC
-            else "invalid_alt_archive"
-        )
+    reason = ALT_UNSUPPORTED_CHANNEL
+    if payload["channel"] == "canary":
         try:
-            with _pinned_updates_dir(data_root) as (updates, updates_fd):
-                current = _load_pending(
-                    data_root, pending_path, updates=updates, updates_fd=updates_fd
-                )
-                if current == payload:
-                    _record_failed_update(data_root, pending_path, payload, reason=reason)
-        except (OSError, ValueError):
-            # If the state filesystem cannot record the outcome, preserve the
-            # running Core and let systemd report the rejection.
-            pass
-        return False, reason
-    return True, "ALT archive and staging space checked"
+            _require_update_space(data_root / "updates", _MAX_HISTORY_BYTES, 4)
+            source_revision = _authorized_source_revision(payload)
+            with _verified_artifact(install_root, data_root, payload) as artifact:
+                manifest, expanded, inodes = _inspect_archive(artifact, payload["version"])
+                if manifest.source_revision != source_revision:
+                    raise ValueError("ALT OTA authorization source mismatch")
+                _require_update_space(install_root / "versions" / "_alt_update_staging", expanded, inodes)
+            return True, "ALT archive and staging space checked"
+        except (OSError, ValueError, EOFError, tarfile.TarError, zlib.error) as exc:
+            reason = (
+                "alt_update_no_space"
+                if isinstance(exc, OSError) and exc.errno == errno.ENOSPC
+                else "invalid_alt_archive"
+            )
+    try:
+        with _pinned_updates_dir(data_root) as (updates, updates_fd):
+            current = _load_pending(data_root, pending_path, updates=updates, updates_fd=updates_fd)
+            if current == payload:
+                _record_failed_update(data_root, pending_path, payload, reason=reason)
+    except (OSError, ValueError):
+        # If failure cannot be recorded, preserve the running Core and pending request.
+        pass
+    return False, reason
 
 
 def apply_alt_update(
@@ -109,7 +114,6 @@ def apply_alt_update(
         Path(pending_path),
     )
     payload: dict[str, Any] | None = None
-    committed = False
     recoverable_target = False
     retained = ExitStack()
     try:
@@ -117,6 +121,9 @@ def apply_alt_update(
             payload = _load_pending(
                 data_root, pending_path, updates=updates, updates_fd=updates_fd
             )
+        if payload["channel"] != "canary":
+            _record_failed_update(data_root, pending_path, payload, reason=ALT_UNSUPPORTED_CHANNEL)
+            return False, ALT_UNSUPPORTED_CHANNEL
         _require_update_space(data_root / "updates", _MAX_HISTORY_BYTES, 4)
         source_revision = _authorized_source_revision(payload)
         artifact_path = retained.enter_context(
@@ -176,53 +183,50 @@ def apply_alt_update(
             except (OSError, ValueError, json.JSONDecodeError) as exc:
                 _reject_inconsistent_update_replay(data_root, pending_path, payload)
                 return False, type(exc).__name__
-            committed = True
+            _fsync_directory(install_root)
         else:
             prior_previous = _load_optional_selector(previous_path, root_authority=True)
             _write_selector_record(previous_path, current)
             try:
                 _write_selector(install_root / "current.json", manifest)
+            except _DirectoryCommitPending:
+                # The candidate is already visible. Keep its rollback authority
+                # and the pending request for a durable replay.
+                raise
             except Exception:
                 if prior_previous is None:
                     previous_path.unlink(missing_ok=True)
+                    _fsync_directory(install_root)
                 else:
                     _write_selector_record(previous_path, prior_previous)
                 raise
-            committed = True
             previous = current
-        committed = True
-        try:
-            _append_history(
-                data_root,
-                {
-                    "operation_id": payload["operation_id"],
-                    "previous_version": previous["version"],
-                    "success": True,
-                    "version": manifest.version,
-                },
+        _append_history(
+            data_root,
+            {
+                "operation_id": payload["operation_id"],
+                "previous_version": previous["version"],
+                "success": True,
+                "version": manifest.version,
+            },
+        )
+        with _pinned_updates_dir(data_root) as (updates, updates_fd):
+            observed = _load_pending(
+                data_root, pending_path, updates=updates, updates_fd=updates_fd
             )
-            with _pinned_updates_dir(data_root) as (updates, updates_fd):
-                observed = _load_pending(
-                    data_root, pending_path, updates=updates, updates_fd=updates_fd
-                )
-                if observed == payload:
-                    _unlink_update_leaf(updates, updates_fd, "pending_alt_update.json")
-        except (OSError, ValueError, json.JSONDecodeError):
-            # current.json is the commit point.  Leave the pending request for
-            # an idempotent replay instead of reporting an active build failed.
-            return True, manifest.version
+            if observed != payload:
+                return False, "alt_pending_changed"
+            _unlink_update_leaf(updates, updates_fd, "pending_alt_update.json")
         return True, manifest.version
     except (OSError, ValueError, EOFError, tarfile.TarError, zlib.error) as exc:
-        if committed:
-            return True, str(payload["version"] if payload is not None else "committed")
         if recoverable_target:
-            # The candidate tree is structurally complete but has not crossed
-            # selector publication. Preserve the fixed pending request so the
-            # root worker can fsync/verify and finish on its next activation.
+            # A complete candidate can replay selector durability or history.
             return False, type(exc).__name__
         try:
+            reason = (ALT_UNSUPPORTED_CHANNEL if payload and payload["channel"] != "canary"
+                      else "invalid_alt_pending_update")
             _record_failed_update(
-                data_root, pending_path, payload, reason="invalid_alt_pending_update"
+                data_root, pending_path, payload, reason=reason
             )
         except (OSError, ValueError):
             # Preserve the pending operation if the failure cannot be recorded.
@@ -266,7 +270,7 @@ def apply_alt_rollback(install_root: Path, data_root: Path) -> tuple[bool, str]:
     """Apply one fixed, root-mediated ALT rollback request."""
     install_root, data_root = Path(install_root), Path(data_root)
     request = data_root / "updates" / ROLLBACK_REQUEST_NAME
-    committed = False
+    replayable = False
     try:
         with _pinned_updates_dir(data_root) as (updates, updates_fd):
             payload = _load_rollback_request(
@@ -296,29 +300,23 @@ def apply_alt_rollback(install_root: Path, data_root: Path) -> tuple[bool, str]:
             if payload != authorized or previous != rollback:
                 raise ValueError("ALT rollback request is not root-authorized")
             _verify_selected_release(install_root, previous)
+            if current not in (crashed, rollback):
+                raise ValueError("ALT rollback current selector is unauthorized")
+            replayable = True
             if current == crashed:
                 _write_selector_record(install_root / "current.json", previous)
-                committed = True
-            elif current == rollback:
-                # Replay after selector commit and before marker/request cleanup.
-                committed = True
             else:
-                raise ValueError("ALT rollback current selector is unauthorized")
-            try:
-                _write_update_json(
-                    updates,
-                    updates_fd,
-                    "last_failed_launch.json",
-                    {
-                        "crashed_version": crashed["version"],
-                        "reason": "startup_crash_rollback",
-                        "rollback_version": previous["version"],
-                    },
-                )
-            except (OSError, ValueError, json.JSONDecodeError) as exc:
-                # Keep the request as a durable recovery record.  A path-unit
-                # replay recognizes current==rollback and finishes the commit.
-                return False, type(exc).__name__
+                _fsync_directory(install_root)
+            _write_update_json(
+                updates,
+                updates_fd,
+                "last_failed_launch.json",
+                {
+                    "crashed_version": crashed["version"],
+                    "reason": "startup_crash_rollback",
+                    "rollback_version": previous["version"],
+                },
+            )
             _unlink_update_leaf(updates, updates_fd, ROLLBACK_REQUEST_NAME)
         try:
             (install_root / PREVIOUS_SELECTOR_NAME).unlink()
@@ -326,7 +324,7 @@ def apply_alt_rollback(install_root: Path, data_root: Path) -> tuple[bool, str]:
             pass
         return True, str(previous["version"])
     except (OSError, ValueError, json.JSONDecodeError) as exc:
-        if not committed:
+        if not replayable:
             _archive_failed_rollback_request(data_root, request)
         return False, type(exc).__name__
 
@@ -415,8 +413,9 @@ def _load_pending(
     if not isinstance(payload, dict) or set(payload) != required:
         raise ValueError("invalid ALT pending schema")
     if (
-        payload["archive_type"] != "tar.gz"
-        or payload["channel"] != "canary"
+        payload["channel"] not in ("canary", "stable")
+        or payload["archive_type"] not in ("tar.gz", "zip")
+        or (payload["channel"] == "canary" and payload["archive_type"] != "tar.gz")
         or payload["target"] != "linux_amd64"
         or payload["requested_by"] != "gateway"
         or not isinstance(payload["requested_reason"], (str, type(None)))
@@ -451,6 +450,8 @@ def _validate_service_state_file(data_root: Path, details: os.stat_result) -> No
 
 def _authorized_source_revision(payload: dict[str, Any]) -> str:
     """Only locally installed, publisher-signed release metadata grants OTA authority."""
+    if payload["channel"] != "canary":
+        raise ValueError(ALT_UNSUPPORTED_CHANNEL)
     digest = payload["sha256"]
     manifest = _OTA_AUTHORIZATIONS / f"{digest}.json"
     signature = manifest.with_suffix(".json.sig")
@@ -904,11 +905,8 @@ def _write_json_atomic(path: Path, payload: dict[str, Any], *, mode: int) -> Non
         temporary.replace(path)
         try:
             _fsync_directory(path.parent)
-        except OSError:
-            # The atomic replace is already the observable commit point.  Do
-            # not report an active selector/request as failed solely because a
-            # post-commit directory durability flush was unavailable.
-            pass
+        except OSError as exc:
+            raise _DirectoryCommitPending(exc.errno, "ALT state directory flush failed") from exc
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -1115,13 +1113,16 @@ def _record_failed_update(
     data_root: Path, pending_path: Path, payload: dict[str, Any] | None, *, reason: str
 ) -> None:
     if payload is not None:
+        entry = {
+            "operation_id": payload["operation_id"],
+            "success": False,
+            "version": payload["version"],
+        }
+        if reason == ALT_UNSUPPORTED_CHANNEL:
+            entry["safe_code"] = reason
         _append_history(
             data_root,
-            {
-                "operation_id": payload["operation_id"],
-                "success": False,
-                "version": payload["version"],
-            },
+            entry,
         )
     _archive_failed_pending(data_root, pending_path, reason=reason)
 
@@ -1262,7 +1263,7 @@ def _repair_updates_dir_at(data_fd: int, data_details: os.stat_result) -> None:
         # Unit tests deliberately run without root.  The root worker enforces
         # ownership through the pinned metadata check immediately afterwards.
         pass
-    _best_effort_fsync(data_fd)
+    os.fsync(data_fd)
 
 
 def _repair_updates_dir_path(data_root: Path) -> Path:
@@ -1357,7 +1358,7 @@ def _write_update_json(
             src_dir_fd=updates_fd,
             dst_dir_fd=updates_fd,
         )
-        _best_effort_fsync(updates_fd)
+        os.fsync(updates_fd)
     finally:
         if descriptor is not None:
             os.close(descriptor)
@@ -1370,9 +1371,10 @@ def _write_update_json(
 def _unlink_update_leaf(updates: Path, updates_fd: int | None, name: str) -> None:
     if updates_fd is None:
         (updates / name).unlink()
+        _fsync_directory(updates)
     else:
         os.unlink(name, dir_fd=updates_fd)
-        _best_effort_fsync(updates_fd)
+        os.fsync(updates_fd)
 
 
 def _quarantine_update_leaf(updates: Path, updates_fd: int | None, name: str) -> None:
@@ -1390,16 +1392,7 @@ def _quarantine_update_leaf(updates: Path, updates_fd: int | None, name: str) ->
     except FileNotFoundError:
         return
     os.replace(name, quarantine, src_dir_fd=updates_fd, dst_dir_fd=updates_fd)
-    _best_effort_fsync(updates_fd)
-
-
-def _best_effort_fsync(descriptor: int) -> None:
-    try:
-        os.fsync(descriptor)
-    except OSError:
-        # The preceding rename/unlink is already visible and determines replay
-        # behavior; retaining that result is safer than misreporting its state.
-        pass
+    os.fsync(updates_fd)
 
 
 def _prepare_updates_dir(data_root: Path) -> Path:

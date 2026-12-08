@@ -25,11 +25,14 @@ from endpoint_server.db.models import (
     AdminUser,
     AuditEvent,
     Device,
+    DeviceCredential,
+    DeviceInstance,
     UpdateBuild,
     UpdateReport,
     UpdateRollout,
     UpdateTarget,
 )
+from endpoint_server.enrollment.linux_models import LinuxEnrollmentBinding
 from endpoint_server.main import create_app
 from endpoint_server.updates.service import (
     create_rollout,
@@ -94,6 +97,7 @@ async def session_provider() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     tables = (
         SetupRelease.__table__, SetupAssignment.__table__, SetupClientPresence.__table__, SetupPreparation.__table__,
         Device.metadata.tables["installation_states"], Device.__table__,
+        DeviceInstance.__table__, DeviceCredential.__table__, LinuxEnrollmentBinding.__table__,
         UpdateBuild.__table__,
         UpdateRollout.__table__,
         UpdateTarget.__table__,
@@ -111,6 +115,37 @@ async def session_provider() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     provider = async_sessionmaker(engine, expire_on_commit=False)
     yield provider
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_rollout_admission_returns_safe_conflict_codes(session_provider):
+    principal = _principal(["updates:write"])
+    async with session_provider() as session:
+        device = Device(id=uuid4(), device_identifier="same-version-device")
+        session.add_all((device, DeviceInstance(
+            id=uuid4(), device_id=device.id, instance_identifier="same-version-instance",
+            agent_version=MANIFEST["version"], platform="linux_amd64",
+        )))
+        await register_build(session, MANIFEST, principal.user.id, "register-admission")
+        await session.commit()
+
+    app = create_app(_settings(), session_provider)
+    app.dependency_overrides[require_admin] = lambda: principal
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)),
+        base_url="https://endpoint.sosnadmin.local",
+    ) as client:
+        for mode, code in (("bulk", "core_canary_not_successful"),
+                           ("canary", "core_target_version_already_installed")):
+            response = await client.post("/api/admin/updates/rollouts", json={
+                "schema_version": "update_rollout_v1", "mode": mode,
+                "build_identifier": MANIFEST["build_identifier"], "device_ids": [str(device.id)],
+            })
+            assert response.status_code == 409
+            assert response.json() == {"detail": code}
+    async with session_provider() as session:
+        assert await session.scalar(select(UpdateRollout.id)) is None
+        assert await session.scalar(select(UpdateTarget.id)) is None
 
 
 @pytest.mark.asyncio

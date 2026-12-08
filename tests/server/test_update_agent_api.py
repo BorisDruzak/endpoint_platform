@@ -25,12 +25,14 @@ from endpoint_server.db.models import (
     AuditEvent,
     Device,
     DeviceCredential,
+    DeviceInstance,
     UpdateBuild,
     UpdateReport,
     UpdateRollout,
     UpdateTarget,
 )
 from endpoint_server.enrollment.credentials import device_token_digest
+from endpoint_server.enrollment.linux_models import LinuxEnrollmentBinding
 from endpoint_server.main import create_app
 from endpoint_server.updates.service import create_rollout, register_build
 import endpoint_server.updates.agent_routes as update_agent_routes
@@ -60,7 +62,7 @@ async def session_provider() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     tables = (
         SetupRelease.__table__, SetupAssignment.__table__, SetupClientPresence.__table__, SetupPreparation.__table__,
         Device.metadata.tables["installation_states"], Device.__table__,
-        DeviceCredential.__table__,
+        DeviceCredential.__table__, DeviceInstance.__table__, LinuxEnrollmentBinding.__table__,
         UpdateBuild.__table__,
         UpdateRollout.__table__,
         UpdateTarget.__table__,
@@ -164,6 +166,55 @@ def _client(app) -> httpx.AsyncClient:
         ),
         base_url="https://endpoint.sosnadmin.local",
     )
+
+
+@pytest.mark.asyncio
+async def test_ack_waiting_reason_is_durable_and_respects_stage_idempotence(session_provider):
+    token = "fixture-waiting-ack"
+    async with session_provider() as session:
+        device = await _seed_device(session, suffix="waiting-ack", token=token)
+        build, target = await _seed_assignment(session, device=device, suffix="waiting-ack")
+        await session.commit()
+    app = create_app(_settings(), session_provider)
+
+    async def current():
+        async with session_provider() as session:
+            stored = await session.get(UpdateTarget, target.id)
+            return stored.status, stored.waiting_reason
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)),
+                                 base_url="https://endpoint.sosnadmin.local",
+                                 headers={"Authorization": f"Bearer {token}"}) as client:
+        async def ack(phase, **options):
+            return await client.post(f"/agent/v1/updates/{target.operation_id}/ack", json={
+                "schema_version": "agent_update_ack_v1", "status": phase, **options,
+            })
+
+        assert (await ack("requested", waiting_reason="disk_insufficient")).status_code == 204
+        assert await current() == ("requested", "disk_insufficient")
+        assert (await ack("requested")).status_code == 204
+        assert await current() == ("requested", "disk_insufficient")
+        assert (await ack("scheduled")).status_code == 204
+        assert await current() == ("scheduled", None)
+        assert (await ack("scheduled", waiting_reason="core_stop_unverified")).status_code == 204
+        assert (await ack("scheduled", waiting_reason="core_stop_unverified")).status_code == 204
+        assert (await ack("requested", waiting_reason=None)).status_code == 204
+        assert await current() == ("scheduled", "core_stop_unverified")
+        assert (await ack("scheduled", waiting_reason=None)).status_code == 204
+        assert await current() == ("scheduled", None)
+        assert (await ack("scheduled", waiting_reason="disk_insufficient")).status_code == 204
+        report = await client.post(f"/agent/v1/updates/{target.operation_id}/reports", json={
+            "schema_version": "agent_update_report_v1", "report_key": "result", "status": "applied",
+            "reported_version": build.version,
+        })
+        assert report.status_code == 200
+        assert await current() == ("applied", None)
+
+    async with session_provider() as session:
+        changes = (await session.scalars(select(AuditEvent).where(
+            AuditEvent.object_identifier == str(target.id), AuditEvent.action == "updates.target_waiting_changed",
+        ).order_by(AuditEvent.created_at))).all()
+        assert [event.details["waiting_reason"] for event in changes] == ["core_stop_unverified", None, "disk_insufficient"]
 
 
 @pytest.mark.asyncio

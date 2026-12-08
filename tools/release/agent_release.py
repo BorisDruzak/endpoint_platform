@@ -23,6 +23,7 @@ from tools.release import (
 
 CATALOG = "docs/releases/current-agent-release.json"
 AGENT_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+WINDOWS_SETUP_VERSION = re.compile(rf"(?P<runtime>{AGENT_VERSION.pattern})(?:[-+]setup\.[1-9][0-9]*)?")
 PACKAGE_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+-[0-9][a-zA-Z0-9.+~]*")
 SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 GIT_SHA = re.compile(r"[0-9a-fA-F]{40}")
@@ -53,7 +54,9 @@ def _receipt(root: Path, name: str) -> dict[str, Any]:
 
 def _windows(root: Path, catalog: dict[str, Any]) -> dict[str, Any]:
     primary = catalog["primary_windows_release"]
-    version = _field(primary, "version", AGENT_VERSION)
+    version = primary["version"]
+    if not isinstance(version, str) or (version_match := WINDOWS_SETUP_VERSION.fullmatch(version)) is None:
+        raise ValueError("Invalid value for version")
     receipt = _receipt(root, primary["record"])
     if receipt["version"] != version:
         raise ValueError("Windows primary release version differs from its receipt")
@@ -67,7 +70,7 @@ def _windows(root: Path, catalog: dict[str, Any]) -> dict[str, Any]:
     rollout_id = str(UUID(policy["release_id"]))
     rollout_version = _field(rollout, "release", AGENT_VERSION)
     target_matches = rollout_id == str(UUID(receipt["full_setup_update"]["release_id"]))
-    if target_matches and rollout_version != version:
+    if target_matches and rollout_version != version_match["runtime"]:
         raise ValueError("Windows rollout version differs from the matching release receipt")
     if type(policy["enabled"]) is not bool:
         raise ValueError("Windows rollout enabled flag must be boolean")

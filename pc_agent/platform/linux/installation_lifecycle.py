@@ -13,6 +13,7 @@ from endpoint_contracts.linux_installation_lifecycle import LinuxNativeSource, L
 from pc_agent.platform.linux.support_access_native import PrivateStore, SupportPaths, _directory
 
 INSTALLATION_ROOT = Path('/var/lib/endpoint-agent-installation')
+PARTIAL_READY_MARKERS = ('support-pending', 'core-ready', 'core-updater-ready')
 
 
 class InstallationPending(RuntimeError):
@@ -34,6 +35,7 @@ class InstallationStore(PrivateStore):
 
     def invalidate_core_ready(self):
         self._invalidate_marker('core-ready')
+        self._invalidate_marker('core-updater-ready')
 
     def invalidate_support_pending(self):
         self._invalidate_marker('support-pending')
@@ -85,7 +87,7 @@ class LifecycleJournal:
         if os.name == 'posix':
             operation['owner_starttime'] = Path('/proc/self/stat').read_text().rsplit(')',1)[1].split()[19]
             operation['owner_boot_id'] = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
-        previous_markers = [self.store.json(name, missing=True) for name in ('support-pending', 'core-ready')]
+        previous_markers = [self.store.json(name, missing=True) for name in PARTIAL_READY_MARKERS]
         if any(marker is not None for marker in previous_markers):
             if not prior or not prior.get('settled') or prior.get('bootstrap') != 'pending':
                 raise InstallationPending('core_ready_owner_mismatch')
@@ -236,29 +238,44 @@ class LifecycleJournal:
 
     def acknowledged_reinstall(self, device_id):
         """Check the two acknowledged events before granting Core-only readiness."""
+        chain = self._acknowledged_install(device_id, 'install')
+        if chain is None:
+            return False
+        installed, removed = chain
+        return (
+            removed.action == 'removed' and installed.native.user_sensor_nevra is not None
+            and installed.native == removed.native
+        )
+
+    def acknowledged_upgrade(self, device_id):
+        """Check acknowledged same-generation install continuity for an upgrade."""
+        chain = self._acknowledged_install(device_id, 'upgrade')
+        return chain is not None and chain[1].action == 'installed'
+
+    def _acknowledged_install(self, device_id, action):
         state = self.state()
         operation = state['operation']
-        if (not operation or operation['action'] != 'install' or not operation['settled']
+        if (not operation or operation['action'] != action or not operation['settled']
                 or operation['bootstrap'] != 'pending' or state['device_id'] != device_id
                 or operation.get('identity_recovery_required')
-                or not operation['source'].get('user_sensor_nevra')
                 or state['sequence'] < 2 or state['acknowledged'] != state['sequence']):
-            return False
+            return None
         event = LinuxInstallationEventV1.model_validate(operation['event'])
         previous = self.store.json(f'event-{state["sequence"]-1}.json', missing=True)
         if (previous is None
                 or self.store.json(f'event-{state["sequence"]}.json', missing=True) != operation['event']
                 or event.native.model_dump(mode='json') != {**operation['source'], 'exit_code': 0}):
-            return False
-        removed = LinuxInstallationEventV1.model_validate(previous)
-        return (
+            return None
+        prior = LinuxInstallationEventV1.model_validate(previous)
+        if (
             event.action == 'installed' and str(event.device_id) == device_id
             and str(event.event_id) == operation['id'] == state['previous_event_id']
             and str(event.generation_id) == state['generation_id'] and event.sequence == state['sequence']
-            and removed.action == 'removed' and removed.device_id == event.device_id
-            and removed.generation_id == event.generation_id and removed.sequence + 1 == event.sequence
-            and event.previous_event_id == removed.event_id and event.native == removed.native
-        )
+            and prior.device_id == event.device_id and prior.generation_id == event.generation_id
+            and prior.sequence + 1 == event.sequence and event.previous_event_id == prior.event_id
+        ):
+            return event, prior
+        return None
 
     def bootstrap_pending(self):
         operation = self.state()['operation']

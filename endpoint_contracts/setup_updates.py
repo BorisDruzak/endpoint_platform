@@ -1,10 +1,10 @@
 """Full Windows Setup delivery is distinct from the historical Core archive API."""
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from uuid import UUID
 
-from pydantic import Field, StringConstraints, model_validator, field_validator
+from pydantic import AwareDatetime, Field, StringConstraints, model_validator, field_validator
 
 from .base import ContractModelV1
 from .updates import ArtifactNameV1, SafeCodeV1, Sha256V1, UpdateIdentifierV1
@@ -16,6 +16,28 @@ QUALIFIED_SETUP_CLIENT_VERSION = '1.0.6'
 INTERRUPTED_SOURCE_RECOVERY_OBSERVER_VERSIONS = ('1.0.17', '1.0.18')
 PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS = ('1.0.14', '1.0.15', '1.0.16', *INTERRUPTED_SOURCE_RECOVERY_OBSERVER_VERSIONS)
 LEGACY_BROWSER_BLOCK_CODES = ('setup_legacy_browser_active', 'setup_legacy_browser_state_unknown')
+ARTIFACT_PRE_NATIVE_BLOCK_CODES = ('artifact_file_busy', 'artifact_security_blocked')
+SupportServicingReason = Literal['worker_lock_missing', 'worker_lock_held', 'worker_completion_missing',
+    'servicing_host_not_settled', 'servicing_boot_unverified', 'servicing_reboot_not_observed',
+    'servicing_capabilities_unexpected']
+SERVICING_PREREQUISITE_REASONS = frozenset(get_args(SupportServicingReason))
+SupportSetupFailureCode = Literal[
+    'support_not_installed', 'support_install_failed', 'support_dependency_install_failed',
+    'support_dependency_reboot_required', 'support_process_identity_unavailable',
+    'support_process_exit_timeout', 'support_dependency_firewall_conflict',
+    'support_dependency_signature_invalid', 'support_dependency_changed',
+    'support_identity_conflict', 'support_key_role_conflict', 'support_key_generation_failed',
+    'support_key_read_failed', 'support_enrollment_unavailable', 'unsafe_support_acl',
+    'unsafe_support_path', 'invalid_support_origin', 'support_signature_invalid',
+    'support_payload_recovery_required', 'support_service_not_ready', 'support_install_busy',
+    'support_bundle_invalid', 'support_bundle_signature_invalid', 'support_dependency_migration_unsupported',
+    'support_dependency_recovery_required', 'support_registration_conflict',
+    'support_activation_image_restored', 'support_activation_start_restored',
+    'support_activation_readiness_restored',
+]
+SUPPORT_SETUP_FAILURE_CODES = frozenset(get_args(SupportSetupFailureCode))
+SETUP_OBSERVER_TLS_HEADER = 'X-Endpoint-Setup-Observer-Tls'
+SetupObserverTlsCode = Literal['default_os_tls_required', 'endpoint_tls_trust_failed', 'endpoint_tls_handshake_failed']
 QUALIFIED_SETUP_CLIENT_VERSIONS = ('1.0.5', QUALIFIED_SETUP_CLIENT_VERSION, '1.0.7', '1.0.8', '1.0.11', '1.0.13', *PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS)
 LEGACY_SETUP_CLIENT_VERSION = '1.0.4'
 ACTIVE_SETUP_PHASES = ('assigned', 'downloading', 'verified', 'installing', 'verifying', 'recovery_required')
@@ -149,6 +171,8 @@ class SetupProgressV1(ContractModelV1):
     def require_real_completion(self):
         if self.safe_code in LEGACY_BROWSER_BLOCK_CODES and (self.phase != 'blocked' or self.proof is not None):
             raise ValueError('legacy browser reason requires a pre-native block without proof')
+        if self.safe_code in ARTIFACT_PRE_NATIVE_BLOCK_CODES and (self.phase != 'blocked' or self.proof is not None):
+            raise ValueError('artifact reason requires a pre-native block without proof')
         source_restored = self.safe_code == 'native_failed_source_restored'
         interrupted_source = self.safe_code == 'native_interrupted_source_restored'
         if source_restored or interrupted_source:
@@ -208,6 +232,27 @@ class SetupClientHelloV1(ContractModelV1):
         if self.windows_edition is not None and self.client_version not in PROFILE_CAPABLE_SETUP_CLIENT_VERSIONS:
             raise ValueError('Windows profile requires a profile-capable Setup observer')
         return self
+
+
+class SetupSupportInstallResultV1(ContractModelV1):
+    installed: Annotated[bool, Field(strict=True)]
+    error_code: SupportSetupFailureCode | None = None
+    reason: SupportServicingReason | None = None
+    observed_at: AwareDatetime
+
+    @model_validator(mode='after')
+    def require_consistent_failure(self):
+        if self.installed and (self.error_code is not None or self.reason is not None):
+            raise ValueError('an installed result has no Support failure')
+        if self.reason is not None and self.error_code not in (None, 'support_dependency_recovery_required'):
+            raise ValueError('a servicing reason requires a dependency recovery failure')
+        return self
+
+
+class SetupObserverTlsDiagnosticV1(ContractModelV1):
+    client_version: Annotated[WindowsVersion, Field(max_length=17)]
+    safe_code: SetupObserverTlsCode
+    observed_at: AwareDatetime
 
 
 class SetupAssignmentRequestV1(ContractModelV1):

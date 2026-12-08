@@ -148,13 +148,13 @@ printf '[Unit]\nWants=endpoint-agent-native-reboot.service\n' > %buildroot/usr/l
 chmod 0644 %buildroot/usr/lib/systemd/system/reboot.target.d/50-endpoint-native-writeback.conf
 # PID1 checks this private installation-completion proof. Support itself remains
 # independent; lease disable/revocation never clears the native completion gate.
-sed -i '/^\[Unit\]$/a ConditionPathExists=|/var/lib/endpoint-agent-installation/runtime-ready\nConditionPathExists=|/var/lib/endpoint-agent-installation/core-ready' \
+sed -i '/^\[Unit\]$/a ConditionPathExists=|/var/lib/endpoint-agent-installation/runtime-ready\nConditionPathExists=|/var/lib/endpoint-agent-installation/core-ready\nConditionPathExists=|/var/lib/endpoint-agent-installation/core-updater-ready' \
     %buildroot/usr/lib/systemd/system/endpoint-agent.service
 # A pending Core-only bootstrap also survives reboot without starting Support.
 sed -i '/^\[Unit\]$/a ConditionPathExists=!/var/lib/endpoint-agent-installation/support-pending' \
     %buildroot/usr/lib/systemd/system/endpoint-support-access.service
 for native_unit in endpoint-agent-update.service endpoint-agent-update.path endpoint-agent-update-rearm.service; do
-    sed -i '/^\[Unit\]$/a ConditionPathExists=/var/lib/endpoint-agent-installation/runtime-ready' \
+    sed -i '/^\[Unit\]$/a ConditionPathExists=|/var/lib/endpoint-agent-installation/runtime-ready\nConditionPathExists=|/var/lib/endpoint-agent-installation/core-updater-ready' \
         %buildroot/usr/lib/systemd/system/$native_unit
 done
 %endif
@@ -211,6 +211,7 @@ elif [ -e /var/lib/endpoint-agent-installation/runtime-ready ] || [ -L /var/lib/
 fi
 # Even an older installed coordinator must not carry Core-only readiness forward.
 [ ! -e /var/lib/endpoint-agent-installation/core-ready ] && [ ! -L /var/lib/endpoint-agent-installation/core-ready ] || exit 1
+[ ! -e /var/lib/endpoint-agent-installation/core-updater-ready ] && [ ! -L /var/lib/endpoint-agent-installation/core-updater-ready ] || exit 1
 [ ! -e /var/lib/endpoint-agent-installation/support-pending ] && [ ! -L /var/lib/endpoint-agent-installation/support-pending ] || exit 1
 %endif
 if ! getent group endpoint-agent >/dev/null 2>&1; then

@@ -17,6 +17,7 @@ export type UpdateObservability = {
   updated_at: string | null
   terminal_at: string | null
   safe_reason: string | null
+  waiting_reason?: 'core_stop_unverified' | 'disk_insufficient' | null
   report_status: string | null
   reported_version: string | null
   safe_code: string | null

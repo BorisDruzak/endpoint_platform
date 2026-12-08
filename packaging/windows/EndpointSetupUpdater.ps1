@@ -2,7 +2,7 @@
 param([Parameter(Mandatory)][ValidateSet('Install','Run')][string]$Mode)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
-$script:ClientVersion='1.0.13'
+$script:ClientVersion='1.0.18'
 $script:Publisher='4D4C23389F5FF77BC4EB32044761019EAE8FB776'
 $script:Origin='https://endpoint.sosnadmin.local'
 $script:ProgramFiles=[Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
@@ -260,7 +260,12 @@ function Install-SetupClient {
  Write-PrivateJson (Join-Path $script:StateRoot 'client.json') @{client_version=$script:ClientVersion;script_sha256=$sha;installed_at=[DateTime]::UtcNow.ToString('o')}
 }
 function Assert-FullSetupSource($p,$release){
- if($p.schema_version -cne 'endpoint_windows_fleet_preflight_v1' -or $p.target_version -cne $release.version -or $p.eligibility -cnotin @('READY_FOR_SETUP_UPGRADE','ALREADY_CURRENT')){throw 'setup_source_not_supported'}
+ if($p.schema_version -cne 'endpoint_windows_fleet_preflight_v1' -or $p.target_version -cne $release.version){throw 'setup_source_not_supported'}
+ if($p.eligibility -ceq 'OBSERVER_DESTINATION_CONFLICT'){throw 'setup_observer_destination_conflict'}
+ if($p.eligibility -ceq 'OBSERVER_ARCHIVE_INVALID'){throw 'setup_observer_archive_invalid'}
+ if($p.eligibility -ceq 'LEGACY_BROWSER_ACTIVE'){throw 'setup_legacy_browser_active'}
+ if($p.eligibility -ceq 'LEGACY_BROWSER_STATE_UNKNOWN'){throw 'setup_legacy_browser_state_unknown'}
+ if($p.eligibility -cnotin @('READY_FOR_SETUP_UPGRADE','ALREADY_CURRENT')){throw 'setup_source_not_supported'}
  foreach($value in @($p.foundation.native_verified,$p.core.verified,$p.provenance.verified,$p.services.EndpointAgent.identity_valid,$p.services.EndpointAgentUpdater.identity_valid)){if($value -isnot [bool] -or !$value){throw 'setup_source_unverified'}}
  foreach($value in @($p.pending.active_or_degraded,$p.provenance.conflict)){if($value -isnot [bool] -or $value){throw 'setup_source_recovery_active'}}
  foreach($part in @($p.foundation,$p.core)){
@@ -275,6 +280,27 @@ function Assert-FullSetupSource($p,$release){
  return $p.eligibility
 }
 
+function Initialize-ObserverTls {
+ if($null -ne [Net.ServicePointManager]::ServerCertificateValidationCallback){throw 'default_os_tls_required'}
+ $protocolName='SystemDefault'
+ $windows='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+ if((Get-ItemPropertyValue -LiteralPath $windows -Name CurrentBuild -ErrorAction SilentlyContinue) -ceq '14393' -and
+    (Get-ItemPropertyValue -LiteralPath $windows -Name EditionID -ErrorAction SilentlyContinue) -ceq 'EnterpriseS'){
+  $framework='HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full'
+  if((Get-ItemPropertyValue -LiteralPath $framework -Name Release -ErrorAction SilentlyContinue) -eq 394802){
+   # On this 1607/.NET 4.6.2 profile a SystemDefault HTTPS request fails with
+   # E_INVALIDARG. TLS 1.2 uses Schannel policy and standard certificate validation.
+   $protocolName='Tls12'
+  }
+ }
+ if(![Enum]::IsDefined([Net.SecurityProtocolType],$protocolName)){throw 'default_os_tls_required'}
+ $protocol=[Enum]::Parse([Net.SecurityProtocolType],$protocolName)
+ try{
+  if([Net.ServicePointManager]::SecurityProtocol -ne $protocol){
+   [Net.ServicePointManager]::SecurityProtocol=$protocol
+  }
+ }catch{throw 'default_os_tls_required'}
+}
 function Initialize-EndpointClient {
  foreach($name in @('device-credential','enrollment-identity.json','endpoint-ca.crt')){Assert-PrivateLeaf (Join-Path $script:AgentData $name)}
  $identity=Read-BoundedJson (Join-Path $script:AgentData 'enrollment-identity.json') 65536
@@ -287,7 +313,7 @@ function Initialize-EndpointClient {
   if($origin -cnotin @('https://endpoint.sosnadmin.local','https://endpoint-staging.sosnadmin.local')){throw 'endpoint_origin_differs'}
   $script:Origin=$origin
  }
- if([Net.ServicePointManager]::SecurityProtocol -ne [Net.SecurityProtocolType]::SystemDefault -or $null -ne [Net.ServicePointManager]::ServerCertificateValidationCallback){throw 'default_os_tls_required'}
+ Initialize-ObserverTls
  $raw=[IO.File]::ReadAllBytes((Join-Path $script:AgentData 'device-credential'))
  try{$script:Credential=[Text.Encoding]::ASCII.GetString($raw).TrimEnd([char[]]"`r`n");if($script:Credential -cnotmatch '^[A-Za-z0-9_-]{43}$'){throw 'device_credential_invalid'}}finally{[Array]::Clear($raw,0,$raw.Length)}
  Add-Type -AssemblyName System.Net.Http
@@ -295,7 +321,7 @@ function Initialize-EndpointClient {
  $script:Http=[Net.Http.HttpClient]::new($handler);$script:Http.Timeout=[TimeSpan]::FromSeconds(30);$script:Http.MaxResponseContentBufferSize=65536
 }
 function New-EndpointRequest([string]$method,[string]$path,$body){
- if($path -cnotmatch '^/agent/v1/setup-updates/(hello|recommendation|assignments/[0-9a-f-]{36}/(artifact|progress|status))$'){throw 'api_path_invalid'}
+ if($path -cnotmatch '^/agent/v1/setup-updates/(hello|recommendation|support-install-result|assignments/[0-9a-f-]{36}/(artifact|progress|status))$'){throw 'api_path_invalid'}
  $request=[Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::new($method),[uri]($script:Origin+$path))
  $request.Headers.Authorization=[Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer',$script:Credential)
  if($null -ne $body){$request.Content=[Net.Http.StringContent]::new(($body|ConvertTo-Json -Depth 18 -Compress),[Text.Encoding]::UTF8,'application/json')}
@@ -336,24 +362,47 @@ function Send-Progress($job,[string]$phase,$proof=$null,[string]$safeCode=$null)
  $payload=[ordered]@{attempt_id=$job.attempt_id;phase=$phase;safe_code=$safeCode;proof=$proof}
  $job.report=$payload;Save-Job $job
  $response=Invoke-EndpointJson 'POST' ('/agent/v1/setup-updates/assignments/'+$job.assignment_id+'/progress') $payload
- if($response.assignment_id -cne $job.assignment_id -or $response.attempt_id -cne $job.attempt_id -or $response.phase -cne $phase){throw 'progress_ack_differs'}
- $job.phase=$phase;$job.report=$null;Save-Job $job
+ if($response.assignment_id -cne $job.assignment_id -or $response.attempt_id -cne $job.attempt_id){throw 'progress_ack_differs'}
+ $blockedBeforeNative=($phase -ceq 'installing' -and $job.phase -ceq 'verified' -and $job.native_started -ceq $false -and
+  $response.phase -ceq 'blocked' -and $response.safe_code -ceq 'windows_profile_qualification_changed')
+ if($response.phase -cne $phase -and !$blockedBeforeNative){throw 'progress_ack_differs'}
+ $job.phase=$response.phase;$job.report=$null;Save-Job $job
+}
+function Invoke-SetupArtifactFileOperation([scriptblock]$operation){
+ # Retry only Win32 ERROR_SHARING_VIOLATION, and only before native admission.
+ # File.Open preserves the numeric cause that Get-FileHash -LiteralPath can hide.
+ foreach($delay in @(250,750,1500,0)){
+  try{return (& $operation)}catch{
+   $cause=$_.Exception
+   while($cause -and $cause.HResult -ne -2147024864){$cause=$cause.InnerException}
+   if(!$cause){throw}
+   if(!$delay){throw 'artifact_file_busy'}
+   Start-Sleep -Milliseconds $delay
+  }
+ }
+}
+function Get-SetupArtifactHash([string]$path){
+ return (Invoke-SetupArtifactFileOperation {
+  $inputStream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try{(Get-FileHash -InputStream $inputStream).Hash}finally{$inputStream.Dispose()}
+ })
 }
 function Get-SetupArtifact($job,[string]$destination){
- if(Test-Path -LiteralPath $destination){Assert-AdministrativePath $destination;if((Get-Item -LiteralPath $destination).Length -eq $job.release.size -and (Get-FileHash -LiteralPath $destination).Hash -ieq $job.release.sha256){return};throw 'cached_artifact_differs'}
+ if(Test-Path -LiteralPath $destination){Assert-AdministrativePath $destination;if((Get-Item -LiteralPath $destination).Length -eq $job.release.size -and (Get-SetupArtifactHash $destination) -ieq $job.release.sha256){return};throw 'cached_artifact_differs'}
  $partial=$destination+'.partial';Assert-NoReparse $partial
- if(Test-Path -LiteralPath $partial){Assert-AdministrativePath $partial;Remove-Item -LiteralPath $partial}
+ if(Test-Path -LiteralPath $partial){Assert-AdministrativePath $partial;Invoke-SetupArtifactFileOperation {[IO.File]::Delete($partial)}}
  $request=New-EndpointRequest 'GET' ('/agent/v1/setup-updates/assignments/'+$job.assignment_id+'/artifact') $null;$response=$null;$stream=$null;$output=$null
  try{
   $response=$script:Http.SendAsync($request,[Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
   if(!$response.IsSuccessStatusCode){throw ('api_status_'+[int]$response.StatusCode)}
   if($response.Content.Headers.ContentLength -ne $job.release.size){throw 'artifact_size_differs'}
-  $stream=$response.Content.ReadAsStreamAsync().GetAwaiter().GetResult();$output=[IO.File]::Open($partial,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+  $stream=$response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+  $output=Invoke-SetupArtifactFileOperation {[IO.File]::Open($partial,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)}
   $buffer=New-Object byte[] 65536;$received=[long]0
   while($true){$read=$stream.ReadAsync($buffer,0,$buffer.Length);if(!$read.Wait(30000)){throw 'artifact_read_timeout'};$count=$read.Result;if(!$count){break};$received+=$count;if($received -gt $job.release.size){throw 'artifact_size_differs'};$output.Write($buffer,0,$count)}
   $output.Flush($true);$output.Dispose();$output=$null
-  if($received -ne $job.release.size -or (Get-FileHash -LiteralPath $partial).Hash -ine $job.release.sha256){throw 'artifact_integrity_failed'}
-  [IO.File]::Move($partial,$destination)
+  if($received -ne $job.release.size -or (Get-SetupArtifactHash $partial) -ine $job.release.sha256){throw 'artifact_integrity_failed'}
+  Invoke-SetupArtifactFileOperation {[IO.File]::Move($partial,$destination)}
  }finally{if($output){$output.Dispose()};if($stream){$stream.Dispose()};if($response){$response.Dispose()};$request.Headers.Authorization=$null;$request.Dispose()}
 }
 function Initialize-SetupPreflightProcess {
@@ -716,10 +765,31 @@ function Get-ClientHello {
  $service=Get-Service -Name EndpointAgent -ErrorAction SilentlyContinue
  $selector=Read-BoundedJson (Join-Path $script:AgentRoot 'current.json') 4096
  $core=$null;if($selector.version -cmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'){$core=[string]$selector.version}
- $native=Read-BoundedJson (Join-Path $script:InstallerState 'foundation.json') 16384
+ $foundationPath=Join-Path $script:InstallerState 'foundation.json'
+ $digest=$null
+ try{
+  $native=Read-AdministrativeRecord $foundationPath -PublicState
+  $digest=$native.release.package_sha256
+ }catch{
+  $native=Read-BoundedJson $foundationPath 16384
+ }
  $foundation=$null;if($native.schema_version -eq 1 -and $native.release.version -cmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'){$foundation=[string]$native.release.version}
  $ready=($null -ne $service -and $service.Status -eq 'Running' -and $null -ne $core -and !(Test-CoreOrNativeBusy))
- return [ordered]@{client_version=$script:ClientVersion;core_version=$core;foundation_version=$foundation;ready=$ready;safe_code=$(if($ready){$null}else{'client_waiting_for_agent'})}
+ $hello=[ordered]@{client_version=$script:ClientVersion;core_version=$core;foundation_version=$foundation;ready=$ready;safe_code=$(if($ready){$null}else{'client_waiting_for_agent'})}
+ if($foundation -and $digest -is [string] -and $digest -cmatch '^[0-9a-f]{64}$'){$hello.foundation_msi_sha256=$digest}
+ if(!$ready){
+  $advisory=Get-RetainedNativeRecoveryAdvisory
+  if($advisory){$hello.safe_code=$advisory}
+ }
+ $windows=Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
+ if($windows -and $null -ne $windows.UBR){
+  $build="$($windows.CurrentBuild).$($windows.UBR)"
+  if($windows.EditionID -cmatch '^[A-Za-z0-9]{1,64}$' -and $build -cmatch '^[1-9][0-9]{0,8}\.(0|[1-9][0-9]{0,8})$'){
+   $hello.windows_edition=[string]$windows.EditionID
+   $hello.windows_build=$build
+  }
+ }
+ return $hello
 }
 function New-NativeProof($job,$preflight,[string]$outcome,$exitCode,[bool]$companions){
  $private=Compare-PrivateSnapshot $job.private_before (Get-PrivateSnapshot)
@@ -747,7 +817,7 @@ function ConvertTo-SetupCanonicalJson($value){
  if($value -is [byte] -or $value -is [int] -or $value -is [long] -or $value -is [uint64]){return $value.ToString([Globalization.CultureInfo]::InvariantCulture)}
  if($value -is [decimal]){if([decimal]::Truncate($value) -ne $value){throw 'nonintegral_native_record'};return $value.ToString('0',[Globalization.CultureInfo]::InvariantCulture)}
  if($value -is [Collections.IDictionary] -or $value -is [pscustomobject]){
-  $names=[string[]]@($(if($value -is [Collections.IDictionary]){$value.Keys}else{$value.psobject.Properties.Name}));[Array]::Sort($names,[StringComparer]::Ordinal)
+  $names=[string[]]@(if($value -is [Collections.IDictionary]){$value.Keys}else{foreach($property in $value.psobject.Properties){$property.Name}});[Array]::Sort($names,[StringComparer]::Ordinal)
   $parts=@(foreach($name in $names){if($value -is [Collections.IDictionary]){$part=$value[$name]}else{$part=$value.$name};(ConvertTo-SetupCanonicalJson $name)+':'+(ConvertTo-SetupCanonicalJson $part)})
   return '{'+($parts -join ',')+'}'
  }
@@ -762,8 +832,19 @@ function Get-SetupTextHash([string]$text){
  $hash=[Security.Cryptography.SHA256]::Create()
  try{return ([BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)))).Replace('-','').ToLowerInvariant()}finally{$hash.Dispose()}
 }
-function Read-AdministrativeRecord([string]$path,[switch]$PublicState){
- if($PublicState){
+function Read-AdministrativeRecord([string]$path,[switch]$PublicState,[switch]$OperatorResult){
+ if($OperatorResult){
+  Assert-NoReparse $path
+  $parent=[IO.Path]::GetDirectoryName($path)
+  foreach($item in @($parent,$path)){
+   $acl=Get-Acl -LiteralPath $item
+   if(($item -ceq $parent -and !$acl.AreAccessRulesProtected) -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -cnotin @('S-1-5-18','S-1-5-32-544')){throw 'unsafe_state_acl'}
+   foreach($ace in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
+    $sid=$ace.IdentityReference.Value
+    if($ace.AccessControlType -ne 'Allow' -or ($sid -cnotin @('S-1-5-18','S-1-5-32-544') -and ($sid -cne 'S-1-5-32-545' -or ([int]$ace.FileSystemRights -band (-bnot 0x1200a9))))){throw 'unsafe_state_acl'}
+   }
+  }
+ }elseif($PublicState){
   Assert-NoReparse $path;$acl=Get-Acl -LiteralPath $path
   if(!$acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -cnotin @('S-1-5-18','S-1-5-32-544')){throw 'unsafe_state_acl'}
   $readers=@('S-1-5-80-327494974-20047353-929432329-1920152597-707704661','S-1-5-80-1102781572-1373263041-1070489469-7526906-1468061691')
@@ -777,6 +858,50 @@ function Read-AdministrativeRecord([string]$path,[switch]$PublicState){
  $value=Read-BoundedJson $path 65536
  if(!$value -or [EndpointSetupFileEvidence]::Read($path) -cne $before){throw 'recovery_record_changed'}
  return $value
+}
+function Send-SupportInstallResult([bool]$SupportsErrorCode=$false) {
+ $path=Join-Path $script:ProgramData 'Endpoint Platform\Installer\support-install-result.json'
+ if(!(Test-Path -LiteralPath $path)){return}
+ $result=Read-AdministrativeRecord $path -OperatorResult
+ if($result.schema_version -cne 'endpoint_support_install_result_v1' -or $result.installed -isnot [bool] -or
+    $result.updated_at -cnotmatch '(Z|[+-][0-9]{2}:[0-9]{2})$'){return}
+ $observed=[DateTimeOffset]::Parse($result.updated_at)
+ $age=[DateTimeOffset]::UtcNow-$observed
+ if($age.TotalDays -gt 30 -or $age.TotalMinutes -lt -5){return}
+ $observedAt=$observed.UtcDateTime.ToString('o')
+ $cursorPath=Join-Path $script:StateRoot 'support-install-result-sent.json'
+ $cursor=Read-BoundedJson $cursorPath 4096
+ if($cursor -and $cursor.device_id -ceq $script:DeviceId -and $cursor.observed_at -ceq $observedAt){return}
+ $payload=@{installed=$result.installed;reason=$null;observed_at=$observedAt}
+ if($result.installed){
+  if($result.status -cne 'installed' -or $null -ne $result.error_code){return}
+ }else{
+  if($result.status -cne 'unavailable'){return}
+  $code=$result.error_code
+  if($code -isnot [string]){return}
+  if($code -ceq 'support_dependency_recovery_required' -and $result.PSObject.Properties['prerequisite_reason']){
+   if($result.prerequisite_reason -cnotin @('worker_lock_missing','worker_lock_held','worker_completion_missing','servicing_host_not_settled','servicing_boot_unverified','servicing_reboot_not_observed','servicing_capabilities_unexpected')){return}
+   $payload.reason=$result.prerequisite_reason
+  }
+  if($code -cne 'support_dependency_recovery_required'){
+   if(!$SupportsErrorCode){return}
+   if($code -cnotin @(
+    'support_not_installed','support_install_failed','support_dependency_install_failed',
+    'support_dependency_reboot_required','support_process_identity_unavailable',
+    'support_process_exit_timeout','support_dependency_firewall_conflict',
+    'support_dependency_signature_invalid','support_dependency_changed',
+    'support_identity_conflict','support_key_role_conflict','support_key_generation_failed',
+    'support_key_read_failed','support_enrollment_unavailable','unsafe_support_acl',
+    'unsafe_support_path','invalid_support_origin','support_signature_invalid',
+    'support_payload_recovery_required','support_service_not_ready','support_install_busy',
+    'support_bundle_invalid','support_bundle_signature_invalid','support_dependency_migration_unsupported',
+    'support_registration_conflict',
+    'support_activation_image_restored','support_activation_start_restored','support_activation_readiness_restored')){return}
+   $payload.error_code=$code
+  }
+ }
+ $null=Invoke-EndpointJson 'POST' '/agent/v1/setup-updates/support-install-result' $payload
+ Write-PrivateJson $cursorPath @{device_id=$script:DeviceId;observed_at=$observedAt}
 }
 function Assert-StagedOwnerDead($owner){
  if(!$owner -or $owner.pid -isnot [int] -or $owner.pid -lt 1 -or $owner.created -le 0 -or $owner.sid -cne 'S-1-5-18' -or $owner.elevated -cne $true -or $owner.hash -cnotmatch '^[0-9a-f]{64}$'){throw 'recovery_owner_invalid'}
@@ -799,6 +924,67 @@ public static class EndpointSetupOwnerEvidence {
 "@
  }
  [EndpointSetupOwnerEvidence]::RequireDead($owner.pid,[long]$owner.created)
+}
+function Get-RetainedNativeRecoveryAdvisory {
+ # This is a local observation for Hello only. Recovery ownership and Setup
+ # assignment progress continue to use the authenticated installer evidence.
+ try{
+  $stagePath=Join-Path $script:InstallerState 'staged-update.json'
+  if((Read-BoundedJson $stagePath 65536).phase -cne 'switching'){return}
+  $stage=Read-AdministrativeRecord $stagePath -PublicState
+  $uuid='[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+  $operation=$stage.binding.operation_id
+  if($stage.schema_version -cne 'endpoint_windows_staged_update_v1' -or $stage.phase -cne 'switching' -or
+     $null -ne $stage.attempt_id -or !$stage.switched_at -or $operation -cnotmatch ('^'+$uuid+'$') -or
+     (Get-SetupCanonicalHash $stage.binding) -cne $stage.binding_sha256){return}
+  $root=Join-Path $script:InstallerState ('staged-recovery/'+$operation)
+  $attemptPath=Join-Path $root 'reboot.json'
+  $attempt=Read-AdministrativeRecord $attemptPath
+  $ownerHash=Get-SetupCanonicalHash $stage.owner
+  if($attempt.schema_version -ne 2 -or $null -eq $attempt.PSObject.Properties['native_exit'] -or
+     $null -ne $attempt.native_exit -or $attempt.attempt_id -cnotmatch ('^'+$uuid+'$') -or
+     $attempt.boot -cnotmatch ('^registry-boot-v1:'+$uuid+'$') -or $attempt.binding_sha256 -cne $stage.binding_sha256 -or
+     (Get-SetupCanonicalHash $attempt.owner) -cne $ownerHash){return}
+  Assert-StagedOwnerDead $stage.owner
+  $adoptionPath=Join-Path $root 'owner.json'
+  if(Test-Path -LiteralPath $adoptionPath){
+   $adoption=Read-AdministrativeRecord $adoptionPath
+   if($adoption.schema_version -ne 1 -or $adoption.operation_id -cne $operation -or
+      $adoption.binding_sha256 -cne $stage.binding_sha256 -or (Get-SetupCanonicalHash $adoption.original_owner) -cne $ownerHash){return}
+   Assert-StagedOwnerDead $adoption.owner
+  }
+  if(Test-Path -LiteralPath (Join-Path $script:InstallerState 'native-continuation.json')){return}
+
+  $barrier=Read-AdministrativeRecord (Join-Path $script:InstallerState 'upgrade.json') -PublicState
+  if($barrier.schema_version -ne 1 -or $barrier.upgrade_id -cnotmatch ('^'+$uuid+'$') -or $barrier.new_transaction_id -cne $operation -or
+     $barrier.old_package_sha256 -cne $stage.binding.old_release.package_sha256 -or
+     $barrier.new_package_sha256 -cne $stage.binding.new_release.package_sha256){return}
+  $plan=Read-AdministrativeRecord (Join-Path $script:InstallerState ('upgrades/'+$barrier.upgrade_id+'/plan.json'))
+  if($plan.schema_version -ne 1 -or $plan.phase -cne 'prepared' -or $plan.sequence -cne 0 -or
+     $plan.upgrade_id -cne $barrier.upgrade_id -or $plan.new.transaction_id -cne $operation -or
+     $plan.old.transaction_id -cnotmatch ('^'+$uuid+'$') -or (Get-SetupCanonicalHash $plan.owner) -cne $ownerHash -or
+     (Get-SetupCanonicalHash $plan.old.package) -cne (Get-SetupCanonicalHash $stage.binding.old_release) -or
+     (Get-SetupCanonicalHash $plan.new.package) -cne (Get-SetupCanonicalHash $stage.binding.new_release)){return}
+
+  # Report the interrupted uninstall leg only when native entry is recorded.
+  foreach($entry in @(
+   @{path='transaction.json';intent='uninstall';binding=$plan.old;phase='msi-executing'},
+   @{path=('children/'+$operation+'/transaction.json');intent='install';binding=$plan.new;phase='msi-starting'}
+  )){
+   $nativeFence=Read-AdministrativeRecord (Join-Path $script:InstallerState $entry.path) -PublicState
+   $package=$entry.binding.package
+   if($nativeFence.schema_version -ne 1 -or $nativeFence.operation -cne $entry.intent -or
+      $nativeFence.transaction_id -cne $entry.binding.transaction_id -or $nativeFence.phase -cne $entry.phase -or
+      $nativeFence.startup_restored -isnot [bool] -or $nativeFence.startup_restored -or
+      $nativeFence.selected -cne $plan.selected -or $nativeFence.previous -cne $plan.previous -or
+      $nativeFence.package.sha256 -cnotmatch '^[0-9a-f]{64}$' -or $nativeFence.package.sha256 -cne $package.package_sha256 -or
+      $nativeFence.package.product_code -cne $package.product_code -or $nativeFence.package.version -cne $package.version -or
+      $nativeFence.package.source_revision -cne $package.source_revision){return}
+  }
+  if((Get-SetupCanonicalHash (Read-AdministrativeRecord $stagePath -PublicState)) -cne (Get-SetupCanonicalHash $stage) -or
+     (Get-SetupCanonicalHash (Read-AdministrativeRecord $attemptPath)) -cne (Get-SetupCanonicalHash $attempt)){return}
+  return 'local_native_outcome_unconfirmed'
+ }catch{return}
 }
 function Test-RecoveryTask($operation,$inputsRecord,[string]$cache){
  try{
@@ -841,6 +1027,84 @@ function Get-SelectorTreeHash([string]$selectorHex,[string]$selectorPath){
  foreach($name in $names){$item=$files[$name];[void]$lines.Append($item.path+[char]0+[string]$item.size+[char]0+$item.sha256+"`n")}
  return Get-SetupTextHash $lines.ToString()
 }
+function Get-InterruptedSourceRecoveryDescriptor($job,$stage,$operation){
+ $state=$script:InstallerState
+ $archive=Join-Path $state ('signed-interrupted-source/'+$operation)
+ $stagedMirror=Read-AdministrativeRecord (Join-Path $state 'staged-update-recovery.json') -PublicState
+ $original=Read-AdministrativeRecord (Join-Path $archive 'staged-update.json') -PublicState
+ $originalMirror=Read-AdministrativeRecord (Join-Path $archive 'staged-update-recovery.json') -PublicState
+ if((Get-SetupCanonicalHash $stagedMirror) -cne (Get-SetupCanonicalHash $stage) -or
+    (Get-SetupCanonicalHash $originalMirror) -cne (Get-SetupCanonicalHash $original) -or
+    $original.schema_version -cne $stage.schema_version -or $original.phase -cne 'switching' -or
+    $null -ne $original.safe_code -or !$original.switched_at -or $original.switched_at -cne $stage.switched_at -or
+    $original.attempt_id -or $stage.attempt_id -or $stage.sequence -ne ($original.sequence+2) -or
+    $original.binding_sha256 -cne $stage.binding_sha256 -or
+    (Get-SetupCanonicalHash $original.binding) -cne $stage.binding_sha256 -or
+    (Get-SetupCanonicalHash $original.owner) -cne (Get-SetupCanonicalHash $stage.owner)){return $null}
+ Assert-StagedOwnerDead $stage.owner
+
+ $started=[DateTimeOffset]::Parse([string]$job.native_created)
+ $marker=Read-AdministrativeRecord (Join-Path (Get-JobRoot $job.assignment_id) 'native-started.json')
+ if($marker.assignment_id -cne $job.assignment_id -or $marker.attempt_id -cne $job.attempt_id -or
+    $marker.sha256 -cnotmatch '^[0-9a-f]{64}$' -or $marker.sha256 -cne $job.release.sha256){return $null}
+ $launch=[DateTimeOffset]::Parse([string]$marker.utc)
+ $switched=[DateTimeOffset]::Parse([string]$original.switched_at)
+ $ended=[DateTimeOffset]::Parse([string]$job.native_ended)
+ if($launch -gt $started -or ($started-$launch).TotalSeconds -gt 60 -or
+    $switched -lt $started -or $switched -gt $ended){return $null}
+ $attempt=Read-AdministrativeRecord (Join-Path $state ('staged-recovery/'+$operation+'/reboot.json'))
+ if($attempt.schema_version -ne 2 -or $attempt.binding_sha256 -cne $stage.binding_sha256 -or
+    $attempt.PSObject.Properties.Name -cnotcontains 'native_exit' -or $null -ne $attempt.native_exit -or
+    (Get-SetupCanonicalHash $attempt.owner) -cne (Get-SetupCanonicalHash $stage.owner)){return $null}
+
+ $receiptPath=Join-Path $archive 'source-restored.json'
+ Assert-NoReparse $receiptPath
+ $receiptPin=[IO.File]::Open($receiptPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+ try{
+  $receipt=Read-AdministrativeRecord $receiptPath -PublicState
+  $receiptHash=(Get-FileHash -InputStream $receiptPin -Algorithm SHA256).Hash.ToLowerInvariant()
+ }finally{$receiptPin.Dispose()}
+ $checkpoint=Read-AdministrativeRecord (Join-Path $archive 'verified-before.json') -PublicState
+ if(!$receipt -or (Get-SetupCanonicalHash $receipt) -cne (Get-SetupCanonicalHash $checkpoint) -or
+    $receipt.schema_version -ne 1 -or $receipt.operation_id -cne $operation -or
+    $receipt.native_attempt_id -cne $attempt.attempt_id -or $receipt.native_outcome -cne 'unconfirmed' -or
+    $receipt.source_version -cne $job.before.foundation.version -or $receipt.source_msi_sha256 -cne $job.before.foundation.package_sha256 -or
+    $receipt.scope_sha256 -cnotmatch '^[0-9a-f]{64}$'){return $null}
+ $uuid='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+ if($receipt.native_attempt_id -cnotmatch $uuid -or $receipt.compound_id -cnotmatch $uuid){return $null}
+
+ $barrier=Read-AdministrativeRecord (Join-Path $archive 'upgrade.json') -PublicState
+ if($barrier.schema_version -ne 1 -or $barrier.upgrade_id -cne $receipt.compound_id -or
+    $barrier.new_transaction_id -cne $operation -or $barrier.old_package_sha256 -cne $receipt.source_msi_sha256 -or
+    $barrier.new_package_sha256 -cne $job.release.msi_sha256){return $null}
+ if(Test-Path -LiteralPath (Join-Path $state ('children/'+$operation+'/transaction.json'))){return $null}
+ foreach($leg in @(
+  @{name='transaction.json';operation='uninstall';phases=@('msi-starting','msi-executing');package=$stage.binding.old_release},
+  @{name='child-transaction.json';operation='install';phases=@('msi-starting');package=$stage.binding.new_release}
+ )){
+  $fence=Read-AdministrativeRecord (Join-Path $archive $leg.name) -PublicState
+  if($fence.schema_version -ne 1 -or $fence.operation -cne $leg.operation -or $fence.phase -cnotin $leg.phases -or
+     $fence.transaction_id -cnotmatch $uuid -or ($leg.operation -ceq 'install') -ne ($fence.transaction_id -ceq $operation) -or
+     $fence.startup_restored -isnot [bool] -or $fence.startup_restored -or $fence.package.sha256 -cne $leg.package.package_sha256){return $null}
+  foreach($field in @('version','source_revision','product_code')){if(!$leg.package.$field -or $fence.package.$field -cne $leg.package.$field){return $null}}
+ }
+ # Full Setup preflight verified both installed trees through native provenance.
+ # A retained MSI can have an original selector without a ZIP-style manifest.
+ foreach($selector in @(
+  @{path='current.json';original=$stage.binding.selected_before},
+  @{path='previous.json';original=$stage.binding.previous_before}
+ )){
+  $path=Join-Path $script:AgentRoot $selector.path
+  if($null -eq $selector.original){
+   if($selector.path -ceq 'current.json' -or (Test-Path -LiteralPath $path)){return $null}
+  }else{
+   $null=Read-AdministrativeRecord $path -PublicState
+   $raw=([BitConverter]::ToString([IO.File]::ReadAllBytes($path))).Replace('-','').ToLowerInvariant()
+   if($raw -cne $selector.original){return $null}
+  }
+ }
+ return [ordered]@{schema_version='windows_setup_interrupted_source_v1';operation_id=$operation;native_attempt_id=$receipt.native_attempt_id;scope_sha256=$receipt.scope_sha256;restore_receipt_sha256=$receiptHash;native_outcome='unconfirmed';target_version=$job.release.version;target_source_revision=$job.release.source_revision;target_msi_sha256=$job.release.msi_sha256;target_setup_sha256=$job.release.sha256;source_product_code=$job.before.foundation.product_code}
+}
 function Get-SourceRecoveryDescriptor($job,$after){
  try{
   if($job.native_exit -ne 21 -or $job.native_started -cne $true -or (Test-CoreOrNativeBusy) -or [version]$job.before.core.version -lt [version]'3.2.177'){return $null}
@@ -850,11 +1114,13 @@ function Get-SourceRecoveryDescriptor($job,$after){
   if($after.pending.active_or_degraded -isnot [bool] -or $after.pending.active_or_degraded -or $after.provenance.conflict -isnot [bool] -or $after.provenance.conflict){return $null}
   foreach($name in @('native-continuation.json','transaction.json')){if(Test-Path -LiteralPath (Join-Path $script:InstallerState $name)){return $null}}
   $stage=Read-AdministrativeRecord (Join-Path $script:InstallerState 'staged-update.json') -PublicState;$operation=[string]$stage.binding.operation_id
-  if($stage.schema_version -cne 'endpoint_windows_staged_update_v1' -or $stage.phase -cne 'rolled-back' -or $stage.safe_code -cne 'preparation_cancelled' -or $stage.switched_at -or $stage.attempt_id -or $operation -cnotmatch '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -or $operation -ceq $job.previous_native_id -or (Get-SetupCanonicalHash $stage.binding) -cne $stage.binding_sha256){return $null}
+  if($stage.schema_version -cne 'endpoint_windows_staged_update_v1' -or $stage.phase -cne 'rolled-back' -or $operation -cnotmatch '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -or $operation -ceq $job.previous_native_id -or (Get-SetupCanonicalHash $stage.binding) -cne $stage.binding_sha256){return $null}
   foreach($field in @('version','source_revision','package_sha256','product_code')){if($stage.binding.old_release.$field -cne $job.before.foundation.$field){return $null}}
   if($stage.binding.new_release.version -cne $job.release.version -or $stage.binding.new_release.source_revision -cne $job.release.source_revision -or $stage.binding.new_release.package_sha256 -cne $job.release.msi_sha256 -or $stage.binding.candidate_version -cne $job.release.version -or $stage.binding.candidate_source_revision -cne $job.release.source_revision){return $null}
   $start=[DateTimeOffset]::Parse($job.native_created).UtcDateTime;$end=[DateTimeOffset]::Parse($job.native_ended).UtcDateTime;$created=[DateTime]::FromFileTimeUtc([long]$stage.owner.created)
   if($end -lt $start -or $created -lt $start -or $created -gt $end){return $null}
+  if($stage.safe_code -ceq 'interrupted_source_restored'){return Get-InterruptedSourceRecoveryDescriptor $job $stage $operation}
+  if($stage.safe_code -cne 'preparation_cancelled' -or $stage.switched_at -or $stage.attempt_id){return $null}
   $root=Join-Path $script:InstallerState ('staged-recovery\'+$operation)
   if(Test-Path -LiteralPath (Join-Path $root 'reboot.json')){return $null}
   $inputsRecord=Read-AdministrativeRecord (Join-Path $root 'inputs.json');$owner=Read-AdministrativeRecord (Join-Path $root 'owner.json')
@@ -879,9 +1145,134 @@ function Get-SourceRecoveryDescriptor($job,$after){
   return [ordered]@{schema_version='windows_setup_source_recovery_v1';operation_id=$operation;binding_sha256=$stage.binding_sha256;inputs_sha256=(Get-SetupCanonicalHash $inputsRecord);owner_sha256=(Get-SetupCanonicalHash $owner);target_version=$job.release.version;target_source_revision=$job.release.source_revision;target_msi_sha256=$job.release.msi_sha256;target_setup_sha256=$job.release.sha256;source_product_code=$after.foundation.product_code}
  }catch{return $null}
 }
-function Test-RecoveredTargetBinding($job,$after){
+function Test-AdoptedRecoveredTarget($job,$stage,$grant,[DateTime]$start,[DateTime]$end,[switch]$OriginalGrant){
+ $operation=$stage.binding.operation_id
+ if($job.native_stage -cnotin @('switching','native-settled','trial','accepted') -or $grant.owner.hash -cne $stage.owner.hash){return $false}
+ Assert-StagedOwnerDead $stage.owner
+ $jobRoot=Get-JobRoot $job.assignment_id
+ $marker=Read-AdministrativeRecord (Join-Path $jobRoot 'native-started.json')
+ if($marker.assignment_id -cne $job.assignment_id -or $marker.attempt_id -cne $job.attempt_id -or
+    $marker.sha256 -cnotmatch '^[0-9a-f]{64}$' -or $marker.sha256 -cne $job.release.sha256){return $false}
+ $started=[DateTimeOffset]::Parse($marker.utc).UtcDateTime
+ if($started -gt $start -or ($start-$started).TotalSeconds -gt 60){return $false}
+
+ $stagedPath=Join-Path $script:InstallerState 'staged-update.json'
+ if((Get-SetupCanonicalHash (Read-AdministrativeRecord $stagedPath -PublicState)) -cne (Get-SetupCanonicalHash $stage)){return $false}
+ $root=Join-Path $script:InstallerState ('staged-recovery/'+$operation)
+ $ownerPath=Join-Path $root 'owner.json'
+ $current=Read-AdministrativeRecord $ownerPath
+ $adoptingOwner=if($OriginalGrant){$current.owner}else{$grant.owner}
+ if((Get-SetupCanonicalHash $adoptingOwner) -ceq (Get-SetupCanonicalHash $stage.owner) -or $adoptingOwner.hash -cne $stage.owner.hash){return $false}
+ Assert-StagedOwnerDead $adoptingOwner
+ $adopted=[DateTime]::FromFileTimeUtc([long]$adoptingOwner.created)
+ if($adopted -le $end -or $adopted -gt [DateTime]::UtcNow){return $false}
+ $ownerRecord=[ordered]@{schema_version=1;operation_id=$operation;binding_sha256=$stage.binding_sha256;original_owner=$stage.owner;owner=$adoptingOwner}
+ $receiptHash=Get-SetupCanonicalHash $ownerRecord
+ if((Get-SetupCanonicalHash $current) -cne $receiptHash){
+  if($OriginalGrant){return $false}
+  $archive=Read-AdministrativeRecord (Join-Path $root ('owners/'+$receiptHash+'.json'))
+  if((Get-SetupCanonicalHash $archive) -cne $receiptHash){return $false}
+ }
+
+ $uuid='[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+ if($OriginalGrant){
+  if($stage.attempt_id -cnotmatch ('^'+$uuid+'$') -or
+     $grant.before_fence_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+     $grant.completion_relative -cne ('transactions/'+$operation+'/completed.json') -or
+     $grant.native_fence_relative -cnotin @('transaction.json',('children/'+$operation+'/transaction.json')) -or
+     (Test-Path -LiteralPath (Join-Path $script:InstallerState 'transaction.json'))){return $false}
+  $taskName='EndpointStagedRecovery-'+$operation
+  if(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -ceq '\' -and $_.TaskName -ceq $taskName }){return $false}
+  # A restart can adopt an already-accepted stage solely to clean it up.
+  # Bind the actual trial request to the earlier durable owner receipt.
+  $requestPath=Join-Path $script:InstallerState 'staged-trial-request.json'
+  $ownerWritten=(Get-Item -LiteralPath $ownerPath).LastWriteTimeUtc
+  $requestWritten=(Get-Item -LiteralPath $requestPath).LastWriteTimeUtc
+  $stageWritten=(Get-Item -LiteralPath $stagedPath).LastWriteTimeUtc
+  $trial=Read-AdministrativeRecord $requestPath -PublicState
+  if($trial.operation_id -cne $operation -or $trial.binding_sha256 -cne $stage.binding_sha256 -or
+     $trial.attempt_id -cne $stage.attempt_id -or ($trial.created_ns -isnot [long] -and $trial.created_ns -isnot [int]) -or
+     $trial.created_ns -le 0 -or $ownerWritten -lt $adopted -or $requestWritten -lt $ownerWritten -or $stageWritten -lt $requestWritten -or
+     $stageWritten -gt [DateTime]::UtcNow -or
+     (Get-Item -LiteralPath $ownerPath).LastWriteTimeUtc -ne $ownerWritten -or
+     (Get-SetupCanonicalHash (Read-AdministrativeRecord $ownerPath)) -cne $receiptHash -or
+     (Get-Item -LiteralPath $requestPath).LastWriteTimeUtc -ne $requestWritten -or
+     (Get-Item -LiteralPath $stagedPath).LastWriteTimeUtc -ne $stageWritten -or
+     (Get-SetupCanonicalHash (Read-AdministrativeRecord $stagedPath -PublicState)) -cne (Get-SetupCanonicalHash $stage)){return $false}
+  $setup=Join-Path $jobRoot 'Setup.exe'
+  Assert-AdministrativePath $setup
+  Assert-SignedFile $setup $job.release.sha256
+ }else{
+  if($grant.compound_plan_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+     $grant.completion_relative -cnotmatch ('^transactions/'+$operation+'/attempts/('+$uuid+')/completed\.json$')){return $false}
+  if($grant.native_fence_relative -cne ('children/'+$operation+'/'+$Matches[1]+'/transaction.json')){return $false}
+ }
+ if((Test-Path -LiteralPath (Join-Path $script:InstallerState $grant.native_fence_relative)) -or
+    $grant.native_session_id -cnotmatch ('^'+$uuid+'$') -or
+    $grant.capture.session_id -cnotmatch ('^'+$uuid+'$') -or
+    $grant.helper_sha256 -cnotmatch '^[0-9a-f]{64}$'){return $false}
+ $cap=Read-AdministrativeRecord (Join-Path $script:InstallerState ('capabilities/'+$grant.native_session_id+'.json'))
+ if($cap.schema_version -ne 1 -or $cap.session_id -cne $grant.native_session_id -or
+    $cap.transaction_id -cne $operation -or $cap.operation -cne 'install' -or $cap.uninstall_finalization -cne $false -or
+    $cap.helper_sha256 -cne $grant.helper_sha256 -or
+    (Get-SetupCanonicalHash $cap.owner) -cne (Get-SetupCanonicalHash $grant.owner) -or
+    (Get-SetupCanonicalHash $cap.package) -cne (Get-SetupCanonicalHash $grant.package) -or
+    (Get-SetupCanonicalHash $cap) -cne $grant.native_capability_sha256){return $false}
+ if($OriginalGrant){
+  if($cap.recovery -isnot [bool] -or $cap.recovery -or $cap.staged_rollback -or $cap.recovery_parent -or
+     (Get-SetupCanonicalHash $grant.package) -cne (Get-SetupCanonicalHash $stage.binding.new_release)){return $false}
+  if($cap.compound){
+   $upgrade=$cap.compound.upgrade_id
+   if($cap.compound.recovery -or $upgrade -cnotmatch ('^'+$uuid+'$') -or
+      $grant.compound_plan_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+      $grant.native_fence_relative -cne ('children/'+$operation+'/transaction.json') -or
+      (Get-SetupCanonicalHash $cap.compound.old.package) -cne (Get-SetupCanonicalHash $stage.binding.old_release)){return $false}
+   $plan=Read-AdministrativeRecord (Join-Path $script:InstallerState ('upgrades/'+$upgrade+'/plan.json'))
+   $nativeChild=[ordered]@{transaction_id=$operation;session_id=$cap.session_id;package=$cap.package;helper_sha256=$cap.helper_sha256}
+   if($plan.schema_version -ne 1 -or $plan.upgrade_id -cne $upgrade -or $plan.phase -cne 'ready' -or $plan.sequence -ne 6 -or
+      (Get-SetupCanonicalHash $plan.owner) -cne (Get-SetupCanonicalHash $grant.owner) -or
+      (Get-SetupCanonicalHash $plan.old) -cne (Get-SetupCanonicalHash $cap.compound.old) -or
+      (Get-SetupCanonicalHash $plan.new) -cne (Get-SetupCanonicalHash $nativeChild)){return $false}
+   # The grant binds the same plan immediately before terminal ready publication.
+   $reserved=[ordered]@{}
+   foreach($field in $plan.psobject.Properties){$reserved[$field.Name]=$field.Value}
+   $reserved.phase='reconciled';$reserved.sequence=5
+   if((Get-SetupCanonicalHash $reserved) -cne $grant.compound_plan_sha256){return $false}
+   $history=Join-Path $script:InstallerState ('upgrade-history/'+$upgrade)
+   $barrier=[ordered]@{schema_version=1;upgrade_id=$upgrade;new_transaction_id=$operation;
+     old_package_sha256=$stage.binding.old_release.package_sha256;new_package_sha256=$job.release.msi_sha256}
+   $barrierHash=Get-SetupCanonicalHash $barrier
+   if((Get-SetupCanonicalHash (Read-AdministrativeRecord (Join-Path $script:InstallerState 'upgrade.json') -PublicState)) -cne $barrierHash -or
+      (Get-SetupCanonicalHash (Read-AdministrativeRecord (Join-Path $history 'barrier.json') -PublicState)) -cne $barrierHash){return $false}
+   $readyPath=Join-Path $history 'ready.json'
+   $terminal=Read-AdministrativeRecord (Join-Path $history 'complete.json') -PublicState
+   $barrier.successor_product_code=$grant.package.product_code;$barrier.source_revision=$job.release.source_revision
+   $barrier.phase='ready'
+   $ready=Read-AdministrativeRecord $readyPath -PublicState
+   if((Get-SetupCanonicalHash $ready) -cne (Get-SetupCanonicalHash $barrier)){return $false}
+   $barrier.Remove('phase')
+   $barrier.ready_sha256=(Get-FileHash -LiteralPath $readyPath).Hash.ToLowerInvariant()
+   if((Get-SetupCanonicalHash $terminal) -cne (Get-SetupCanonicalHash $barrier)){return $false}
+  }elseif($null -ne $grant.compound_plan_sha256 -or $grant.native_fence_relative -cne 'transaction.json'){return $false}
+ }
+ $capture=Read-AdministrativeRecord (Join-Path $script:InstallerState ('transactions/'+$operation+'/data-root-before.json'))
+ if($OriginalGrant -and $grant.capture.session_id -cne $grant.native_session_id){
+  $captureCap=Read-AdministrativeRecord (Join-Path $script:InstallerState ('capabilities/'+$grant.capture.session_id+'.json'))
+  if($captureCap.schema_version -ne 1 -or $captureCap.session_id -cne $grant.capture.session_id -or
+     $captureCap.transaction_id -cne $operation -or $captureCap.operation -cne 'install' -or
+     $captureCap.helper_sha256 -cne $grant.helper_sha256 -or
+     (Get-SetupCanonicalHash $captureCap.package) -cne (Get-SetupCanonicalHash $grant.package) -or
+     (Get-SetupCanonicalHash $captureCap.owner) -cne (Get-SetupCanonicalHash $grant.owner)){return $false}
+ }
+ return ($capture.schema_version -eq 1 -and $capture.phase -ceq 'configured' -and
+         $capture.binding.transaction_id -ceq $operation -and $capture.binding.package_sha256 -ceq $job.release.msi_sha256 -and
+         $capture.binding.session_id -ceq $grant.capture.session_id -and
+         (Get-SetupCanonicalHash ([pscustomobject]@{binding=$capture.binding;snapshot=$capture.snapshot})) -ceq $grant.capture.capture_sha256)
+}
+function Test-RecoveredTargetBinding($job,$after,[switch]$RequireAdoption){
  try{
-  if($job.native_exit -ne 21 -or $job.native_stage -cne 'accepted' -or $job.native_started -cne $true -or !$job.release -or (Test-CoreOrNativeBusy)){return $false}
+  if(($job.native_exit -isnot [int] -and $job.native_exit -isnot [long]) -or $job.native_exit -ne 21 -or
+     $job.native_started -cne $true -or !$job.release -or (Test-CoreOrNativeBusy)){return $false}
   foreach($part in @($after.foundation,$after.core)){
    if($part.version -cne $job.release.version -or $part.source_revision -cne $job.release.source_revision -or $part.package_sha256 -cne $job.release.msi_sha256){return $false}
   }
@@ -899,7 +1290,15 @@ function Test-RecoveredTargetBinding($job,$after){
   $grantPath=Join-Path $transaction 'native-continuation-grant.json';$finishPath=Join-Path $transaction 'native-continuation-finished.json'
   Assert-AdministrativePath $grantPath;Assert-AdministrativePath $finishPath
   $grant=Read-BoundedJson $grantPath 32768;$finished=Read-BoundedJson $finishPath 4096
-  if($grant.schema_version -ne 1 -or $grant.transaction_id -cne $operation -or $finished.schema_version -ne 1 -or $finished.grant_sha256 -cne (Get-SetupCanonicalHash $grant) -or (Get-SetupCanonicalHash $grant.owner) -cne (Get-SetupCanonicalHash $stage.owner)){return $false}
+  if($grant.schema_version -ne 1 -or $grant.transaction_id -cne $operation -or $finished.schema_version -ne 1 -or $finished.grant_sha256 -cne (Get-SetupCanonicalHash $grant)){return $false}
+  $trialAdopted=$false
+  if((Get-SetupCanonicalHash $grant.owner) -ceq (Get-SetupCanonicalHash $stage.owner)){
+   $ownerPath=Join-Path $script:InstallerState ('staged-recovery/'+$operation+'/owner.json')
+   if($RequireAdoption -or $job.native_stage -cne 'accepted' -or (Test-Path -LiteralPath $ownerPath)){
+    if(!(Test-AdoptedRecoveredTarget $job $stage $grant $start $end -OriginalGrant)){return $false}
+    $trialAdopted=$true
+   }
+  }elseif(!(Test-AdoptedRecoveredTarget $job $stage $grant $start $end)){return $false}
   foreach($package in @($grant.package,$stage.binding.new_release)){
    if($package.version -cne $job.release.version -or $package.source_revision -cne $job.release.source_revision -or $package.package_sha256 -cne $job.release.msi_sha256){return $false}
   }
@@ -909,7 +1308,12 @@ function Test-RecoveredTargetBinding($job,$after){
   if((Get-FileHash -LiteralPath $selected).Hash.ToLowerInvariant() -cne $grant.selection.selected_sha256){return $false}
   if(Test-Path -LiteralPath $previous){if((Get-FileHash -LiteralPath $previous).Hash.ToLowerInvariant() -cne $grant.selection.previous_sha256){return $false}}elseif($null -ne $grant.selection.previous_sha256){return $false}
   if($grant.completion_relative -cnotmatch ('^transactions/'+$operation+'/(attempts/[0-9a-f-]{36}/)?completed\.json$')){return $false}
-  $completion=Read-BoundedJson (Join-Path $script:InstallerState $grant.completion_relative) 16384
+  $completionPath=Join-Path $script:InstallerState $grant.completion_relative
+  if($trialAdopted){
+   if((Get-SetupCanonicalHash (Read-AdministrativeRecord $grantPath)) -cne (Get-SetupCanonicalHash $grant) -or
+      (Get-SetupCanonicalHash (Read-AdministrativeRecord $finishPath)) -cne (Get-SetupCanonicalHash $finished)){return $false}
+   $completion=Read-AdministrativeRecord $completionPath -PublicState
+  }else{$completion=Read-BoundedJson $completionPath 16384}
   if((Get-SetupCanonicalHash $completion) -cne (Get-SetupCanonicalHash $grant.completion) -or $completion.transaction_id -cne $operation -or $completion.operation -cne 'install' -or $completion.phase -cne 'complete' -or $completion.startup_restored -cne $true){return $false}
   if($completion.package.version -cne $job.release.version -or $completion.package.source_revision -cne $job.release.source_revision -or $completion.package.sha256 -cne $job.release.msi_sha256){return $false}
   return $true
@@ -949,28 +1353,220 @@ function Complete-RecoveredTarget($job,$setup,$after){
  if($accepted.device_id -cne $script:DeviceId -or $accepted.device_id -cne $job.device_id){throw 'setup_hello_device_differs'}
  Send-Progress $job 'failed' $proof 'native_failed_target_recovered'
 }
+function ConvertFrom-SetupAuditEvent($event){
+ $xml=[xml]$event.ToXml();$fields=@{}
+ foreach($field in $xml.Event.EventData.Data){
+  $name=[string]$field.Name
+  if($name -cin @('NewProcessId','NewProcessName','ParentProcessName','ProcessId','ProcessName','Status','SubjectUserSid','SubjectLogonId')){
+   if($fields.ContainsKey($name)){throw 'ambiguous_audit_event'}
+   $fields[$name]=[string]$field.'#text'
+  }
+ }
+ $result=@{id=$event.Id;record=$event.RecordId;time=[DateTimeOffset]$event.TimeCreated;source=$event.ProviderName}
+ if($event.Id -in @(4688,4689)){
+  $id=if($event.Id -eq 4688){$fields.NewProcessId}else{$fields.ProcessId}
+  if($id -cnotmatch '^0x[0-9a-f]{1,8}$'){throw 'ambiguous_audit_event'}
+  $result.process_id=[Convert]::ToUInt32($id.Substring(2),16)
+  $result.path=if($event.Id -eq 4688){$fields.NewProcessName}else{$fields.ProcessName}
+  $result.parent=$fields.ParentProcessName;$result.status=$fields.Status
+  $result.sid=$fields.SubjectUserSid;$result.logon=$fields.SubjectLogonId
+ }
+ return $result
+}
+function Get-SetupAuditTimeline([int]$processId,[DateTimeOffset]$created){
+ $currentBoot=[DateTimeOffset](Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+ $nextBoot=$null
+ if($currentBoot -gt $created){
+  # Security 4608 can reach the log after the kernel started the next boot.
+  $event=Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-Kernel-General';
+   Id=12;StartTime=$created.UtcDateTime} -Oldest -MaxEvents 1 -ErrorAction Stop
+  $xml=[xml]$event.ToXml()
+  $start=@($xml.Event.EventData.Data | Where-Object Name -ceq 'StartTime')
+  if($start.Count -ne 1){throw 'ambiguous_audit_event'}
+  $nextBoot=[DateTimeOffset]::Parse([string]$start[0].'#text',[Globalization.CultureInfo]::InvariantCulture)
+  if($nextBoot -le $created -or $nextBoot -gt $currentBoot.AddSeconds(1)){throw 'ambiguous_audit_event'}
+ }
+ $boot=Get-WinEvent -FilterHashtable @{LogName='Security';ProviderName='Microsoft-Windows-Security-Auditing';
+  Id=4608;StartTime=$created.AddDays(-30).UtcDateTime;EndTime=$created.AddSeconds(-1).UtcDateTime} -MaxEvents 1 -ErrorAction Stop
+ $first=$created.AddSeconds(-1).UtcDateTime.ToString('o',[Globalization.CultureInfo]::InvariantCulture)
+ $last=$created.AddHours(4).UtcDateTime.ToString('o',[Globalization.CultureInfo]::InvariantCulture)
+ $window="TimeCreated[@SystemTime >= '$first' and @SystemTime <= '$last']"
+ $hex='0x'+$processId.ToString('x',[Globalization.CultureInfo]::InvariantCulture)
+ $query="*[System[(EventID=4608 or EventID=1100 or EventID=1101 or EventID=1102 or EventID=1104 or EventID=1108) and $window]] or *[System[(EventID=4688 or EventID=4689) and $window] and EventData[Data[@Name='NewProcessId']='$hex' or Data[@Name='ProcessId']='$hex']]"
+ $records=@(Get-WinEvent -LogName Security -FilterXPath $query -Oldest -MaxEvents 65 -ErrorAction Stop)
+ if($records.Count -gt 64){throw 'ambiguous_audit_event'}
+ return @{boot=(ConvertFrom-SetupAuditEvent $boot);records=@($records|ForEach-Object {ConvertFrom-SetupAuditEvent $_});next_boot=$nextBoot}
+}
+function Find-SetupAuditExit([int]$processId,[DateTimeOffset]$created,[string]$setup,[string]$parent,$boot,$records,$nextBoot=$null){
+ $source='Microsoft-Windows-Security-Auditing'
+ if($boot.id -ne 4608 -or $boot.source -cne $source -or $boot.record -lt 1 -or $boot.time -ge $created.AddSeconds(-1)){return}
+ $last=$boot.record;$start=$null;$exitRecord=$null
+ foreach($row in $records){
+  if($row.record -le $last){return}
+  $last=$row.record
+  if($null -ne $nextBoot -and $row.time -ge $nextBoot){break}
+  if($row.id -eq 1102){return}
+  if($row.id -in @(4608,1100,1101,1104,1108)){break}
+  if($row.source -cne $source){return}
+  if($row.process_id -ne $processId){continue}
+  if($row.id -eq 4688){
+   if($exitRecord){break}
+   if($start -or $row.path -ine $setup -or $row.parent -ine $parent -or $row.sid -cne 'S-1-5-18' -or
+      $row.logon -cne '0x3e7' -or [Math]::Abs(($row.time-$created).TotalSeconds) -gt 1){return}
+   $start=$row
+  }elseif($row.id -eq 4689){
+   if(!$start -or $exitRecord -or $row.path -ine $setup -or $row.sid -cne $start.sid -or $row.logon -cne $start.logon -or
+      $row.time -lt $created -or $row.time -lt $start.time -or $row.time -gt $created.AddHours(4) -or
+      $row.time -gt [DateTimeOffset]::UtcNow -or $row.status -cnotmatch '^0x[0-9a-f]{1,8}$'){return}
+   $exitRecord=$row
+  }
+ }
+ if(!$exitRecord){return}
+ $code=[Convert]::ToUInt32($exitRecord.status.Substring(2),16)
+ return @{code=[BitConverter]::ToInt32([BitConverter]::GetBytes($code),0);ended=$exitRecord.time.UtcDateTime.ToString('o')}
+}
+function Initialize-SetupExitRecorder {
+ if('EndpointSetupExitRecorder' -as [type]){return}
+ Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+public static class EndpointSetupExitRecorder {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    private static extern bool MoveFileEx(string existing, string destination, uint flags);
+    public static void Watch(int pid, long createdUtcTicks, string launchJson, string path) {
+        Process child = null;
+        try {
+            child = Process.GetProcessById(pid);
+            // Pin a separate handle before returning to the main reporting loop.
+            if (child.Handle == IntPtr.Zero || child.StartTime.ToUniversalTime().Ticks != createdUtcTicks) return;
+            Process retained = child;
+            if (ThreadPool.QueueUserWorkItem(delegate { Record(retained, launchJson, path); })) child = null;
+        } catch (ArgumentException) {
+        } catch (InvalidOperationException) {
+        } catch (Win32Exception) {
+            // The original waiter still owns its handle if a second open fails.
+        } finally { if (child != null) child.Dispose(); }
+    }
+
+    private static void Record(Process child, string launch, string path) {
+        string pending = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try {
+            using (child) {
+                if (!child.WaitForExit(Int32.MaxValue)) return;
+                string record = "{\"launch\":" + launch + ",\"code\":" +
+                    child.ExitCode.ToString(CultureInfo.InvariantCulture) + ",\"ended\":\"" +
+                    child.ExitTime.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture) + "\"}";
+                byte[] data = Encoding.UTF8.GetBytes(record);
+                using (FileStream file = new FileStream(pending, FileMode.CreateNew, FileAccess.Write,
+                        FileShare.None, 4096, FileOptions.WriteThrough)) {
+                    file.Write(data, 0, data.Length);
+                    file.Flush(true);
+                }
+                const uint MOVEFILE_WRITE_THROUGH = 0x8;
+                if (!MoveFileEx(pending, path, MOVEFILE_WRITE_THROUGH)) throw new Win32Exception();
+            }
+        } catch (IOException) {
+        } catch (UnauthorizedAccessException) {
+        } catch (InvalidOperationException) {
+        } catch (Win32Exception) {
+            // Partial receipts are never published. The main waiter and OS audit remain independent.
+        } finally {
+            try { File.Delete(pending); } catch (IOException) {} catch (UnauthorizedAccessException) {}
+        }
+    }
+}
+'@
+}
+function Read-SetupHandleExit([string]$path,$job) {
+ $receipt=Read-AdministrativeRecord $path
+ $launch=$receipt.launch
+ if(!$launch -or $launch.assignment_id -cne $job.assignment_id -or $launch.attempt_id -cne $job.attempt_id -or
+    $launch.sha256 -cne $job.release.sha256 -or $launch.pid -isnot [int] -or $launch.pid -ne $job.native_pid -or
+    $launch.created -cne $job.native_created -or $receipt.code -isnot [int]){return $null}
+ $culture=[Globalization.CultureInfo]::InvariantCulture
+ $end=[DateTimeOffset]::ParseExact([string]$receipt.ended,'o',$culture)
+ $start=[DateTimeOffset]::ParseExact([string]$launch.created,'o',$culture)
+ if($end.Offset -ne [TimeSpan]::Zero -or $end -lt $start -or $end -gt [DateTimeOffset]::UtcNow){return $null}
+ return @{code=$receipt.code;ended=$end.UtcDateTime.ToString('o')}
+}
+function Restore-RecordedNativeExit($job,[string]$setup){
+ if(!$job -or $job.native_started -isnot [bool] -or !$job.native_started -or $null -ne $job.native_exit -or $job.native_ended -or
+    ($job.native_pid -isnot [int] -and $job.native_pid -isnot [long]) -or $job.native_pid -lt 1 -or $job.native_pid -gt [int]::MaxValue -or
+    $job.attempt_id -cnotmatch '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -or
+    $job.release.sha256 -cnotmatch '^[0-9a-f]{64}$'){return $false}
+ $pin=$null
+ try{
+  $root=Get-JobRoot $job.assignment_id;Assert-AdministrativePath $root
+  if($setup -ine (Join-Path $root 'Setup.exe')){return $false}
+  $marker=Read-AdministrativeRecord (Join-Path $root 'native-started.json')
+  if($marker.assignment_id -cne $job.assignment_id -or $marker.attempt_id -cne $job.attempt_id -or $marker.sha256 -cne $job.release.sha256){return $false}
+  $created=[DateTimeOffset]::ParseExact([string]$job.native_created,'o',[Globalization.CultureInfo]::InvariantCulture)
+  $started=[DateTimeOffset]::Parse([string]$marker.utc,[Globalization.CultureInfo]::InvariantCulture)
+  if($created.Offset -ne [TimeSpan]::Zero -or $started -gt $created -or ($created-$started).TotalSeconds -gt 60){return $false}
+  Assert-AdministrativePath $setup
+  $pin=[IO.File]::Open($setup,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  Assert-SignedFile $setup $job.release.sha256
+  $handleReceipt=Join-Path $root 'native-exit.json'
+  if (Test-Path -LiteralPath $handleReceipt) {
+   $verified=Read-SetupHandleExit $handleReceipt $job
+  } else {
+   $timeline=Get-SetupAuditTimeline ([int]$job.native_pid) $created
+   $parent=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'WindowsPowerShell\v1.0\powershell.exe'
+   $verified=Find-SetupAuditExit ([int]$job.native_pid) $created $setup $parent $timeline.boot $timeline.records $timeline.next_boot
+  }
+  if(!$verified){return $false}
+  $held=$job.phase -ceq 'recovery_required'
+  if($held){$job|Add-Member -NotePropertyName native_exit_hold_preserved -NotePropertyValue $true}
+  $job.native_exit=$verified.code;$job.native_ended=$verified.ended
+  try{Save-Job $job}catch{
+   $job.native_exit=$null;$job.native_ended=$null
+   if($held){$job.PSObject.Properties.Remove('native_exit_hold_preserved')}
+   return $false
+  }
+  return $true
+ }catch{return $false}finally{if($pin){$pin.Dispose()}}
+}
 function Invoke-NativeSetup($job,[string]$setup){
+ $canRecord=$false
+ try {Initialize-SetupExitRecorder;$canRecord=$true} catch {Write-Verbose 'Background process-exit recording unavailable'}
  $marker=Join-Path (Get-JobRoot $job.assignment_id) 'native-started.json'
  $bytes=[Text.Encoding]::UTF8.GetBytes((@{assignment_id=$job.assignment_id;attempt_id=$job.attempt_id;sha256=$job.release.sha256;utc=[DateTime]::UtcNow.ToString('o')}|ConvertTo-Json -Compress))
  $f=[IO.File]::Open($marker,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None);try{$f.Write($bytes,0,$bytes.Length);$f.Flush($true)}finally{$f.Dispose()}
  $job.native_started=$true;$job.started_at=[DateTime]::UtcNow.ToString('o');Save-Job $job
  $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=$setup;$info.Arguments='--quiet';$info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
  $process=[Diagnostics.Process]::Start($info);$handle=$process.Handle;$stdout=$process.StandardOutput.ReadToEndAsync();$stderr=$process.StandardError.ReadToEndAsync()
- $job.native_pid=$process.Id;$job.native_created=$process.StartTime.ToUniversalTime().ToString('o');Save-Job $job
+ $created=$process.StartTime.ToUniversalTime()
+ $job.native_pid=$process.Id;$job.native_created=$created.ToString('o');Save-Job $job
+ $launch=@{assignment_id=$job.assignment_id;attempt_id=$job.attempt_id;sha256=$job.release.sha256;pid=$job.native_pid;created=$job.native_created}
+ if($canRecord){[EndpointSetupExitRecorder]::Watch($process.Id,$created.Ticks,($launch|ConvertTo-Json -Compress),(Join-Path (Get-JobRoot $job.assignment_id) 'native-exit.json'))}
  $clock=[Diagnostics.Stopwatch]::StartNew()
  while(!$process.WaitForExit(1000)){
   if($clock.Elapsed.TotalMinutes -gt 40 -and !$job.observation_expired){
    $job.observation_expired=$true;Save-Job $job
+   if($process.HasExited){break}
    try{Send-Progress $job 'recovery_required' $null 'native_still_running_after_observation_bound'}catch{}
   }
+  if($process.HasExited){break}
   $journal=Read-BoundedJson (Join-Path $script:InstallerState 'staged-update.json')
   if($journal -and $journal.binding.operation_id -cne $job.previous_native_id -and $journal.binding.new_release.package_sha256 -ceq $job.release.msi_sha256 -and $journal.phase -cne $job.native_stage){
    $job.native_stage=$journal.phase;Save-Job $job
+   if($process.HasExited){break}
    $phase=if($job.observation_expired -or $job.phase -ceq 'recovery_required'){'recovery_required'}else{'installing'}
    try{Send-Progress $job $phase $null ('native_'+$journal.phase.Replace('-','_'))}catch{}
   }
  }
- $job.native_exit=[int]$process.ExitCode;$job.native_ended=[DateTime]::UtcNow.ToString('o');$process.Dispose();Save-Job $job
+ try{
+  $job.native_exit=[int]$process.ExitCode
+  try{$job.native_ended=$process.ExitTime.ToUniversalTime().ToString('o')}catch{$job.native_ended=[DateTime]::UtcNow.ToString('o')}
+  Save-Job $job
+ }finally{$process.Dispose()}
 }
 function Complete-RestoredSource($job,[string]$setup,$after,$descriptor){
  # The canonical native owner already restored the source. This observer only
@@ -978,21 +1574,26 @@ function Complete-RestoredSource($job,[string]$setup,$after,$descriptor){
  $soak=Observe-InstalledRuntime $job $job.before.core.version $job
  $fresh=Read-SetupPreflight $setup
  $checked=Get-SourceRecoveryDescriptor $job $fresh
- $proof=New-NativeProof $job $fresh 'unchanged' 21 ([bool]$soak.companions_stable)
+ $interrupted=$descriptor.schema_version -ceq 'windows_setup_interrupted_source_v1'
+ # The wrapper retains exit 21 in the job. The interrupted MSI outcome is unknown.
+ $exit=if(!$interrupted){21}
+ $proof=New-NativeProof $job $fresh 'unchanged' $exit ([bool]$soak.companions_stable)
  $proof.soak=$soak;$proof.source_recovery=$checked
  if((Test-CoreOrNativeBusy) -or !$checked -or (Get-SetupCanonicalHash $checked) -cne (Get-SetupCanonicalHash $descriptor) -or !(Test-NativeProofHealthy $proof) -or !(Test-RecoveredTargetSoak $soak)){
   Send-Progress $job 'recovery_required' $null 'native_exit_requires_recovery';return
  }
  $hello=Get-ClientHello
- if(!$hello.ready -or $hello.client_version -cnotin @('1.0.8',$script:ClientVersion) -or $hello.core_version -cne $job.before.core.version -or $hello.foundation_version -cne $job.before.foundation.version){Send-Progress $job 'recovery_required' $null 'native_exit_requires_recovery';return}
+ $acceptedVersions=if($interrupted){@($script:ClientVersion)}else{@('1.0.8',$script:ClientVersion)}
+ if(!$hello.ready -or $hello.client_version -cnotin $acceptedVersions -or $hello.core_version -cne $job.before.core.version -or $hello.foundation_version -cne $job.before.foundation.version){Send-Progress $job 'recovery_required' $null 'native_exit_requires_recovery';return}
  $accepted=Invoke-EndpointJson 'POST' '/agent/v1/setup-updates/hello' $hello
  if($accepted.device_id -cne $script:DeviceId -or $accepted.device_id -cne $job.device_id){throw 'setup_hello_device_differs'}
- Send-Progress $job 'failed' $proof 'native_failed_source_restored'
+ $reason=if($interrupted){'native_interrupted_source_restored'}else{'native_failed_source_restored'}
+ Send-Progress $job 'failed' $proof $reason
 }
 function Complete-NativeJob($job,[string]$setup){
  if($job.native_exit -ne 0 -and $job.native_exit -ne 67){
-  # Only a known provenance rejection can be settled by proving that its exact
-  # source survived. Unknown exits and interrupted native journals stay held.
+  # A verified terminal recovery can settle a known wrapper failure.
+  # An unresolved native journal retains the original assignment.
   if($job.native_exit -ne 21 -or (Test-CoreOrNativeBusy)){Send-Progress $job 'recovery_required' $null 'native_exit_requires_recovery';return}
   if($job.phase -cne 'recovery_required'){Send-Progress $job 'recovery_required' $null 'native_exit_requires_recovery'}
   $after=Read-SetupPreflight $setup
@@ -1036,10 +1637,10 @@ function Complete-NativeJob($job,[string]$setup){
   $script:Stage='server_acceptance';Send-Progress $job 'applied' $proof 'setup_post_restart_confirmed'
  }
 }
-function Observe-InstalledRuntime($job,[string]$expectedVersion,$companionContext=$null){
+function Observe-InstalledRuntime($job,[string]$expectedVersion,$companionContext=$null,[switch]$ObservationOnly){
  # Source recovery always starts a new observation epoch. A target-version
  # cache from a previous observation cannot stand in for the surviving source.
- if(!$expectedVersion -and $job.soak -and $job.soak.duration_seconds -ge 180 -and $job.soak.samples -ge 6 -and $job.soak.services_stable -and $job.soak.companions_stable -and $job.soak.connected){return $job.soak}
+ if(!$ObservationOnly -and !$expectedVersion -and $job.soak -and $job.soak.duration_seconds -ge 180 -and $job.soak.samples -ge 6 -and $job.soak.services_stable -and $job.soak.companions_stable -and $job.soak.connected){return $job.soak}
  if(!$expectedVersion){$expectedVersion=$job.release.version}
  $strictCompanions=($null -ne $companionContext)
  if($null -eq $companionContext){$companionContext=$job}
@@ -1072,12 +1673,15 @@ function Observe-InstalledRuntime($job,[string]$expectedVersion,$companionContex
   }catch{$companionsStable=$false}
   $status=Read-BoundedJson (Join-Path $script:ProgramData 'Endpoint Platform\Tray\agent-status.json') 65536
   if(!$status -or $status.version -cne $expectedVersion -or $status.agent_state -cne 'running' -or $status.endpoint_state -cne 'connected' -or ([DateTimeOffset]::UtcNow-[DateTimeOffset]::Parse($status.observed_at)).TotalSeconds -gt 90){$connected=$false}
-  $samples+=@{elapsed_seconds=[Math]::Round($elapsed,3);sensor_count=$count;sensor_cpu_percent=[Math]::Round($percent,4);utc=[DateTime]::UtcNow.ToString('o')}
-  Write-PrivateJson (Join-Path (Get-JobRoot $job.assignment_id) 'observation.json') $samples
+  if(!$ObservationOnly){
+   $samples+=@{elapsed_seconds=[Math]::Round($elapsed,3);sensor_count=$count;sensor_cpu_percent=[Math]::Round($percent,4);utc=[DateTime]::UtcNow.ToString('o')}
+   Write-PrivateJson (Join-Path (Get-JobRoot $job.assignment_id) 'observation.json') $samples
+  }
   $previous=$next;$last=$elapsed
  }
- $job.soak=[ordered]@{duration_seconds=[Math]::Round($clock.Elapsed.TotalSeconds,3);samples=6;sensor_count=$count;sensor_cpu_percent_max=[Math]::Round($maximum,4);services_stable=$stable;companions_stable=$companionsStable;connected=$connected};Save-Job $job
- return $job.soak
+ $soak=[ordered]@{duration_seconds=[Math]::Round($clock.Elapsed.TotalSeconds,3);samples=6;sensor_count=$count;sensor_cpu_percent_max=[Math]::Round($maximum,4);services_stable=$stable;companions_stable=$companionsStable;connected=$connected}
+ if(!$ObservationOnly){$job.soak=$soak;Save-Job $job}
+ return $soak
 }
 function Save-ClientStatus([string]$code,$job=$null,[int]$line=0){
  if(!(Test-Path -LiteralPath $script:StateRoot)){return}
@@ -1151,10 +1755,41 @@ function Remove-HistoricalSetupDownloads([string]$activeAssignment){
 function Sync-ServerJob($job){
  $status=Invoke-EndpointJson 'GET' ('/agent/v1/setup-updates/assignments/'+$job.assignment_id+'/status')
  if($status.phase -ceq 'cancelled' -and !$job.native_started){$job.phase='cancelled';$job.report=$null;Save-Job $job}
+ if($job.phase -ceq 'recovery_required' -and !$job.native_started -and !$job.report -and
+    $status.phase -cin @('failed','rolled_back','applied') -and $job.attempt_id -and
+    $status.assignment_id -ceq $job.assignment_id -and $status.attempt_id -ceq $job.attempt_id){
+  $job.phase=$status.phase;Save-Job $job
+ }
 }
 function Get-PermanentFailureCode([string]$message){
- if($message -cin @('setup_source_not_supported','setup_source_unverified','setup_source_recovery_active','setup_source_newer_than_target','setup_agent_not_running','setup_disk_not_ready','setup_current_binding_differs','cached_artifact_differs','artifact_size_differs','artifact_hash_differs','artifact_hash_mismatch','artifact_signature_invalid','target_native_binding_differs','target_native_not_current','rollback_source_differs','private_material_changed','native_observation_expired')){return $message}
+ if($message -cin @('setup_legacy_browser_active','setup_legacy_browser_state_unknown','setup_observer_destination_conflict','setup_observer_archive_invalid','setup_source_not_supported','setup_source_unverified','setup_source_recovery_active','setup_source_newer_than_target','setup_agent_not_running','setup_disk_not_ready','setup_current_binding_differs','cached_artifact_differs','artifact_file_busy','artifact_size_differs','artifact_hash_differs','artifact_hash_mismatch','artifact_signature_invalid','target_native_binding_differs','target_native_not_current','rollback_source_differs','private_material_changed','native_observation_expired')){return $message}
  return $null
+}
+function Get-LocalFailureCode([Exception]$error,[string]$stage){
+ for($cause=$error;$null -ne $cause;$cause=$cause.InnerException){
+  if($cause.Message -cin @('default_os_tls_required','artifact_file_busy')){return $cause.Message}
+  # ERROR_VIRUS_INFECTED / ERROR_VIRUS_DELETED in Win32 or HRESULT form.
+  if($stage -ceq 'download' -and ($cause.HResult -in @(-2147024671,-2147024670) -or
+     ($cause -is [ComponentModel.Win32Exception] -and $cause.NativeErrorCode -in @(225,226)))){
+   return 'artifact_security_blocked'
+  }
+  if($cause -is [Net.WebException]){
+   if($cause.Status -eq [Net.WebExceptionStatus]::TrustFailure){return 'endpoint_tls_trust_failed'}
+   if($cause.Status -eq [Net.WebExceptionStatus]::SecureChannelFailure){return 'endpoint_tls_handshake_failed'}
+  }
+ }
+ return 'client_run_failed'
+}
+function Report-ClientFailure($job,[string]$failure){
+ if(!$job -or $job.report -or (Test-TerminalPhase $job.phase)){return}
+ if($job.native_started){
+  $code=if($failure -and $failure -cnotin @('setup_legacy_browser_active','setup_legacy_browser_state_unknown','artifact_file_busy','artifact_security_blocked')){$failure}else{'native_observation_unavailable'}
+  Send-Progress $job 'recovery_required' $null $code
+ }elseif($failure -and $job.phase -cin @('installing','verifying')){
+  Send-Progress $job 'recovery_required' $null 'setup_outcome_unknown'
+ }elseif($failure -and $job.phase -cin @('assigned','downloading','verified')){
+  Send-Progress $job 'blocked' $null $failure
+ }
 }
 function Invoke-SetupClient {
  Assert-System;Assert-AdministrativePath $PSCommandPath;Assert-SignedFile $PSCommandPath $null
@@ -1163,26 +1798,49 @@ function Invoke-SetupClient {
  $job=Get-ActiveJob;$script:CurrentJob=$job
  $maintenanceReady=Invoke-CompanionMaintenance $job
  $hello=Get-ClientHello
- if(!$maintenanceReady){$hello.safe_code='user_companion_unavailable'}
+ if(!$maintenanceReady -and $hello.safe_code -cne 'local_native_outcome_unconfirmed'){$hello.safe_code='user_companion_unavailable'}
  $accepted=Invoke-EndpointJson 'POST' '/agent/v1/setup-updates/hello' $hello
  if($accepted.device_id -cne $script:DeviceId){throw 'authenticated_device_differs'}
+ if((!$job -or (Test-TerminalPhase $job.phase)) -and $accepted.PSObject.Properties['support_install_result_v1'] -and
+    $accepted.support_install_result_v1 -ceq $true){
+  $supportsErrorCode=$accepted.PSObject.Properties['support_install_error_code_v1'] -and $accepted.support_install_error_code_v1 -ceq $true
+  try{Send-SupportInstallResult $supportsErrorCode}catch{}
+ }
  if($job -and !(Test-TerminalPhase $job.phase)){Sync-ServerJob $job}
  if($job -and $job.report){
   $pending=$job.report;Send-Progress $job $pending.phase $pending.proof $pending.safe_code
+  if($pending.phase -ceq 'installing' -and $job.phase -ceq 'blocked'){
+   try{Remove-SettledSetupDownload $job}catch{}
+   Save-ClientStatus 'operation_reported' $job;return
+  }
  }
  if($job -and (Test-TerminalPhase $job.phase)){
   try{Remove-SettledSetupDownload $job}catch{}
  }
  if($job -and $job.native_started -and !(Test-TerminalPhase $job.phase)){
+  $setup=Join-Path (Get-JobRoot $job.assignment_id) 'Setup.exe'
   if($null -eq $job.native_exit){
-   $process=Get-CimInstance Win32_Process -Filter ('ProcessId='+[int]$job.native_pid) -ErrorAction SilentlyContinue
-   if($process -and $process.CreationDate.ToUniversalTime().ToString('o') -ceq $job.native_created){Save-ClientStatus 'native_still_running' $job;return}
-   Send-Progress $job 'recovery_required' $null 'setup_outcome_unknown';return
+   $process=Get-Process -Id ([int]$job.native_pid) -ErrorAction SilentlyContinue
+   try {
+    if($process -and !$process.HasExited -and $process.StartTime.ToUniversalTime().ToString('o') -ceq $job.native_created){
+     Save-ClientStatus 'native_still_running' $job;return
+    }
+   } finally {if($process){$process.Dispose()}}
+   if(!(Restore-RecordedNativeExit $job $setup)){
+    Send-Progress $job 'recovery_required' $null 'setup_outcome_unknown';return
+   }
   }
-  $setup=Join-Path (Get-JobRoot $job.assignment_id) 'Setup.exe';Assert-AdministrativePath $setup
+  if($job.native_exit_hold_preserved -ceq $true){Save-ClientStatus 'native_exit_hold_preserved' $job;return}
+  Assert-AdministrativePath $setup
   $pin=[IO.File]::Open($setup,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
   try{Assert-SignedFile $setup $job.release.sha256;Complete-NativeJob $job $setup}finally{$pin.Dispose()}
   return
+ }
+ if($job -and !$job.native_started -and $job.phase -ceq 'verifying'){
+  Send-Progress $job 'recovery_required' $null 'setup_outcome_unknown';return
+ }
+ if($job -and !$job.native_started -and $job.phase -ceq 'recovery_required'){
+  Save-ClientStatus 'waiting_for_recovery' $job;return
  }
  if(!$hello.ready){Save-ClientStatus 'waiting_for_agent' $job;return}
  $recommendation=Invoke-EndpointJson 'GET' '/agent/v1/setup-updates/recommendation'
@@ -1209,19 +1867,30 @@ function Invoke-SetupClient {
    Save-ClientStatus 'client_disk_insufficient' $job;return
   }
   Get-SetupArtifact $job $setup;Assert-AdministrativePath $setup
-  $pin=[IO.File]::Open($setup,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read);Assert-SignedFile $setup $job.release.sha256
+  $pin=Invoke-SetupArtifactFileOperation {[IO.File]::Open($setup,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)}
+  Assert-SignedFile $setup $job.release.sha256
   $script:Stage='preflight';$before=Read-SetupPreflight $setup;$decision=Assert-FullSetupSource $before $job.release
   $job.before=$before;$job.private_before=Get-PrivateSnapshot;$job.companions=@(Get-CompanionSessions)
   $native=Read-BoundedJson (Join-Path $script:InstallerState 'staged-update.json');$job.previous_native_id=$(if($native){$native.binding.operation_id}else{$null});Save-Job $job
   if($job.phase -ceq 'downloading'){Send-Progress $job 'verified'}
   if($decision -ceq 'ALREADY_CURRENT'){
+   if($job.phase -ceq 'installing'){Send-Progress $job 'recovery_required' $null 'setup_outcome_unknown';return}
    $proof=New-NativeProof $job $before 'unchanged' $null $true
    if(!(Test-NativeProofHealthy $proof)){Send-Progress $job 'blocked' $proof 'current_state_verification_failed';return}
    Send-Progress $job 'already_current' $proof 'native_already_current';return
   }
   if(Test-CoreOrNativeBusy){Save-ClientStatus 'waiting_for_transaction' $job;return}
   if(Test-Path -LiteralPath (Join-Path $root 'native-started.json')){Send-Progress $job 'recovery_required' $null 'setup_outcome_unknown';return}
+  $fresh=Get-ClientHello
+  if(!$fresh.ready){Save-ClientStatus 'waiting_for_agent' $job;return}
+  if($fresh.foundation_version -cne $before.foundation.version -or $fresh.core_version -cne $before.core.version -or
+     ($fresh.foundation_msi_sha256 -and $fresh.foundation_msi_sha256 -cne $before.foundation.package_sha256)){
+   Save-ClientStatus 'waiting_for_source_confirmation' $job;return
+  }
+  $accepted=Invoke-EndpointJson 'POST' '/agent/v1/setup-updates/hello' $fresh
+  if($accepted.device_id -cne $script:DeviceId){throw 'authenticated_device_differs'}
   Send-Progress $job 'installing'
+  if($job.phase -cne 'installing'){return}
   $script:Stage='native_setup';Invoke-NativeSetup $job $setup
   Complete-NativeJob $job $setup
  }finally{if($pin){$pin.Dispose()}}
@@ -1243,14 +1912,10 @@ try{
 }catch{
  # Only a fixed code and line number leave the exception boundary. Neither
  # response bodies nor credentials, paths or arbitrary exception text are logged.
- $failure=Get-PermanentFailureCode $_.Exception.Message
- try{
-  if($script:CurrentJob -and !$script:CurrentJob.report -and !(Test-TerminalPhase $script:CurrentJob.phase)){
-   if($script:CurrentJob.native_started){Send-Progress $script:CurrentJob 'recovery_required' $null $(if($failure){$failure}else{'native_observation_unavailable'})}
-   elseif($failure){Send-Progress $script:CurrentJob 'blocked' $null $failure}
-  }
- }catch{}
- try{Save-ClientStatus 'client_run_failed' $script:CurrentJob $_.InvocationInfo.ScriptLineNumber}catch{}
+ $localCode=Get-LocalFailureCode $_.Exception $script:Stage
+ $failure=if($localCode -ceq 'artifact_security_blocked'){$localCode}else{Get-PermanentFailureCode $_.Exception.Message}
+ try{Report-ClientFailure $script:CurrentJob $failure}catch{}
+ try{Save-ClientStatus $localCode $script:CurrentJob $_.InvocationInfo.ScriptLineNumber}catch{}
  exit 20
 }finally{
  if($script:Http){$script:Http.Dispose()};$script:Credential=$null

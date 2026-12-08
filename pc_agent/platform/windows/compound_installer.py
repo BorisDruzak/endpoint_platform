@@ -242,6 +242,9 @@ def execute_compound_phase(client,paths,*,feature_states=None,rollback_disabled=
                 services.assert_quarantined()
             with bridge.InstallerServices(paths,include_browser=True) as services:
                 actual_startup=services.snapshot()
+                source_service_sids=services.service_sids()
+            if 0 in source_service_sids.values():
+                raise ValueError('RESTORE_SERVICE_SID_CHANGED')
             if actual_startup['EndpointBrowserPolicy'] is None: _fail()
             prepared_source=None
             if 'prepared_old' in cap['compound']:
@@ -259,7 +262,7 @@ def execute_compound_phase(client,paths,*,feature_states=None,rollback_disabled=
             installer_data_security.prepare(paths,data_request)
             provenance.prepare_installer_provenance(paths,request)
             provenance.validate_interrupted_reconciliation(paths,request)
-            plan.publish_plan(paths,cap,record)
+            plan.publish_plan(paths,cap,record,source_service_sids=source_service_sids)
             with bridge.InstallerServices(paths,include_browser=True,checkpoint=client.checkpoint) as services:
                 services.quarantine(actual_startup)
             root=provenance._archive_directory(provenance._archive_directory(fence.state_root(paths),'children'),cap['transaction_id'])

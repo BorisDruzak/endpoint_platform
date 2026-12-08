@@ -5,6 +5,8 @@ own ordinary owner-authorized conversation, with a new native process identity.
 The launch-only pipe authenticates both peers through retained native handles.
 """
 from contextlib import ExitStack, contextmanager
+import ctypes
+from ctypes import wintypes
 import os
 import re
 import subprocess
@@ -16,6 +18,9 @@ from uuid import UUID
 from .installer_transaction_bridge import PHASES, NativeIdentity, PipeTransport, _read_capability
 from .update_paths import WindowsUpdatePaths
 from endpoint_contracts.runtime_payload import reject_reparse_ancestors
+
+# Windows can close a terminating process's pipes before signalling its handle.
+_PIPE_CLOSE_EXIT_WAIT_MS = 500
 
 OWNER_PHASES = PHASES - {'msi-preflight', 'msi-enter', 'msi-complete', 'recover-enter',
                         'foundation-config', 'uninstall-finalize-preflight',
@@ -62,6 +67,36 @@ def spawn_phase(phase, session):
                             shell=False, close_fds=True, creationflags=0x08000000)
 
 
+def _process_exit_filetime(process):
+    """Return the precise UTC FILETIME from an already signalled handle."""
+    get_times = ctypes.WinDLL('kernel32').GetProcessTimes
+    filetime_pointer = ctypes.POINTER(wintypes.FILETIME)
+    get_times.argtypes = [wintypes.HANDLE] + [filetime_pointer] * 4
+    get_times.restype = wintypes.BOOL
+    created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+    if not get_times(int(process), ctypes.byref(created), ctypes.byref(exited),
+                     ctypes.byref(kernel), ctypes.byref(user)):
+        return None
+    return (exited.dwHighDateTime << 32) | exited.dwLowDateTime
+
+
+def _exited_owner_error(process):
+    """The retained process handle has signalled. Its exit is diagnostic only."""
+    import pywintypes
+    import win32process
+
+    error = ValueError('LAUNCHER_PIPE_OWNER_EXITED')
+    try:
+        error.owner_exit_code = win32process.GetExitCodeProcess(process) & 0xffffffff
+    except pywintypes.error:
+        pass
+    try:
+        error.owner_exit_filetime = _process_exit_filetime(process)
+    except (OSError, ValueError, TypeError, ctypes.ArgumentError):
+        pass
+    return error
+
+
 class _OwnerBoundTransport(PipeTransport):
     """An idle launch pipe waits for data OR its exact owner's retained handle.
 
@@ -71,10 +106,33 @@ class _OwnerBoundTransport(PipeTransport):
     """
     owner = None
 
-    def _io(self, data, *, writing):
-        if writing:
-            return super()._io(data, writing=True)
+    def _pipe_owner_error(self, *, wait_ms=0):
         import pywintypes
+        import win32event
+        if self.owner is None:
+            return None
+        try:
+            status = win32event.WaitForSingleObject(self.owner.process, wait_ms)
+        except pywintypes.error:
+            return None
+        if status == win32event.WAIT_OBJECT_0:
+            return _exited_owner_error(self.owner.process)
+        if status == win32event.WAIT_TIMEOUT:
+            return ValueError('LAUNCHER_PIPE_OWNER_ALIVE')
+        return None
+
+    def _io(self, data, *, writing):
+        import pywintypes
+        if writing:
+            try:
+                return super()._io(data, writing=True)
+            except pywintypes.error as error:
+                # A closed reader can report ERROR_NO_DATA on WriteFile.
+                if error.winerror in (109, 232):
+                    owner_error = self._pipe_owner_error(wait_ms=_PIPE_CLOSE_EXIT_WAIT_MS)
+                    if owner_error is not None:
+                        raise owner_error from error
+                raise
         import win32event
         import win32file
         if self.owner is None: _fail()
@@ -85,16 +143,43 @@ class _OwnerBoundTransport(PipeTransport):
             result = win32event.WaitForMultipleObjects(
                 (operation.hEvent, self.owner.process), False, 4 * 60 * 60 * 1000)
             if result != win32event.WAIT_OBJECT_0:
+                broken_read = None
+                cancel_winerror = None
                 try:
                     win32file.CancelIo(self.handle)
-                    win32file.GetOverlappedResult(self.handle, operation, True)
-                except pywintypes.error:
-                    pass
+                except pywintypes.error as error:
+                    cancel_winerror = error.winerror
+                else:
+                    try:
+                        win32file.GetOverlappedResult(self.handle, operation, True)
+                    except pywintypes.error as error:
+                        if error.winerror == 109:
+                            broken_read = error
+                if result == win32event.WAIT_OBJECT_0 + 1:
+                    owner_error = _exited_owner_error(self.owner.process)
+                    owner_error.pipe_cancel_winerror = cancel_winerror
+                    if broken_read is not None:
+                        owner_error.__cause__ = broken_read
+                    raise ValueError('OWNER_AUTH_FAILED') from owner_error
                 _fail()
-            self.owner.assert_alive()
             size = win32file.GetOverlappedResult(self.handle, operation, False)
+            try:
+                self.owner.assert_alive()
+            except ValueError as error:
+                # A completed read can win the wait even when the owner also
+                # signalled. Keep rejecting buffered data from that owner.
+                owner_error = self._pipe_owner_error()
+                if owner_error is not None and str(owner_error) == 'LAUNCHER_PIPE_OWNER_EXITED':
+                    raise error from owner_error
+                raise
             if size <= 0: _fail()
             return bytes(buffer[:size])
+        except pywintypes.error as error:
+            if error.winerror == 109:  # ERROR_BROKEN_PIPE, regardless of which read completed first.
+                owner_error = self._pipe_owner_error(wait_ms=_PIPE_CLOSE_EXIT_WAIT_MS)
+                if owner_error is not None:
+                    raise owner_error from error
+            raise
         finally:
             operation.hEvent.Close()
 

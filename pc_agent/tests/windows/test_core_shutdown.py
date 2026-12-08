@@ -1,3 +1,4 @@
+import sys
 from contextlib import nullcontext
 from dataclasses import asdict
 from uuid import uuid4
@@ -17,13 +18,69 @@ def proofs(tmp_path, monkeypatch):
     monkeypatch.setattr(proof, "_event_watermark", lambda: state.get("watermark"))
     monkeypatch.setattr(proof, "_kernel_boot_counter", lambda: None, raising=False)
     monkeypatch.setattr(proof, "_read_owner", lambda _: state["owner"])
-    monkeypatch.setattr(proof, "_write_owner", lambda _, owner: state.update(owner=owner))
+    monkeypatch.setattr(proof, "_write_owner", lambda _paths, owner, **_kwargs: state.update(owner=owner))
     monkeypatch.setattr(proof, "core_shutdown_gate", lambda _: nullcontext())
     monkeypatch.setattr(proof, "flush_directory", state["flushes"].append)
     return paths, state
 
 
 SELECTOR = b'{"version":"3.2.253"}'
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process creation")
+@pytest.mark.parametrize("existing_debt", [False, True])
+def test_native_process_creation_rejection_settles_only_its_own_run(proofs, monkeypatch, existing_debt):
+    from pc_agent.platform.windows import service_launcher
+
+    paths, state = proofs
+    previous = proof.reserve_core_owner(paths, SELECTOR)
+    if not existing_debt:
+        state["boot"] = str(uuid4())
+        state["event"] += 1
+        previous = proof.reserve_core_owner(paths, SELECTOR)
+        proof.record_core_stopped(paths, previous)
+
+    executable = paths.install_root / "missing-core.exe"
+    monkeypatch.setattr(service_launcher, "_read_state", lambda *_a, **_kw: SELECTOR)
+    monkeypatch.setattr(service_launcher, "core_shutdown_gate", proof.core_shutdown_gate)
+    monkeypatch.setattr(service_launcher, "build_agent_child_command", lambda *_a, **_kw: [str(executable)])
+    monkeypatch.setattr(service_launcher, "trigger_pending_updater", lambda: pytest.fail("unexpected updater trigger"))
+
+    with pytest.raises(OSError) as rejected:
+        service_launcher.ChildProcessCoordinator(paths).run()
+
+    assert rejected.value.winerror == 2
+    failed = state["owner"]
+    assert failed.run_id != previous.run_id and failed.state == "stopped"
+    assert failed.unresolved is existing_debt
+    if existing_debt:
+        assert failed.debt_boot_id == previous.boot_id
+        assert failed.debt_boot_event == previous.boot_event
+        assert proof.capture_core_owner(paths, SELECTOR) is None
+    else:
+        proof.require_core_stopped(paths, SELECTOR, failed)
+        assert not proof.reserve_core_owner(paths, SELECTOR).unresolved
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process creation")
+def test_process_created_before_job_error_keeps_core_owner_unconfirmed(proofs, monkeypatch):
+    from pc_agent.platform.windows import core_process, service_launcher
+
+    paths, state = proofs
+    monkeypatch.setattr(service_launcher, "_read_state", lambda *_a, **_kw: SELECTOR)
+    monkeypatch.setattr(service_launcher, "core_shutdown_gate", proof.core_shutdown_gate)
+    monkeypatch.setattr(service_launcher, "build_agent_child_command", lambda *_a, **_kw: [sys.executable])
+
+    def reject_job(_job, _process):
+        raise FileNotFoundError(2, "job admission failed after creation", None, 2)
+
+    monkeypatch.setattr(core_process.win32job, "AssignProcessToJobObject", reject_job)
+    with pytest.raises(FileNotFoundError, match="job admission failed after creation") as rejected:
+        service_launcher.ChildProcessCoordinator(paths).run()
+
+    assert rejected.value.winerror == 2
+    assert state["owner"].state == "running"
+    assert proof.capture_core_owner(paths, SELECTOR) is None
 
 
 def test_missing_legacy_authority_stays_pending_until_new_cold_boot(proofs):
@@ -41,6 +98,38 @@ def test_missing_legacy_authority_stays_pending_until_new_cold_boot(proofs):
     assert captured.run_id == first.run_id
     proof.require_core_stopped(paths, SELECTOR, captured)
     assert state["flushes"] == [paths.updates_root]
+
+
+def test_verified_first_install_allows_first_update_in_same_boot(proofs):
+    paths, state = proofs
+    assert proof.seed_first_installed_core(paths, SELECTOR)
+    seed = state["owner"]
+    assert seed.state == "stopped" and not seed.unresolved
+    owner = proof.reserve_core_owner(paths, SELECTOR)
+    assert proof.capture_core_owner(paths, SELECTOR) == owner
+    with pytest.raises(proof.CoreShutdownUnconfirmed):
+        proof.require_core_stopped(paths, SELECTOR, owner)
+    proof.record_core_stopped(paths, owner)
+    proof.require_core_stopped(paths, SELECTOR, owner)
+
+
+def test_first_install_seed_cannot_replace_existing_or_unreadable_owner(proofs):
+    paths, state = proofs
+    original = proof.reserve_core_owner(paths, SELECTOR)
+    assert not proof.seed_first_installed_core(paths, SELECTOR)
+    assert state["owner"] is original
+    state["owner"] = None
+    paths.updates_root.mkdir()
+    (paths.updates_root / "core-shutdown.json").write_text("unreadable")
+    assert not proof.seed_first_installed_core(paths, SELECTOR)
+    assert state["owner"] is None
+
+
+def test_first_install_seed_requires_readable_kernel_boot(proofs):
+    paths, state = proofs
+    state["boot"] = None
+    assert not proof.seed_first_installed_core(paths, SELECTOR)
+    assert state["owner"] is None
 
 
 def test_uncertain_previous_run_survives_same_boot_successful_replacement(proofs):

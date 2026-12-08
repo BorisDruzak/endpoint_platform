@@ -88,6 +88,10 @@ class UpdateTarget(OwnershipRecord, Base):
             "'rolled_back', 'cancelled')",
             name="ck_update_targets_status",
         ),
+        CheckConstraint(
+            "waiting_reason IN ('core_stop_unverified', 'disk_insufficient')",
+            name="ck_update_targets_waiting_reason",
+        ),
         Index(
             "uq_update_targets_active_device",
             "device_id",
@@ -114,6 +118,7 @@ class UpdateTarget(OwnershipRecord, Base):
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     terminal_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     safe_reason: Mapped[str | None] = mapped_column(Text)
+    waiting_reason: Mapped[str | None] = mapped_column(String(32))
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 

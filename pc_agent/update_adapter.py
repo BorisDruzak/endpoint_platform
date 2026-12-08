@@ -26,6 +26,7 @@ from pc_agent.platform.windows.durable_state import write_json_atomic
 from pc_agent.platform.windows.update_paths import WindowsUpdatePaths
 from pc_agent.platform.windows.update_transaction import update_transaction, UpdateInProgress
 from pc_agent.platform.windows import durable_state
+from pc_agent.update_eligibility import ALT_UNSUPPORTED_CHANNEL
 
 
 UpdatePlatform = Literal["windows_amd64", "linux_amd64"]
@@ -87,6 +88,7 @@ class RecommendationResult:
 _ACKNOWLEDGEMENT_STATUSES = {"requested", "scheduled"}
 _TERMINAL_STATUSES = {"applied", "failed", "rolled_back"}
 _SAFE_CODES = {
+    ALT_UNSUPPORTED_CHANNEL,
     "launcher_apply_failed",
     "launcher_rolled_back",
     "post_restart_handshake_confirmed",
@@ -245,19 +247,27 @@ class EndpointUpdateAdapter:
             )
         return RecommendationResult("endpoint", recommendation, False, None)
 
-    async def acknowledge(self, operation_id: str, status: str) -> bool:
+    async def acknowledge(self, operation_id: str, status: str, *, waiting_reason: str | None = None) -> bool:
         if status not in _ACKNOWLEDGEMENT_STATUSES or not _is_operation_id(
             operation_id
+        ):
+            return False
+        if waiting_reason is not None and not (
+            waiting_reason == "disk_insufficient"
+            or waiting_reason == "core_stop_unverified" and status == "scheduled"
         ):
             return False
         bearer = self._bearer_token()
         if not isinstance(bearer, str) or not bearer:
             return False
+        payload = {"schema_version": "agent_update_ack_v1", "status": status}
+        if waiting_reason is not None:
+            payload["waiting_reason"] = waiting_reason
         try:
             async with self._session.post(
                 f"{self._api_url}/agent/v1/updates/{operation_id}/ack",
                 headers={"Authorization": f"Bearer {bearer}"},
-                json={"schema_version": "agent_update_ack_v1", "status": status},
+                json=payload,
                 **({"allow_redirects": False} if self._strict_recovery else {}),
             ) as response:
                 self._require_recovery_response(response.status)
@@ -616,8 +626,9 @@ def _valid_delivery_time(value: object) -> bool:
 
 
 def _valid_report_record(item: dict[str, object]) -> bool:
-    codes = {"failed": "launcher_apply_failed", "rolled_back": "launcher_rolled_back",
-             "applied": "post_restart_handshake_confirmed"}
+    codes = {"failed": ("launcher_apply_failed", ALT_UNSUPPORTED_CHANNEL),
+             "rolled_back": ("launcher_rolled_back",),
+             "applied": ("post_restart_handshake_confirmed",)}
     return (
         isinstance(item["operation_id"], str) and _is_operation_id(item["operation_id"])
         and isinstance(item["report_key"], str)
@@ -625,7 +636,7 @@ def _valid_report_record(item: dict[str, object]) -> bool:
         and isinstance(item["reported_version"], str)
         and _SEMVER.fullmatch(item["reported_version"]) is not None
         and isinstance(item["status"], str) and item["status"] in codes
-        and item["safe_code"] == codes[item["status"]]
+        and item["safe_code"] in codes[item["status"]]
         and _valid_delivery_time(item["delivered_at"])
     )
 

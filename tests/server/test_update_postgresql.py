@@ -407,6 +407,39 @@ def test_update_downgrade_preserves_history_and_neutralizes_active_state(
     assert {row["report_status"] for row in round_trip} == {"legacy_success", None}
 
 
+def test_waiting_reason_migration_preserves_existing_scheduled_target(isolated_update_migration_database_urls):
+    async_url, plain_url = isolated_update_migration_database_urls
+    config = _alembic_config(async_url)
+    previous_head = "0063_collection_elapsed"
+    next_head = "0064_core_update_waiting_reason"
+    device_id, build_id, rollout_id, target_id = (uuid4() for _ in range(4))
+    command.upgrade(config, previous_head)
+    asyncio.run(_execute(plain_url,
+        f"INSERT INTO devices (id, device_identifier) VALUES ('{device_id}', 'waiting-test-device'); "
+        "INSERT INTO update_builds (id, build_identifier, version, platform, channel, artifact_identifier,"
+        " artifact_url, artifact_name, archive_type, sha256_digest, size) "
+        f"VALUES ('{build_id}', 'waiting-build', '1.0.0', 'windows_amd64', 'stable', 'core.zip', "
+        "'https://example.test/core.zip', 'core.zip', 'zip', repeat('a',64), 100); "
+        "INSERT INTO update_rollouts (id, rollout_identifier, build_id, status, mode) "
+        f"VALUES ('{rollout_id}', 'waiting-rollout', '{build_id}', 'active', 'canary'); "
+        "INSERT INTO update_targets (id, rollout_id, device_id, target_identifier, operation_id, status, assigned_at) "
+        f"VALUES ('{target_id}', '{rollout_id}', '{device_id}', 'waiting-target', '{target_id}', 'scheduled', now())"
+    ))
+    command.upgrade(config, next_head)
+    target_query = f"SELECT status, operation_id, waiting_reason FROM update_targets WHERE id = '{target_id}'"
+    assert tuple(asyncio.run(_fetch(plain_url, target_query))[0]) == ("scheduled", str(target_id), None)
+    invalid_reason = _execute(plain_url, f"UPDATE update_targets SET waiting_reason = 'other' WHERE id = '{target_id}'")
+    with pytest.raises(asyncpg.CheckViolationError):
+        asyncio.run(invalid_reason)
+    asyncio.run(_execute(plain_url,
+        f"UPDATE update_targets SET waiting_reason = 'core_stop_unverified' WHERE id = '{target_id}'"))
+    assert tuple(asyncio.run(_fetch(plain_url, target_query))[0]) == ("scheduled", str(target_id), "core_stop_unverified")
+    command.downgrade(config, previous_head)
+    asyncio.run(_execute(plain_url, f"UPDATE update_targets SET status = 'applied' WHERE id = '{target_id}'"))
+    command.upgrade(config, next_head)
+    assert tuple(asyncio.run(_fetch(plain_url, target_query))[0]) == ("applied", str(target_id), None)
+
+
 @pytest.fixture(scope="module")
 def update_service_database_url(preserve_migration_loggers) -> Iterator[str]:
     admin_url = os.environ.get("ENDPOINT_TEST_POSTGRES_URL")

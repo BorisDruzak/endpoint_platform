@@ -1761,6 +1761,10 @@ def test_updater_preserves_selector_and_does_not_restart_until_stop_is_proven(tm
     assert paths.pending_path.exists()
     assert paths.transition_path.exists()
     assert not (paths.updates_root / "terminal-outcome.json").exists()
+    pending = json.loads(paths.pending_path.read_text())
+    waiting = json.loads((paths.updates_root / "update-waiting.json").read_text())
+    assert waiting == {"operation_id": pending["operation_id"], "sha256": pending["sha256"],
+                       "waiting_reason": "core_stop_unverified"}
 
 
 def test_updater_defers_when_scm_stop_control_times_out(tmp_path, monkeypatch):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import aiohttp
@@ -67,6 +68,108 @@ def _recommendation(version: str = "3.1.77-rc.1") -> EndpointRecommendation:
         size=12,
         reason="scheduled_rollout",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", ["3.1.75", "3.1.76", "3.1.77"])
+async def test_stable_alt_assignment_reports_failed_without_scheduling(tmp_path, version):
+    item = replace(_recommendation(version), channel="stable")
+    adapter = _RecommendationAdapter(RecommendationResult("endpoint", item, False, None))
+    runtime = GatewayUpdateRuntime(
+        adapter=adapter, data_root=tmp_path, current_version="3.1.76",
+        download=lambda *_: pytest.fail("unsupported assignments must not download"),
+    )
+    assert (await runtime.run_once()).status == "unsupported_alt_channel"
+    assert not (tmp_path / "updates" / "pending_alt_update.json").exists()
+    assert adapter.acknowledgements == [
+        (_OPERATION_ID, "requested"),
+        (_OPERATION_ID, f"failed:{version}:unsupported_alt_channel"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("journal_test_directory")
+async def test_stable_failure_retries_same_report_when_recommendation_is_hidden(tmp_path):
+    from pc_agent.update_adapter import EndpointUpdateAdapter
+
+    item = replace(_recommendation(), channel="stable")
+    posts = []
+
+    class Session:
+        def post(self, url, *, headers, json):
+            assert url.endswith(f"/agent/v1/updates/{_OPERATION_ID}/reports")
+            posts.append(json)
+            if len(posts) == 1:
+                raise aiohttp.ServerDisconnectedError()
+            return self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        status = 200
+
+    class Adapter(EndpointUpdateAdapter):
+        async def fetch_recommendation(self, **_):
+            return RecommendationResult("endpoint", item, False, None)
+
+        async def acknowledge(self, operation_id, status):
+            assert (operation_id, status) == (_OPERATION_ID, "requested")
+            return True
+
+    adapter = Adapter(api_url="https://endpoint.example.test", bearer_token=lambda: "test",
+                      session=Session(), data_root=tmp_path, preserve_terminal_report=True)
+    runtime = GatewayUpdateRuntime(
+        adapter=adapter, data_root=tmp_path, current_version="3.1.76",
+        download=lambda *_: pytest.fail("unsupported assignments must not download"),
+    )
+    assert (await runtime.run_once()).status == "report_pending"
+    assert await runtime.report_startup_outcome()
+    assert posts[0] == posts[1]
+    assert posts[0]["safe_code"] == "unsupported_alt_channel"
+    assert (await runtime.run_once()).status == "idle"
+    assert len(posts) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("worker_leaf", ["pending_alt_update.json", "rollback-request.json"])
+async def test_applied_waits_for_durable_handoff_cleanup_and_crash_window(tmp_path, worker_leaf):
+    updates = tmp_path / "updates"
+    updates.mkdir()
+    candidate, fallback = "3.1.77", "3.1.76"
+    (updates / "update_history.json").write_text(json.dumps([{
+        "operation_id": _OPERATION_ID, "version": candidate, "success": True,
+    }]))
+    pending = updates / worker_leaf
+    pending.touch()
+    adapter = _RecommendationAdapter(RecommendationResult("endpoint", None, False, None))
+    stable = False
+
+    def runtime(version):
+        return GatewayUpdateRuntime(
+            adapter=adapter, data_root=tmp_path, current_version=version,
+            download=lambda *_: pytest.fail("startup reporting must not download"),
+            startup_stable=lambda: stable,
+        )
+
+    assert not await runtime(candidate).report_startup_outcome()
+    stable = True
+    assert not await runtime(candidate).report_startup_outcome()
+    pending.unlink()
+    stable = False
+    assert not await runtime(candidate).report_startup_outcome()
+    assert not adapter.acknowledgements
+
+    (updates / "last_failed_launch.json").write_text(json.dumps({
+        "reason": "startup_crash_rollback", "crashed_version": candidate, "rollback_version": fallback,
+    }))
+    assert await runtime(fallback).report_startup_outcome()
+    assert adapter.acknowledgements == [
+        (_OPERATION_ID, "scheduled_retry"),
+        (_OPERATION_ID, f"rolled_back:{fallback}:launcher_rolled_back"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -239,6 +342,7 @@ async def test_startup_reports_applied_only_after_retrying_durable_scheduled_ack
         data_root=tmp_path,
         current_version="3.1.77-rc.1",
         download=lambda *_: pytest.fail("startup reporting must not download"),
+        startup_stable=lambda: True,
     )
 
     assert await runtime.report_startup_outcome() is True
@@ -280,6 +384,7 @@ async def test_startup_prefers_current_success_over_an_older_failed_operation(
         data_root=tmp_path,
         current_version="3.1.79",
         download=lambda *_: pytest.fail("startup reporting must not download"),
+        startup_stable=lambda: True,
     )
 
     assert await runtime.report_startup_outcome() is True
@@ -379,8 +484,9 @@ async def test_startup_reports_rolled_back_release_from_launcher_marker(
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("journal_test_directory")
 @pytest.mark.parametrize("before_rollback", ["accepted", "lost_response", "legacy_duplicate", "unreported"])
-async def test_alt_rollback_preserves_the_original_terminal_report(tmp_path, before_rollback):
+async def test_alt_rollback_preserves_the_original_terminal_report(tmp_path, before_rollback, monkeypatch):
     from pc_agent.endpoint_gateway import _gateway_update_runtime
+    monkeypatch.setattr("pc_agent.gateway_update_runtime.startup_window_remaining", lambda: 0.0)
 
     class Response:
         status = 200
@@ -532,6 +638,7 @@ async def test_alt_handoff_recovers_after_interruption_at_pending_rename(
                 session=None, data_root=tmp_path,
             ),
             data_root=tmp_path, current_version=version, download=download,
+            startup_stable=lambda: True,
         )
 
     async def download(item, destination):

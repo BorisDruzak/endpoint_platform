@@ -203,8 +203,9 @@ version, and Authenticode state. Supply an approved CurrentUser code-signing
 certificate thumbprint and optional HTTPS timestamp only at build time; neither
 certificate material nor enrollment authority is retained in the artifact.
 Without that input the sidecar reports `unsigned`, which is suitable only for a
-disposable test machine. Run the EXE elevated; `--quiet` suppresses UI but has
-the identical enrollment flow. It returns `0` only after server completion,
+disposable test machine. Launch the EXE from the desktop to see the current
+installation stage, waiting states, result and a copyable diagnostic log.
+Use `--quiet` for unattended deployment. Setup returns `0` only after server completion,
 `10` for an existing valid installation, and stable non-zero values for each
 documented denial, claim, provisioning, service, or repair outcome.
 

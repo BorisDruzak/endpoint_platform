@@ -746,10 +746,7 @@ def test_committed_update_replay_preserves_distinct_previous_selector(
 
     monkeypatch.setattr(alt_update_installer, "_append_history", interrupt_after_commit)
 
-    assert apply_alt_update(install_root, data_root, pending) == (
-        True,
-        "3.1.77-rc.1",
-    )
+    assert apply_alt_update(install_root, data_root, pending)[0] is False
     assert pending.exists()
     assert (
         json.loads((install_root / "previous.json").read_text())["version"] == "3.1.76"
@@ -765,6 +762,74 @@ def test_committed_update_replay_preserves_distinct_previous_selector(
     )
     history = json.loads((data_root / "updates" / "update_history.json").read_text())
     assert [entry["operation_id"] for entry in history].count(_OPERATION_ID) == 1
+
+
+@pytest.mark.parametrize("point", ["previous", "current", "history"])
+def test_visible_alt_update_requires_directory_durability_before_success(
+    tmp_path: Path, monkeypatch, point: str
+) -> None:
+    install_root, data_root = tmp_path / "install", tmp_path / "data"
+    _initial_selector(install_root)
+    artifact = data_root / "updates" / "downloads" / "candidate.tar.gz"
+    artifact.parent.mkdir(parents=True)
+    _write_bundle(artifact)
+    pending = _pending(data_root, artifact)
+    previous_path = install_root / "previous.json"
+    current_path = install_root / "current.json"
+    history_path = data_root / "updates" / "update_history.json"
+    fsync = os.fsync
+    dirs = {path.stat().st_ino: path for path in (install_root, pending.parent)}
+    interrupted = False
+
+    def fail_directory_flush(descriptor):
+        nonlocal interrupted
+        directory = dirs.get(os.fstat(descriptor).st_ino)
+        reached_commit = (
+            (directory == install_root and (
+                (point == "previous" and previous_path.exists())
+                or (point == "current" and json.loads(current_path.read_text())["version"] == "3.1.77-rc.1")
+            ))
+            or (directory == pending.parent and point == "history" and history_path.exists())
+        )
+        if reached_commit and not interrupted:
+            interrupted = True
+            raise OSError(errno.EIO, "injected directory flush failure")
+        fsync(descriptor)
+
+    monkeypatch.setattr(os, "fsync", fail_directory_flush)
+    assert apply_alt_update(install_root, data_root, pending)[0] is False
+    assert interrupted and pending.exists()
+    assert json.loads(previous_path.read_text())["version"] == "3.1.76"
+    assert json.loads(current_path.read_text())["version"] == (
+        "3.1.76" if point == "previous" else "3.1.77-rc.1"
+    )
+    assert apply_alt_update(install_root, data_root, pending) == (True, "3.1.77-rc.1")
+    assert not pending.exists()
+    assert len(json.loads(history_path.read_text())) == 1
+
+
+@pytest.mark.parametrize("worker", [alt_update_installer.preflight_alt_update, apply_alt_update])
+def test_legacy_stable_pending_exposes_terminal_failure_without_accessing_the_artifact(
+    tmp_path: Path, monkeypatch, worker,
+) -> None:
+    install_root, data_root = tmp_path / "install", tmp_path / "data"
+    _initial_selector(install_root)
+    artifact = data_root / "updates" / "downloads" / "candidate.tar.gz"
+    artifact.parent.mkdir(parents=True)
+    _write_bundle(artifact)
+    pending = _pending(data_root, artifact)
+    payload = json.loads(pending.read_text())
+    pending.write_text(json.dumps({**payload, "channel": "stable"}))
+    monkeypatch.setattr(alt_update_installer, "_authorized_source_revision",
+                        lambda *_: pytest.fail("stable release must never reach OTA authorization"))
+
+    assert worker(install_root, data_root, pending) == (False, "unsupported_alt_channel")
+    assert json.loads((install_root / "current.json").read_text())["version"] == "3.1.76"
+    assert not pending.exists()
+    assert json.loads((pending.parent / "update_history.json").read_text()) == [{
+        "operation_id": _OPERATION_ID, "success": False, "version": payload["version"],
+        "safe_code": "unsupported_alt_channel",
+    }]
 
 
 @pytest.mark.parametrize(
@@ -791,7 +856,7 @@ def test_committed_update_replay_consumes_inconsistent_previous_authority(
         original_append(root, entry)
 
     monkeypatch.setattr(alt_update_installer, "_append_history", interrupt_after_commit)
-    assert apply_alt_update(install_root, data_root, pending)[0] is True
+    assert apply_alt_update(install_root, data_root, pending)[0] is False
     previous = install_root / "previous.json"
     if invalid_previous == "missing":
         previous.unlink()
@@ -916,6 +981,37 @@ def test_committed_rollback_replay_after_request_cleanup_failure(
         "3.1.77",
     )
     assert not request.exists()
+
+
+@pytest.mark.parametrize("point", ["selector", "marker"])
+def test_visible_alt_rollback_requires_directory_durability_before_success(
+    tmp_path: Path, monkeypatch, point: str
+) -> None:
+    install_root, data_root = tmp_path / "install", tmp_path / "data"
+    _select_two_headless_releases(install_root, data_root)
+    request = _write_rollback_request(data_root)
+    current = install_root / "current.json"
+    marker = request.parent / "last_failed_launch.json"
+    flush_target = install_root if point == "selector" else request.parent
+    flush_inode = flush_target.stat().st_ino
+    fsync = os.fsync
+    interrupted = False
+
+    def fail_directory_flush(descriptor):
+        nonlocal interrupted
+        if os.fstat(descriptor).st_ino == flush_inode and not interrupted:
+            interrupted = True
+            raise OSError(errno.EIO, "injected rollback directory flush failure")
+        fsync(descriptor)
+
+    monkeypatch.setattr(os, "fsync", fail_directory_flush)
+    assert alt_update_installer.apply_alt_rollback(install_root, data_root)[0] is False
+    assert interrupted and request.exists()
+    assert json.loads(current.read_text())["version"] == "3.1.77"
+    assert marker.exists() == (point == "marker")
+    assert alt_update_installer.apply_alt_rollback(install_root, data_root) == (True, "3.1.77")
+    assert not request.exists()
+    assert json.loads(marker.read_text())["reason"] == "startup_crash_rollback"
 
 
 def test_root_worker_rejects_release_with_unmanifested_empty_directory(

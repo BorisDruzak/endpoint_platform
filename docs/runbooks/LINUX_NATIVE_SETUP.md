@@ -81,6 +81,23 @@ From the verified new183 kit, before Core starts:
 ./endpoint-agent-setup install --core-rpm ./endpoint-agent-3.2.183-alt6.x86_64.rpm --user-sensor-rpm ./endpoint-agent-user-sensor-3.2.183-alt6.x86_64.rpm --public-key ./endpoint-rpm-release.asc
 ```
 
+For a signed ALT Workstation kit that includes the desktop interface, verify
+the signatures and extract the complete kit as an administrator into a
+root-owned directory under `/opt`. The user must have read and execute access.
+Keep the directory, its ancestors and the kit files writable only by root.
+From the desktop session, run:
+
+```sh
+/opt/<verified-kit>/endpoint-agent-setup --gui
+```
+
+Select installation, upgrade or repair and confirm the system's administrator
+prompt. The window shows the stages, RPM exit code and enrollment result and
+lets the user copy the diagnostic log. The protected native receipts remain
+in `/var/lib/endpoint-agent-installation`. A pending result requires checking
+the receipt before taking the next action. Use the existing commands for
+headless systems, reconciliation and removal.
+
 Use `upgrade` for an existing installation. An ordinary removal uses the exact
 archives of the installed native version:
 
@@ -177,6 +194,13 @@ normal Setup completion. Do not delete these files or alter local identity to
 clear the status. Verify the device and its retained history before an
 authorized operator resets the device's Support registration. Then run
 ordinary Setup `reconcile` again. Full completion returns 0.
+
+For a signed native upgrade with consecutive installed events acknowledged on
+the same retained device and generation, Setup can also resume Core and its
+updater when registration of the verified retained Support configuration
+returns HTTP 409. It records `core-updater-ready` and keeps Support disabled
+with `support-pending`. Setup remains pending until normal Support registration
+succeeds. The conflict response alone provides no revocation reason.
 
 Before stopping an active graphical UserSensor, Setup retains its session, boot,
 environment identity and owned unit state. Reinstall may resume that exact stop

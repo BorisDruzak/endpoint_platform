@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from pc_agent.tests.windows.test_setup_entry import isolate_setup_machine_paths
+
 
 @pytest.fixture(autouse=True)
 def literal_msi_costing_boundary(monkeypatch, tmp_path):

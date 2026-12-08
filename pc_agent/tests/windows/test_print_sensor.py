@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import ctypes
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from threading import Event
+from types import SimpleNamespace
+
+import pytest
 
 from endpoint_contracts.endpoint_policy import EndpointPolicyV1
+from pc_agent.platform.windows import print_sensor
 from pc_agent.platform.windows.print_sensor import (
     JOB_NOTIFY_FIELD_DOCUMENT,
     JOB_NOTIFY_FIELDS,
+    PrintJobNotifications,
     PrintJobFacts,
     _PrinterNotifyInfo,
     _PrinterNotifyInfoData,
@@ -101,3 +108,73 @@ def test_native_notification_parser_skips_document_even_if_present() -> None:
         page_count=2, total_bytes=4096,
     )]
     assert "secret-document-title" not in repr(facts)
+
+
+def test_spooler_startup_and_lost_subscription_recover_without_core_restart(monkeypatch):
+    source = PrintJobNotifications(lambda _job: None)
+    subscribed = Event()
+    release_first = Event()
+    recovered = Event()
+    attempts = []
+    closed = []
+
+    @contextmanager
+    def subscribe():
+        attempt = len(attempts) + 1
+        attempts.append(attempt)
+        if attempt == 1:
+            raise OSError("spooler starting")
+        source._notification = ctypes.c_void_p(attempt)
+        try:
+            yield
+        finally:
+            source._notification = ctypes.c_void_p()
+            closed.append(attempt)
+
+    @contextmanager
+    def spooler_status_reader():
+        yield lambda: 40
+
+    def consume(_read_pid, _initial_pid):
+        if attempts[-1] == 2:
+            subscribed.set()
+            if not release_first.wait(2):
+                raise TimeoutError("test could not release initial subscription")
+            raise OSError("spooler restarted")
+        recovered.set()
+        source._stop.wait(2)
+
+    monkeypatch.setattr(print_sensor.ctypes, "WinDLL", object(), raising=False)
+    monkeypatch.setattr(print_sensor, "_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(print_sensor, "_spooler_status_reader", spooler_status_reader)
+    monkeypatch.setattr(source, "_subscribe", subscribe)
+    monkeypatch.setattr(source, "_consume", consume)
+    source.start()
+    try:
+        assert subscribed.wait(2) and source.available
+        release_first.set()
+        assert recovered.wait(2) and source.available
+        assert attempts == [1, 2, 3]
+        assert closed == [2]
+        assert source.failed == 2
+    finally:
+        release_first.set()
+        source.stop()
+    assert closed == [2, 3]
+    assert not source.available
+
+
+def test_silent_wait_handle_is_invalidated_by_changed_spooler_pid(monkeypatch):
+    source = PrintJobNotifications(lambda _job: None)
+    waits = []
+
+    def wait_timeout(*_args):
+        waits.append(True)
+        return print_sensor._WAIT_TIMEOUT
+
+    source._kernel = SimpleNamespace(WaitForSingleObject=wait_timeout)
+    source._spooler = object()
+    monkeypatch.setattr(print_sensor, "monotonic", lambda: 5)
+    with pytest.raises(OSError, match="spooler process changed"):
+        source._consume(lambda: 42, 41)
+    assert waits == [True]

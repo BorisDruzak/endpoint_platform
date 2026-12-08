@@ -66,7 +66,9 @@ async def test_rollout_read_has_exact_status_counts_and_bounded_targets() -> Non
     targets[1].requested_at = now - timedelta(minutes=3)
     targets[1].scheduled_at = now - timedelta(minutes=2)
     targets[1].updated_at = targets[1].terminal_at = now - timedelta(minutes=1)
+    targets[1].waiting_reason = "disk_insufficient"
     targets[2].assigned_at = now - timedelta(days=18)
+    targets[2].waiting_reason = "core_stop_unverified"
     async with sessions() as session:
         session.add_all([build, rollout, completed, cancelled, *devices, *targets, previous_target])
         await session.flush()
@@ -121,6 +123,7 @@ async def test_rollout_read_has_exact_status_counts_and_bounded_targets() -> Non
         device_updates = await client.get(f"/api/admin/console/devices/{devices[1].id}/updates")
         device_updates_first = await client.get(f"/api/admin/console/devices/{devices[1].id}/updates?limit=1")
         device_updates_second = await client.get(f"/api/admin/console/devices/{devices[1].id}/updates?limit=1&offset=1")
+        waiting_updates = await client.get(f"/api/admin/console/devices/{devices[2].id}/updates")
         assert (await client.get("/api/admin/updates/rollouts?limit=101")).status_code == 422
     app.dependency_overrides.clear()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="https://endpoint.sosnadmin.local") as client:
@@ -153,10 +156,13 @@ async def test_rollout_read_has_exact_status_counts_and_bounded_targets() -> Non
     assert target["report_created_at"]
     assert target["requested_at"] and target["scheduled_at"] and target["updated_at"] and target["terminal_at"]
     assert device_updates.json()["data"][0]["report_status"] == "failed"
+    assert device_updates.json()["data"][0]["waiting_reason"] is None
     assert device_updates.json()["data"][0]["requested_at"]
     reportless = next(row for row in all_targets.json()["targets"] if row["device_id"] == str(devices[2].id))
     assert reportless["connection_state"] == "offline"
     assert reportless["last_contact_at"]
+    assert reportless["waiting_reason"] == "core_stop_unverified"
+    assert waiting_updates.json()["data"][0]["waiting_reason"] == "core_stop_unverified"
     assert 18 * 86400 <= reportless["age_seconds"] < 18 * 86400 + 60
     retired = next(row for row in all_targets.json()["targets"] if row["device_id"] == str(devices[0].id))
     assert retired["installation_removed"] is True

@@ -198,7 +198,9 @@ async def notify(store):
     from pc_agent.platform.linux.installation_coordinator import RPMBackend, NativeCoordinator
     from pc_agent.platform.linux.installation_durability import NativeDurability
     from pc_agent.platform.linux.support_access import SupportError
-    from pc_agent.platform.linux.support_access_service import REGISTRATION_CONFLICT, install_from_enrollment
+    from pc_agent.platform.linux.support_access_service import (
+        REGISTRATION_CONFLICT, RetainedRegistrationConflict, install_from_enrollment,
+    )
     with store.locked():
         journal, backend = LifecycleJournal(store), RPMBackend(store)
         operation = journal.state()['operation']
@@ -236,7 +238,13 @@ async def notify(store):
                 endpoint_origin=gateway['endpoint'], ca_bytes=ca,
                 register_retained=journal.state()['operation'].get('registration') != 'complete')
         except SupportError as error:
-            if (str(error) == REGISTRATION_CONFLICT and retained
+            if (isinstance(error, RetainedRegistrationConflict) and retained
+                    and journal.acknowledged_upgrade(device)):
+                store.write('support-pending', ready)
+                backend._systemctl('disable', '--now', 'endpoint-support-access.service')
+                store.write('core-updater-ready', ready)
+                backend._systemctl('start', 'endpoint-agent.service', 'endpoint-agent-update.path')
+            elif (str(error) == REGISTRATION_CONFLICT and retained
                     and journal.acknowledged_reinstall(device)):
                 store.write('support-pending', ready)
                 store.write('core-ready', ready)

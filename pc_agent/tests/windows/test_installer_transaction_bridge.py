@@ -96,8 +96,9 @@ $ast = [Management.Automation.Language.Parser]::ParseFile($Source, [ref]$tokens,
 if ($errors.Count) { throw 'Installer script does not parse' }
 $block = $ast.Find({
     param($node)
-    $node -is [Management.Automation.Language.IfStatementAst] -and
-        $node.Clauses[0].Item1.Extent.Text -ceq '$null -ne $installationNotification'
+    $node -is [Management.Automation.Language.TryStatementAst] -and $null -ne $node.Finally -and
+        $node.Finally.Extent.Text.Contains('$updateMutex.ReleaseMutex()') -and
+        $node.Finally.Extent.Text.Contains('Invoke-InstallationNotification')
 }, $true)
 if ($null -eq $block) { throw 'Installer notification finalization missing' }
 function Invoke-InstallationNotification($HelperPath, $HelperHash, $LaunchDirectory) {
@@ -107,21 +108,29 @@ function Invoke-InstallationNotification($HelperPath, $HelperHash, $LaunchDirect
     if ($script:delivery -ceq 'exception') { throw 'Transport unavailable' }
     return $script:delivery
 }
-function Register-InstallationEventRetry($Bridge) {
+function Register-InstallationEventRetry($Bridge, [switch]$ExistingOnly, [switch]$RepairExistingTimer) {
     if ($Bridge.HelperPath -cne 'helper' -or $Bridge.HelperHash -cne 'hash' -or
         $Bridge.LaunchDirectory -cne 'launch') { throw 'Wrong retry input' }
+    if ($ExistingOnly -and $RepairExistingTimer) { return $false }
+    if ($ExistingOnly -or $RepairExistingTimer) { throw 'Unexpected fallback switches' }
     $script:registrations++
 }
+$transactionOwned = $true
+$updateMutex = [pscustomobject]@{}
+$updateMutex | Add-Member ScriptMethod ReleaseMutex {}
+$updateMutex | Add-Member ScriptMethod Dispose {}
+$body = $block.Finally.Extent.Text
+$finalize = [scriptblock]::Create($body.Substring(1, $body.Length - 2))
 $installationNotification = @{HelperPath='helper'; HelperHash='hash'; LaunchDirectory='launch'}
 $installationNotificationRetry = $true
 $script:registrations = 0
 foreach ($script:delivery in 'pending','exception','delivered') {
-    Invoke-Expression $block.Extent.Text
+    & $finalize
 }
 if ($script:registrations -ne 2) { throw "Expected two repair retries, observed $script:registrations" }
 $installationNotificationRetry = $false
 $script:delivery = 'pending'
-Invoke-Expression $block.Extent.Text
+& $finalize
 if ($script:registrations -ne 2) { throw 'Unexpected registration for a non-repair path' }
 """, encoding='utf-8')
     result = subprocess.run(

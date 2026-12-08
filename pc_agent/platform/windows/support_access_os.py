@@ -114,9 +114,15 @@ class _WorkerNotCreated(Exception):
         self.winerror = winerror
 
 
-class MissingServicingWorkerLock(ValueError):
-    def __init__(self):
+class ServicingRecoveryRequired(ValueError):
+    def __init__(self, reason):
         super().__init__('support_dependency_recovery_required')
+        self.reason = reason
+
+
+class MissingServicingWorkerLock(ServicingRecoveryRequired):
+    def __init__(self):
+        super().__init__('worker_lock_missing')
 
 
 def _verify_after_reboot(ops, receipt, missing, *, completion=None):
@@ -174,7 +180,7 @@ def ensure_inbox_openssh(ops, *, unavailable_fallback=None, isolated_fallback=No
         ops.write_receipt(receipt)
     try:
         result = ops.completed_operation(previous) if adopting else ops.install(missing)
-    except MissingServicingWorkerLock:
+    except ServicingRecoveryRequired:
         raise
     except _WorkerNotCreated as error:
         if adopting:
@@ -387,6 +393,33 @@ def snapshot_unchanged(value):
         return False
 
 
+def missing_inbox_openssh_files() -> list[str]:
+    """Report only absent required leaves below the trusted Windows location."""
+    from .support_access_native import windows_root
+
+    try:
+        root = windows_root() / 'System32' / 'OpenSSH'
+        try:
+            assert_os_path(root)
+        except FileNotFoundError:
+            # Confirm the protected path inspection failed because this directory is absent.
+            try:
+                root.lstat()
+            except FileNotFoundError:
+                return list(ROLES.values())
+            return []
+        missing = []
+        for filename in ROLES.values():
+            try:
+                (root / filename).lstat()
+            except FileNotFoundError:
+                missing.append(filename)
+        return missing
+    except Exception:
+        # A reparse point, access failure or unknown Windows root proves no absence.
+        return []
+
+
 def signed_os_dependencies():
     from .support_access_native import windows_root
     root = windows_root()/'System32'/'OpenSSH'
@@ -529,28 +562,38 @@ $listeners = @(Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort 
 ''', variables={'ENDPOINT_SUPPORT_REQUIRE_IDLE': '1' if require_idle else '0'})
 
     def isolated_recovery_capabilities(self, receipt):
-        # Get-WindowsCapability may start a servicing worker. Establish idle
-        # first and repeat the non-worker boundary checks after the read.
         before = self.isolated_host_state(require_idle=True)
-        capabilities = self.capabilities()
-        if receipt['state'] == 'failed' and capabilities == dict.fromkeys(CAPABILITIES, 'Installed'):
+        capabilities = self.capabilities() if receipt['state'] == 'failed' else None
+        if capabilities == dict.fromkeys(CAPABILITIES, 'Installed'):
             return capabilities  # Preserve ordinary recovery with healthy FoD.
+
+        def require(condition, reason):
+            if not condition:
+                if receipt['state'] == 'servicing':
+                    raise ServicingRecoveryRequired(reason)
+                raise ValueError('support_dependency_recovery_required')
+
+        require(isinstance(before, dict) and before.get('settled') is True,
+                'servicing_host_not_settled')
+        old_boot, boot = receipt.get('boot_id'), before.get('boot_id')
+        require(all(isinstance(value, str) and _BOOT_ID.fullmatch(value) for value in (old_boot, boot)),
+                'servicing_boot_unverified')
         try:
-            after = self.isolated_host_state(require_idle=False)
-            old_boot, boot = receipt['boot_id'], before['boot_id']
-            if (before['settled'] is not True or after != before
-                    or any(not isinstance(value, str) or not _BOOT_ID.fullmatch(value)
-                           for value in (old_boot, boot))):
-                raise ValueError()
-            for value in (old_boot, boot):
-                datetime.fromisoformat(value)
-            if (boot < old_boot or (receipt['state'] == 'servicing' and boot == old_boot)
-                    or capabilities != {CAPABILITIES[0]: 'Installed', CAPABILITIES[1]: 'NotPresent'}):
-                raise ValueError()
-        except (ValueError, TypeError, KeyError):
-            if receipt['state'] == 'servicing':
-                raise MissingServicingWorkerLock() from None
-            raise ValueError('support_dependency_recovery_required') from None
+            datetime.fromisoformat(old_boot)
+            datetime.fromisoformat(boot)
+        except ValueError:
+            require(False, 'servicing_boot_unverified')
+        require(boot >= old_boot, 'servicing_boot_unverified')
+        require(receipt['state'] != 'servicing' or boot > old_boot, 'servicing_reboot_not_observed')
+        # A capability query can wake the servicing worker. For the uncertain
+        # receipt, prove idle and a later boot first. Recheck the other boundaries
+        # after the read, without counting the worker started by the query.
+        if capabilities is None:
+            capabilities = self.capabilities()
+        require(self.isolated_host_state(require_idle=False) == before,
+                'servicing_host_not_settled')
+        require(capabilities == {CAPABILITIES[0]: 'Installed', CAPABILITIES[1]: 'NotPresent'},
+                'servicing_capabilities_unexpected')
         return capabilities
 
     def verify_uninstall(self):
@@ -713,7 +756,7 @@ $listeners = @(Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort 
     def completed_operation(self, receipt):
         """Only the exact protected worker proof can settle a lost caller."""
         from .support_access_native import assert_private
-        import win32file, win32con
+        import pywintypes, win32file, win32con
         try:
             root = self.operation_root(receipt)
             assert_private(root)
@@ -728,8 +771,13 @@ $listeners = @(Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort 
                 raise
             assert_private(lock)
             # An orphan may publish then still own its cleanup interval.
-            handle = win32file.CreateFile(str(lock), win32con.GENERIC_READ, 0, None,
-                win32con.OPEN_EXISTING, 0x00200000, None)
+            try:
+                handle = win32file.CreateFile(str(lock), win32con.GENERIC_READ, 0, None,
+                    win32con.OPEN_EXISTING, 0x00200000, None)
+            except pywintypes.error as error:
+                if error.winerror == 32:
+                    raise ServicingRecoveryRequired('worker_lock_held') from None
+                raise
             try:
                 def read_record(name):
                     path = root/name
@@ -737,6 +785,12 @@ $listeners = @(Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort 
                     if path.stat().st_size > 65536:raise ValueError()
                     return path.read_bytes()
                 baseline_raw = read_record('baseline.json')
+                try:
+                    (root/'completion.json').lstat()
+                except FileNotFoundError as error:
+                    if error.winerror == 2:
+                        raise ServicingRecoveryRequired('worker_completion_missing') from None
+                    raise
                 proof_raw = read_record('completion.json')
                 baseline, proof = json.loads(baseline_raw), json.loads(proof_raw)
                 request = {k:receipt[k] for k in ('schema_version','operation_id','nonce','boot_id','capabilities')}
@@ -757,7 +811,7 @@ $listeners = @(Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort 
                     raise ValueError()
                 return proof['result']
             finally:handle.Close()
-        except MissingServicingWorkerLock:
+        except ServicingRecoveryRequired:
             raise
         except Exception:
             raise ValueError('support_dependency_recovery_required') from None

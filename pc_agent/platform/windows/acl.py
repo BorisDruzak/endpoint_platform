@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import stat
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -198,6 +198,10 @@ class PyWin32AclAdapter:
         """Make agent-created update handoff state readable by the fixed worker only."""
         self._apply(path, DIRECTORY_ACL)
 
+    def protect_installer_update_path(self, path: Path) -> None:
+        """Create updater-compatible ownership when Setup writes before LocalService."""
+        self._apply(path, DIRECTORY_ACL, system_owner=True)
+
     def prepare_core_update_directories(
         self, updates: Path, *, existing_only: bool = False, include_downloads: bool = True,
     ) -> bool:
@@ -372,7 +376,7 @@ class PyWin32AclAdapter:
         except Exception as error:
             raise WindowsAclError("could not inspect inventory assignment ACL") from error
 
-    def _apply(self, path: Path, rules: tuple[AccessRule, ...]) -> None:
+    def _apply(self, path: Path, rules: tuple[AccessRule, ...], *, system_owner: bool = False) -> None:
         if os.name != "nt":
             # Test hosts cannot model Windows virtual accounts.  Restrict the
             # local fallback so accidental broad POSIX access is still avoided.
@@ -415,18 +419,19 @@ class PyWin32AclAdapter:
                 acl.AddAccessAllowedAceEx(
                     win32security.ACL_REVISION, inheritance, rights[rule.rights], sid
                 )
-            win32security.SetNamedSecurityInfo(
-                str(path),
-                win32security.SE_FILE_OBJECT,
-                win32security.DACL_SECURITY_INFORMATION
-                | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
-                None,
-                None,
-                acl,
-                None,
-            )
+            self._set_protected_dacl(path, win32security, acl, system_owner=system_owner)
         except Exception as error:  # pywin32 exposes several platform-specific errors
             raise WindowsAclError("could not apply Endpoint Agent DACL") from error
+
+    @staticmethod
+    def _set_protected_dacl(path, security, acl, *, system_owner):
+        information = security.DACL_SECURITY_INFORMATION | security.PROTECTED_DACL_SECURITY_INFORMATION
+        owner = None
+        if system_owner:
+            information |= security.OWNER_SECURITY_INFORMATION
+            owner = security.ConvertStringSidToSid("S-1-5-18")
+        with _selector_owner_privilege(security) if system_owner else nullcontext():
+            security.SetNamedSecurityInfo(str(path), security.SE_FILE_OBJECT, information, owner, None, acl, None)
 
     @staticmethod
     def _modules():

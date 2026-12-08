@@ -1,6 +1,7 @@
 """A warm launcher may only start fixed, independently authenticated phases."""
 from copy import deepcopy
 from types import SimpleNamespace
+import ctypes
 import os
 import sys
 
@@ -275,29 +276,33 @@ def test_worker_runtime_closes_detached_handle_when_crt_adoption_fails(native_pr
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='real overlapped Windows pipe and owner handle')
-@pytest.mark.parametrize('owner_loss', [False, True])
-def test_launch_transport_reads_or_cancels_on_exact_owner_exit(owner_loss):
+@pytest.mark.parametrize('owner_loss, pipe_breaks, buffered_read', [
+    (False, False, False), (True, False, False), (True, True, False), (True, False, True),
+])
+def test_launch_transport_reads_or_cancels_on_exact_owner_exit(monkeypatch, owner_loss, pipe_breaks, buffered_read):
     import json
     import struct
     import subprocess
     import threading
     import uuid
     import win32api
+    import win32event
     import win32file
     import win32pipe
     name = 'EndpointLaunchTest-' + uuid.uuid4().hex
     server = win32pipe.CreateNamedPipe('\\\\.\\pipe\\' + name, 3, 0, 1, 65536, 65536, 0, None)
-    connected, release = threading.Event(), threading.Event()
+    connected, written, release = threading.Event(), threading.Event(), threading.Event()
     failures = []
     def serve():
         try:
             win32pipe.ConnectNamedPipe(server, None)
             connected.set()
-            if owner_loss:
+            if owner_loss and not buffered_read:
                 release.wait(10)
             else:
                 data = json.dumps({'ready': True}).encode('ascii')
                 win32file.WriteFile(server, struct.pack('<I', len(data)) + data)
+                written.set()
                 release.wait(10)
         except BaseException as error:
             failures.append(type(error).__name__)
@@ -308,11 +313,44 @@ def test_launch_transport_reads_or_cancels_on_exact_owner_exit(owner_loss):
     worker.start()
     try:
         transport = broker._OwnerBoundTransport(name)
-        transport.owner = SimpleNamespace(process=process, assert_alive=lambda: None)
+        transport.owner = SimpleNamespace(process=process)
+        transport.owner.assert_alive = lambda: broker.NativeIdentity.assert_alive(transport.owner)
         assert connected.wait(5)
+        if buffered_read:
+            # Both the prefilled read and the exact process exit will be
+            # signalled. Windows selects the first handle, the read event.
+            assert written.wait(5)
+            assert owner.wait(timeout=5) == 0
+        if pipe_breaks:
+            read_file = win32file.ReadFile
+            cancel_io = win32file.CancelIo
+            overlapped = []
+
+            def capture_read(handle, size, operation):
+                overlapped.append(operation)
+                return read_file(handle, size, operation)
+
+            def close_peer_then_cancel(handle):
+                # Order the real completion between owner signal and CancelIo.
+                # GetOverlappedResult supplies the actual kernel error.
+                server.Close()
+                assert win32event.WaitForSingleObject(overlapped[0].hEvent, 5000) == win32event.WAIT_OBJECT_0
+                return cancel_io(handle)
+
+            monkeypatch.setattr(win32file, 'ReadFile', capture_read)
+            monkeypatch.setattr(win32file, 'CancelIo', close_peer_then_cancel)
+
         if owner_loss:
-            with pytest.raises(ValueError, match='OWNER_AUTH_FAILED'):
+            with pytest.raises(ValueError, match='OWNER_AUTH_FAILED') as caught:
                 transport.receive()
+            owner_error = caught.value.__cause__
+            assert owner_error is not None
+            assert owner_error.owner_exit_code == 0
+            assert owner_error.owner_exit_filetime > 0
+            if pipe_breaks:
+                assert owner_error.__cause__.winerror == 109
+            else:
+                assert owner_error.__cause__ is None
         else:
             assert transport.receive() == {'ready': True}
     finally:
@@ -324,3 +362,224 @@ def test_launch_transport_reads_or_cancels_on_exact_owner_exit(owner_loss):
             if owner.poll() is None: owner.terminate()
             owner.wait(timeout=5)
     assert not worker.is_alive() and failures == []
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows retained owner handle')
+@pytest.mark.parametrize('writing, code', [(False, 109), (True, 232)])
+def test_broken_pipe_records_owner_that_finishes_immediately_after_disconnect(monkeypatch, writing, code):
+    import subprocess
+    import pywintypes
+    import win32api
+    import win32con
+    import win32event
+    import win32file
+    from pc_agent.platform.windows.installer_phase_diagnostics import _exception_context
+
+    # A normal child still has some cleanup to do after its peer sees EOF.
+    child_code = "import sys; print('ready',flush=True); sys.stdin.readline(); sys.exit(37)"
+    with subprocess.Popen([sys.executable, '-c', child_code], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as child:
+        assert child.stdout.readline().strip() == 'ready'
+        handle = win32api.OpenProcess(
+            win32con.SYNCHRONIZE | win32con.PROCESS_QUERY_INFORMATION, False, child.pid,
+        )
+        try:
+            transport = object.__new__(broker._OwnerBoundTransport)
+            transport.handle = object()
+            transport.owner = SimpleNamespace(process=handle)
+
+            real_wait = win32event.WaitForSingleObject
+
+            def observe_exit(process, timeout):
+                assert process == handle
+                before = real_wait(process, 0)
+                assert before == win32event.WAIT_TIMEOUT
+                child.stdin.write('\n')
+                child.stdin.flush()
+                assert 0 <= timeout <= 500
+                return real_wait(process, timeout) if timeout else before
+
+            def disconnected(*args, **kwargs):
+                raise pywintypes.error(code, 'WriteFile' if writing else 'ReadFile', '')
+
+            monkeypatch.setattr(win32event, 'WaitForSingleObject', observe_exit)
+            if writing:
+                monkeypatch.setattr(broker.PipeTransport, '_io', disconnected)
+            else:
+                monkeypatch.setattr(win32file, 'ReadFile', disconnected)
+            with pytest.raises(ValueError, match='LAUNCHER_PIPE_OWNER_EXITED') as caught:
+                transport._io(b'reply' if writing else 64, writing=writing)
+            context = _exception_context(caught.value)
+            assert context['owner_exit_code'] == 37
+            assert int(context['owner_exit_filetime']) > 0
+            assert caught.value.__cause__.winerror == code
+        finally:
+            handle.Close()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows retained owner handle')
+@pytest.mark.parametrize('alive', [False, True])
+def test_broken_launcher_pipe_records_owner_state_and_original_winerror(monkeypatch, alive):
+    import pywintypes
+    import win32event
+    import win32file
+    import win32process
+    from pc_agent.platform.windows.installer_phase_diagnostics import _exception_context
+
+    owner_handle = win32event.CreateEvent(None, True, not alive, None)
+    try:
+        transport = object.__new__(broker._OwnerBoundTransport)
+        transport.owner = SimpleNamespace(process=owner_handle)
+        transport.handle = None
+        def disconnected(*_):
+            raise pywintypes.error(109, 'ReadFile', 'private diagnostic text')
+        def exit_code_unavailable(_):
+            raise pywintypes.error(5, 'GetExitCodeProcess', 'private diagnostic text')
+        monkeypatch.setattr(win32file, 'ReadFile', disconnected)
+        monkeypatch.setattr(win32process, 'GetExitCodeProcess', exit_code_unavailable)
+        expected = 'LAUNCHER_PIPE_OWNER_ALIVE' if alive else 'LAUNCHER_PIPE_OWNER_EXITED'
+        with pytest.raises(ValueError, match=expected) as caught:
+            transport._io(64, writing=False)
+        assert _exception_context(caught.value)['safe_code'] == expected
+        assert 'owner_exit_code' not in _exception_context(caught.value)
+        assert _exception_context(caught.value.__cause__)['winerror'] == 109
+    finally:
+        owner_handle.Close()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows overlapped read diagnostics')
+@pytest.mark.parametrize('cancel_error, read_result', [(None, 109), (None, 995), (109, None), (None, None)])
+def test_owner_signal_distinguishes_read_and_cancel_errors(monkeypatch, cancel_error, read_result):
+    import pywintypes
+    import win32event
+    import win32file
+    import win32process
+    from pc_agent.platform.windows.installer_phase_diagnostics import _exception_context
+
+    transport = object.__new__(broker._OwnerBoundTransport)
+    transport.handle = object()
+    owner = object()
+    transport.owner = SimpleNamespace(process=owner)
+    events = []
+
+    def cancel(handle):
+        assert handle is transport.handle
+        events.append('cancel')
+        if cancel_error is not None:
+            raise pywintypes.error(cancel_error, 'CancelIo', 'not a read result')
+
+    def finish_read(handle, operation, wait):
+        assert handle is transport.handle and wait is True
+        events.append('read')
+        if read_result is not None:
+            raise pywintypes.error(read_result, 'GetOverlappedResult', 'private diagnostic text')
+        return 0
+
+    def exit_code(handle):
+        assert handle is owner
+        return 37
+
+    def exit_time_unavailable(handle):
+        assert handle is owner
+        raise ctypes.ArgumentError('private diagnostic text')
+
+    monkeypatch.setattr(win32file, 'ReadFile', lambda *_: (997, b''))
+    monkeypatch.setattr(win32event, 'WaitForMultipleObjects', lambda *_: win32event.WAIT_OBJECT_0 + 1)
+    monkeypatch.setattr(win32file, 'CancelIo', cancel)
+    monkeypatch.setattr(win32file, 'GetOverlappedResult', finish_read)
+    monkeypatch.setattr(win32process, 'GetExitCodeProcess', exit_code)
+    monkeypatch.setattr(broker, '_process_exit_filetime', exit_time_unavailable)
+
+    with pytest.raises(ValueError, match='^OWNER_AUTH_FAILED$') as caught:
+        transport._io(64, writing=False)
+
+    owner_error = caught.value.__cause__
+    assert _exception_context(owner_error)['safe_code'] == 'LAUNCHER_PIPE_OWNER_EXITED'
+    assert _exception_context(owner_error)['owner_exit_code'] == 37
+    assert 'owner_exit_filetime' not in _exception_context(owner_error)
+    assert _exception_context(owner_error).get('pipe_cancel_winerror') == cancel_error
+    assert events == (['cancel'] if cancel_error is not None else ['cancel', 'read'])
+    if read_result == 109:
+        assert _exception_context(owner_error.__cause__)['winerror'] == 109
+    else:
+        assert owner_error.__cause__ is None
+
+
+def _own_test_pipe(pipe_path, ready, finish, exit_code):
+    import win32pipe
+
+    # Byte-mode local-only peer, closed by Windows on normal process exit.
+    handle = win32pipe.CreateNamedPipe(pipe_path, win32pipe.PIPE_ACCESS_DUPLEX,
+                                       0x8, 1, 4096, 4096, 0, None)
+    ready.set()
+    if not finish.wait(20):
+        handle.Close()
+        raise RuntimeError('pipe test parent timed out')
+    sys.exit(exit_code)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows process exit diagnostic')
+def test_owner_exit_diagnostic_preserves_high_dword_bit(monkeypatch):
+    import win32process
+    from pc_agent.platform.windows.installer_phase_diagnostics import _exception_context
+
+    monkeypatch.setattr(win32process, 'GetExitCodeProcess', lambda handle: -1073741819)
+    assert _exception_context(broker._exited_owner_error(None))['owner_exit_code'] == 0xc0000005
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='real Windows pipe and process exit')
+@pytest.mark.parametrize('exit_code', [0, 37])
+@pytest.mark.parametrize('operation, expected_winerror', [('read', 109), ('write', 232), ('write_109', 109)])
+def test_closed_launcher_pipe_reports_exact_owner_exit(monkeypatch, exit_code, operation, expected_winerror):
+    from ctypes import wintypes
+    from contextlib import ExitStack
+    import multiprocessing
+    import uuid
+    import pywintypes
+    import win32api
+    import win32file
+    from pc_agent.platform.windows.installer_phase_diagnostics import _exception_context
+
+    name = 'EndpointLaunchTest-' + uuid.uuid4().hex
+    ctx = multiprocessing.get_context('spawn')
+    ready, finish = ctx.Event(), ctx.Event()
+    owner = ctx.Process(target=_own_test_pipe,
+                        args=(r'\\.\pipe' + '\\' + name, ready, finish, exit_code))
+    owner.start()
+    try:
+        assert ready.wait(10)
+        with ExitStack() as stack:
+            transport = broker._OwnerBoundTransport(name)
+            stack.callback(transport.close)
+            process = win32api.OpenProcess(0x00101000, False, owner.pid)
+            stack.callback(process.Close)
+            transport.owner = SimpleNamespace(process=process)
+            finish.set()
+            owner.join(10)
+            assert owner.exitcode == exit_code
+            if operation == 'write_109':
+                def broken_write(*_):
+                    raise pywintypes.error(109, 'WriteFile', 'private diagnostic text')
+                monkeypatch.setattr(win32file, 'WriteFile', broken_write)
+            with pytest.raises(ValueError, match='LAUNCHER_PIPE_OWNER_EXITED') as caught:
+                if operation == 'read':
+                    transport.receive()
+                else:
+                    transport.send({'ready': True})
+            context = _exception_context(caught.value)
+            assert context['owner_exit_code'] == exit_code
+            assert _exception_context(caught.value.__cause__)['winerror'] == expected_winerror
+            get_times = ctypes.WinDLL('kernel32').GetProcessTimes
+            get_times.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+            get_times.restype = wintypes.BOOL
+            times = [wintypes.FILETIME() for _ in range(4)]
+            assert get_times(int(process), *(ctypes.byref(value) for value in times))
+            exit_ticks = (times[1].dwHighDateTime << 32) | times[1].dwLowDateTime
+            assert context['owner_exit_filetime'] == str(exit_ticks)
+    finally:
+        finish.set()
+        owner.join(2)
+        if owner.is_alive():
+            owner.terminate()
+            owner.join(5)
+        owner.close()

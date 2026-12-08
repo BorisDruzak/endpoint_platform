@@ -28,6 +28,7 @@ from pc_agent.enrollment_identity import (
     ENROLLMENT_IDENTITY_FILENAME,
     read_enrollment_device_id,
 )
+from pc_agent.gateway_update_runtime import startup_window_remaining
 from pc_agent.primitives.network.destinations import parse_service_destinations
 from pc_agent.primitives.network.policy import AgentNetworkProbePolicy
 from pc_agent.policy.cache import AppliedPolicyCache
@@ -937,6 +938,10 @@ async def _periodic_https_update_checks(
 ) -> None:
     """Check immutable HTTPS updates while one WSS control session is alive."""
     while True:
+        retry_after_startup = (
+            os.environ.get("ENDPOINT_AGENT_ALT_UPDATE_MODE") == "1"
+            and startup_window_remaining() > 0.0
+        )
         transport = ClassifiedGatewayTransport(
             _create_http_pull_transport(settings, credential, state=state)
         )
@@ -944,7 +949,11 @@ async def _periodic_https_update_checks(
             await transport.connect(compatibility_agent_hello())
         finally:
             await transport.close()
-        await sleep(endpoint_gateway.GATEWAY_UPDATE_POLL_INTERVAL_SEC)
+        await sleep(
+            startup_window_remaining()
+            if retry_after_startup
+            else endpoint_gateway.GATEWAY_UPDATE_POLL_INTERVAL_SEC
+        )
 
 
 def _create_service_tasks(settings, credential, hello, publish):

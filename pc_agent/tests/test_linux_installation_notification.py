@@ -104,8 +104,9 @@ def test_absent_graphical_environment_completes_machine_bootstrap_once(monkeypat
 
 @pytest.mark.parametrize('case', ['retained', 'fresh', 'wrong_ack', 'wrong_device',
     'wrong_generation', 'unknown_native', 'wrong_source', 'wrong_event', 'core_only',
-    'recovered_identity', 'other_https_failure'])
-def test_support_conflict_starts_only_confirmed_reinstalled_core(monkeypatch, case):
+    'recovered_identity', 'other_https_failure', 'upgrade', 'upgrade_no_prior',
+    'upgrade_wrong_prior', 'upgrade_unproven_support'])
+def test_support_conflict_requires_verified_native_continuity(monkeypatch, case):
     import json
     from pc_agent.platform.linux import installation_notification as n, installation_coordinator as c
     from pc_agent.platform.linux import installation_user_sessions as sensors, support_access_service as support
@@ -121,18 +122,22 @@ def test_support_conflict_starts_only_confirmed_reinstalled_core(monkeypatch, ca
     journal = LifecycleJournal(store)
     target = source() | {'user_sensor_nevra':'endpoint-agent-user-sensor-3.2.178-alt6.x86_64',
         'user_sensor_rpm_sha256':'c'*64}
+    upgrade = case.startswith('upgrade')
     if case == 'core_only':
         target = source()
-    if case != 'fresh':
+    if case not in ('fresh', 'upgrade_no_prior'):
         prior = target if case != 'wrong_source' else target | {'core_rpm_sha256':'d'*64}
-        journal.begin('remove', prior)
+        if upgrade:
+            prior = target | {'source_revision':'b'*40}
+        prior_action = 'install' if upgrade and case != 'upgrade_wrong_prior' else 'remove'
+        journal.begin(prior_action, prior)
         journal.native_result(0)
         journal.settle(exact_native_state=True, device_id=device)
         if case == 'wrong_generation':
             changed = journal.state()
             changed.update(generation_id=str(uuid4()))
             journal._save(changed)
-    operation = journal.begin('install', target)
+    operation = journal.begin('upgrade' if upgrade else 'install', target)
     if case != 'unknown_native':
         journal.native_result(0)
         journal.settle(exact_native_state=True, device_id=device)
@@ -166,27 +171,45 @@ def test_support_conflict_starts_only_confirmed_reinstalled_core(monkeypatch, ca
     monkeypatch.setattr(n, 'ensure_identity', identity)
 
     def fail_registration(**_kwargs):
+        if upgrade and case != 'upgrade_unproven_support':
+            raise support.RetainedRegistrationConflict('registration_conflict')
         raise SupportError('https_unavailable' if case == 'other_https_failure' else 'registration_conflict')
     monkeypatch.setattr(support, 'install_from_enrollment', fail_registration)
 
-    if case == 'retained':
+    if case in ('retained', 'upgrade'):
+        marker = 'core-updater-ready' if upgrade else 'core-ready'
         write = store.write
         def interrupted_readiness(name, raw):
-            if name == 'core-ready':
+            if name == marker:
                 raise KeyboardInterrupt()
             write(name, raw)
         store.write = interrupted_readiness
         with pytest.raises(KeyboardInterrupt):
             asyncio.run(n.notify(store))
         assert store.data['support-pending']['operation_id'] == operation['id']
-        assert 'core-ready' not in store.data and 'runtime-ready' not in store.data
+        assert marker not in store.data and 'runtime-ready' not in store.data
         assert ('start', 'endpoint-agent.service') not in units
         store.write = write
     with pytest.raises((InstallationPending, SupportError)):
         asyncio.run(n.notify(store))
     assert 'runtime-ready' not in store.data
     assert journal.state()['operation']['bootstrap'] == 'pending'
-    if case == 'retained':
+    if case == 'upgrade':
+        assert store.data['core-updater-ready']['operation_id'] == operation['id']
+        assert store.data['support-pending'] == store.data['core-updater-ready']
+        assert journal.state()['acknowledged'] == journal.state()['sequence'] == 2
+        assert ('disable', '--now', 'endpoint-support-access.service') in units
+        assert ('start', 'endpoint-agent.service', 'endpoint-agent-update.path') in units
+        assert not any('endpoint-agent-browser-policy.service' in args or args[:2] == ('enable', '--now')
+                       for args in units)
+        monkeypatch.setattr(support, 'install_from_enrollment', lambda **_kwargs: None)
+        monkeypatch.setattr(sensors, 'handoff_active_sensors', lambda **_kwargs: [])
+        asyncio.run(n.notify(store))
+        assert journal.state()['operation']['bootstrap'] == 'complete'
+        assert journal.state()['operation']['id'] == operation['id']
+        assert 'core-updater-ready' not in store.data and 'support-pending' not in store.data
+        assert store.data['runtime-ready']['operation_id'] == operation['id']
+    elif case == 'retained':
         assert store.data['core-ready']['operation_id'] == operation['id']
         assert store.data['support-pending'] == store.data['core-ready']
         assert ('start', 'endpoint-agent.service') in units
@@ -220,7 +243,8 @@ def test_support_conflict_starts_only_confirmed_reinstalled_core(monkeypatch, ca
                 asyncio.run(n.notify(store))
             assert journal.state()['acknowledged'] == 2
         assert 'core-ready' not in store.data
-        assert ('start', 'endpoint-agent.service') not in units
+        assert 'core-updater-ready' not in store.data
+        assert not any(args[0] == 'start' and 'endpoint-agent.service' in args for args in units)
 
 def test_same_durable_delivery_recovers_partial_identity_without_retained_admission(monkeypatch, tmp_path):
     from pc_agent.platform.linux import installation_notification as n

@@ -226,6 +226,46 @@ def test_frozen_style_entrypoint_uses_absolute_imports_for_os_inspection(monkeyp
     assert json.loads(capsys.readouterr().out)['valid'] is True
 
 
+@pytest.mark.parametrize(('profile', 'missing'), [
+    ('client_only', ['sshd.exe']),
+    ('directory_missing', ['ssh.exe', 'sshd.exe', 'ssh-keygen.exe']),
+    ('unsafe_directory', []),
+    ('complete', []),
+])
+def test_os_inspection_distinguishes_missing_inbox_files(monkeypatch, tmp_path, capsys, profile, missing):
+    import sys
+
+    from pc_agent.platform.windows import support_access_native, support_access_os, support_access_service
+
+    root = tmp_path / 'System32' / 'OpenSSH'
+    if profile != 'directory_missing':
+        root.mkdir(parents=True)
+        for name in support_access_os.ROLES.values():
+            if name != 'sshd.exe' or profile == 'complete':
+                (root / name).touch()
+
+    def assert_os_path(path):
+        assert path == root
+        if profile == 'unsafe_directory':
+            raise PermissionError('synthetic unsafe directory')
+        path.lstat()
+
+    def fail_signature_verification():
+        raise ValueError('synthetic verifier failure with private context')
+
+    monkeypatch.setattr(sys, 'argv', ['EndpointSupportAccess.exe', '--inspect-os'])
+    monkeypatch.setattr(support_access_native, 'windows_root', lambda: tmp_path)
+    monkeypatch.setattr(support_access_os, 'assert_os_path', assert_os_path)
+    monkeypatch.setattr(support_access_os, 'signed_os_dependencies', fail_signature_verification)
+
+    assert support_access_service.main() == 1
+    result = json.loads(capsys.readouterr().out)
+    if missing:
+        assert result == {'valid': False, 'error': 'support_dependency_files_missing', 'missing_files': missing}
+    else:
+        assert result == {'valid': False, 'error': 'support_dependency_signature_invalid'}
+
+
 def test_scm_running_without_initialized_record_cannot_retire_previous_payload(tmp_path,monkeypatch):
     import sys,types
     from pc_agent.platform.windows import support_access_native as native

@@ -12,6 +12,7 @@ from endpoint_contracts.update_safety import validate_public_update_prose
 from endpoint_contracts.setup_updates import LEGACY_SETUP_CLIENT_VERSION, QUALIFIED_SETUP_CLIENT_VERSIONS
 from endpoint_server.db.models import DeviceInstance, DeviceSession, UpdateBuild, UpdateTarget, UpdateRollout
 from endpoint_server.db.instance_order import latest_instance_order
+from endpoint_server.updates.errors import UpdateRolloutBlocked
 from endpoint_server.updates.service import create_rollout, create_rollback_rollout
 from .models import SetupPreparation, SetupRelease, SetupClientPresence, SetupFleetDecision
 from .service import (SetupConflict, assign_setup, lock_device, locked_assignment, now_utc, utc, audit,
@@ -127,6 +128,13 @@ async def _recovery_child(session, job, create):
     return result
 
 
+async def _create_setup_canary(session, build_id, device_id, reason, actor, request_id, now):
+    try:
+        return await create_rollout(session, build_id, 'canary', [device_id], reason, actor, request_id, now=now)
+    except UpdateRolloutBlocked as error:
+        raise SetupConflict(error.blocker.value) from error
+
+
 async def request_client_recovery(session, assignment_id, reason, *, actor, request_id, now=None):
     now = now_utc(now)
     builds = await lock_builds(session)
@@ -144,8 +152,8 @@ async def request_client_recovery(session, assignment_id, reason, *, actor, requ
             or presence.core_version != source.version or presence.foundation_version != '3.2.158'):
         raise SetupConflict('qualified recovery client and exact source required')
     reason = validate_public_update_prose(reason, field_name='reason', max_length=256, required=True)
-    child = await _recovery_child(session, job, lambda: create_rollout(session, bridge.id, 'canary',
-        [job.device_id], reason, actor, request_id, now=now))
+    child = await _recovery_child(session, job, lambda: _create_setup_canary(
+        session, bridge.id, job.device_id, reason, actor, request_id, now))
     prep = SetupPreparation(id=uuid4(), device_id=job.device_id, release_id=job.release_id,
         assignment_id=job.id, bridge_rollout_id=child.id, return_build_id=source.id,
         status='recovering_client', reason=reason, requested_by=str(actor), updated_at=now)
@@ -194,8 +202,7 @@ async def request_setup(session, device_id, release_id, reason, *, actor, reques
     if modern_bootstrap_source(instance, release, bootstrap):
         if not bootstrap_observer_absent(presence, now):
             raise SetupConflict('current observer must settle before bootstrap')
-        child = await create_rollout(session, bootstrap.id, 'canary', [device_id], reason,
-            actor, request_id, now=now)
+        child = await _create_setup_canary(session, bootstrap.id, device_id, reason, actor, request_id, now)
         prep = SetupPreparation(id=uuid4(), device_id=device_id, release_id=release_id,
             bridge_rollout_id=child.id, return_build_id=None, status='preparing_client',
             reason=reason, requested_by=str(actor), updated_at=now)
@@ -206,8 +213,7 @@ async def request_setup(session, device_id, release_id, reason, *, actor, reques
     if legacy is None:
         raise SetupConflict('qualified Setup client preparation unavailable for this source')
     bridge, source = legacy
-    child = await create_rollout(session, bridge.id, 'canary', [device_id], reason,
-                                 actor, request_id, now=now)
+    child = await _create_setup_canary(session, bridge.id, device_id, reason, actor, request_id, now)
     prep = SetupPreparation(id=uuid4(), device_id=device_id, release_id=release_id,
         bridge_rollout_id=child.id, return_build_id=source.id, status='preparing_client',
         reason=reason, requested_by=str(actor), updated_at=now)
@@ -297,9 +303,13 @@ async def advance_preparations(session, *, now=None):
                 if job.status != 'recovery_required' or RETURN not in builds or builds[RETURN].id != prep.return_build_id:
                     prep.status, prep.safe_code = 'blocked', 'recovery_ownership_differs'
                 else:
-                    child = await _recovery_child(session, job, lambda: create_rollback_rollout(session,
-                        prep.bridge_rollout_id, prep.return_build_id, [device_id], prep.reason,
-                        prep.requested_by, f'setup_{prep.id.hex}', now=now))
+                    try:
+                        child = await _recovery_child(session, job, lambda: create_rollback_rollout(session,
+                            prep.bridge_rollout_id, prep.return_build_id, [device_id], prep.reason,
+                            prep.requested_by, f'setup_{prep.id.hex}', now=now))
+                    except UpdateRolloutBlocked:
+                        # The observer can report the bridge before its Core WSS hello arrives.
+                        continue
                     prep.return_rollout_id, prep.status = child.id, 'recovering_source'
             elif prep.status == 'recovering_source':
                 # The recovered observer settles its original attempt using
@@ -315,9 +325,13 @@ async def advance_preparations(session, *, now=None):
                 else:
                     prep.status = 'handoff'
                     await session.flush()
-                    child = await create_rollback_rollout(session, prep.bridge_rollout_id,
-                        prep.return_build_id, [device_id], prep.reason, prep.requested_by,
-                        f'setup_{prep.id.hex}', now=now)
+                    try:
+                        child = await create_rollback_rollout(session, prep.bridge_rollout_id,
+                            prep.return_build_id, [device_id], prep.reason, prep.requested_by,
+                            f'setup_{prep.id.hex}', now=now)
+                    except UpdateRolloutBlocked:
+                        prep.status = 'preparing_client'
+                        continue
                     prep.return_rollout_id, prep.status = child.id, 'restoring_core'
             elif code := await automatic_profile_block(session, prep, presence, now=now):
                 prep.status, prep.safe_code = 'blocked', code

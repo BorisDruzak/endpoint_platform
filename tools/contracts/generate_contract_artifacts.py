@@ -791,6 +791,8 @@ def _service_operation_openapi() -> dict[str, object]:
     application = FastAPI()
     from endpoint_server.support_access.routes import agent_router as support_agent_router
     application.include_router(support_agent_router)
+    from endpoint_server.setup_updates.routes import agent_router as setup_agent_router
+    application.include_router(setup_agent_router)
     from endpoint_server.support_access.linux_routes import agent_router as linux_support_agent,admin_router as linux_support_admin
     from endpoint_server.installation_lifecycle.linux_routes import router as linux_installation
     application.include_router(linux_support_agent)
@@ -850,7 +852,10 @@ def _service_operation_openapi() -> dict[str, object]:
                          '/api/admin/support-access/linux/devices/{device_id}/verify-access',
                          "/api/v1/device-binding/challenges", "/api/v1/device-binding/challenges/redeem",
                          '/agent/v1/installation-events','/agent/v1/support-access/register',
-                         '/agent/v1/support-access/register-accepted-upgrade','/agent/v1/support-access/policy','/agent/v1/support-access/status','/agent/v1/support-access/unregister')
+                         '/agent/v1/support-access/register-accepted-upgrade','/agent/v1/support-access/policy',
+                         '/agent/v1/setup-updates/support-install-result',
+                         '/agent/v1/support-access/setup-observer-tls',
+                         '/agent/v1/support-access/status','/agent/v1/support-access/unregister')
         },
         "components": generated["components"],
     }

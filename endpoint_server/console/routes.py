@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 from endpoint_contracts.capabilities import MODULE_CAPABILITY_REGISTRY
-from endpoint_contracts.updates import SemanticVersionV1
+from endpoint_contracts.updates import SemanticVersionV1, UpdateWaitingReasonV1
 
 from endpoint_contracts.context import (
     ServerRoleV1,
@@ -309,6 +309,7 @@ class ConsoleDeviceUpdate(BaseModel):
     updated_at: datetime | None
     terminal_at: datetime | None
     safe_reason: str | None
+    waiting_reason: UpdateWaitingReasonV1 | None
     report_status: str | None
     reported_version: str | None
     safe_code: str | None

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import re
 from datetime import datetime
@@ -19,17 +20,18 @@ from .browser_policy import (
     APPROVED_UPDATE_URL, CHROME_POLICY_PATH, MARKER_PATH, YANDEX_POLICY_PATH,
     BrowserPolicyConflict,
 )
+from .companion_processes import (
+    BROWSER_PROCESS_NAMES as _PROCESS_NAMES,
+    BROWSER_VENDOR_SUFFIX as _VENDOR_SUFFIX,
+    legacy_browser_upgrade_block as legacy_browser_upgrade_block,
+    read_process_images as read_process_images,
+)
 
 
 _YANDEX_ROOT_PATH = r"SOFTWARE\Policies\YandexBrowser"
 _MAX_CHROME_POLICY_BYTES = 256 * 1024
 _APP_PATHS = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
 _NATIVE_HOST = "ru.sosnadmin.endpoint.browser"
-_PROCESS_NAMES = {"chrome": "chrome.exe", "yandex": "browser.exe"}
-_VENDOR_SUFFIX = {
-    "chrome": ("google", "chrome", "application", "chrome.exe"),
-    "yandex": ("yandex", "yandexbrowser", "application", "browser.exe"),
-}
 _NATIVE_KEYS = {
     "chrome": rf"SOFTWARE\Google\Chrome\NativeMessagingHosts\{_NATIVE_HOST}",
     "yandex": rf"SOFTWARE\Chromium\NativeMessagingHosts\{_NATIVE_HOST}",
