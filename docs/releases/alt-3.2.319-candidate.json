@@ -1,0 +1,21 @@
+{
+  "version": "3.2.319",
+  "release": "alt6",
+  "source_revision": "1810c5c02c48d97418023bc5165558499fe82e6a",
+  "production_native_source_release_id": "cd403f3d-e5f7-4416-be75-ae1624bd38f2",
+  "primary_promoted": false,
+  "kit_sha256": "4bfa6b6e8c3c6bb77661124e8134f82861d1c1d7a3b0cd12108e29592bf42789",
+  "core_rpm_sha256": "ff9489dbcac662bb016b8c4c555a27e3b7f6ce1ee2615988f13cb6920fdb5e14",
+  "user_sensor_rpm_sha256": "09a3fffc3f17f3a46de71375722c495ecea8d1001fca4b02984a870d9cecb563",
+  "pilot": {
+    "previous_native": "3.2.296",
+    "previous_core": "3.2.311",
+    "native_exit": 0,
+    "outer_exit": 21,
+    "acknowledged": 7,
+    "reconcile_exit": 0,
+    "bootstrap": "complete",
+    "rpm_verified": true
+  },
+  "report": "docs/verification/2026-12-13-certificate-agent-pilot.md"
+}

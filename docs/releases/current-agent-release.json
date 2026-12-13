@@ -9,6 +9,10 @@
   "verified_code_and_tests_commit": "050b541ff0783678ef34df804455ba7f602660a6",
   "canonical_rules": "AGENTS.md#canonical-agent-release",
   "primary_windows_release": {
+    "version": "3.2.316",
+    "record": "docs/releases/windows-3.2.316-production.json"
+  },
+  "historical_primary_windows_277": {
     "version": "3.2.277",
     "record": "docs/releases/windows-3.2.277-production.json"
   },
@@ -1088,6 +1092,15 @@
     "runtime_source_commit": "6ed41cd01d494e46111a452c2ae3a844f723175b"
   },
   "current_provider": {
+    "source_commit": "1810c5c02c48d97418023bc5165558499fe82e6a",
+    "server_path": "/opt/endpoint-platform/releases/endpoint-platform-1810c5c02c48",
+    "schema": "0066_certificate_inventory",
+    "api_and_worker_active": true,
+    "publication_verified_utc": "2026-12-13T05:09:42Z",
+    "archive_sha256": "256adf9360cec8dabce9274500fa3384859f823cbf152f65208ad5eb674b62e3",
+    "report": "docs/verification/2026-12-13-certificate-agent-pilot.md"
+  },
+  "historical_provider_0056": {
     "dependency_evidence": {
       "source_file_sha256": {
         "requirements-server.txt": "b0509446c698d9bd8d4e9a3a3f684623e2bbaf82c81b3df765e8f4fba52391ae",
@@ -1323,6 +1336,16 @@
       },
       "new_claims_only_for105190": true,
       "no_global_linux_fleet_enabled": true
+    }
+  },
+  "alt_native_candidate_319": {
+    "version": "3.2.319-alt6",
+    "record": "docs/releases/alt-3.2.319-candidate.json",
+    "status": "production_pilot_accepted",
+    "published": false,
+    "production_native_accounting": {
+      "registered": true,
+      "release_id": "cd403f3d-e5f7-4416-be75-ae1624bd38f2"
     }
   },
   "alt_native_candidate_274": {
@@ -1683,6 +1706,22 @@
   },
   "windows_candidates": [
     {
+      "version": "3.2.320",
+      "status": "production_single_source_qualified",
+      "record": "docs/releases/windows-3.2.320-candidate.json",
+      "setup_update_release_id": "babe702c-e169-4426-abbb-73a95f517c4d",
+      "evidence_assignment_id": "b0e88f85-f229-4e91-b1c1-715aeefa2d9d",
+      "download_published": false,
+      "fleet_promoted": false
+    },
+    {
+      "version": "3.2.319",
+      "status": "lab_failed_crypt32_empty_store_do_not_promote",
+      "download_published": false,
+      "fleet_promoted": false,
+      "report": "docs/verification/2026-12-13-certificate-agent-pilot.md"
+    },
+    {
       "version": "3.2.276",
       "record": "docs/releases/windows-3.2.276-candidate.json",
       "status": "local_signed_candidate",
@@ -1819,6 +1858,21 @@
     }
   ],
   "current_windows_rollout": {
+    "observed_at": "2026-12-13T05:09:42Z",
+    "release": "3.2.297",
+    "policy": {
+      "id": "0ab7e6f8-7f3b-42b4-9b62-e0718dd6a3fc",
+      "revision": 28,
+      "enabled": false,
+      "release_id": "c06f57ed-03c0-4496-9dcd-15edded1ea32",
+      "scope": "selected",
+      "device_count": 3,
+      "max_parallel": 2,
+      "updated_at": "2026-12-03T10:23:41.226697Z"
+    },
+    "report": "docs/verification/2026-12-13-certificate-agent-pilot.md"
+  },
+  "historical_windows205_rollout": {
     "observed_at": "2026-11-19T16:51:57.058635+00:00",
     "release": "3.2.205",
     "policy": {

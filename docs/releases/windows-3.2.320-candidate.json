@@ -1,0 +1,25 @@
+{
+  "version": "3.2.320",
+  "verified_utc": "2026-12-13T05:30:50.081958Z",
+  "setup": {
+    "download_published": false,
+    "release_id": "2c7cb9e4-7b1f-4e70-b171-d43796cc6d03",
+    "source_commit": "08d54cf4dde233dee2ae91e6c413cc7a8a1fa9d4",
+    "sha256": "02e10754b78f4e6b28e1ec59b957101016e7e1ad00efaa78dcb29550daab210e",
+    "msi_sha256": "f4fa09a98285464fbc9c66601ee03e0a8e3b88ae73be3c9cd376718ea878ed52"
+  },
+  "full_setup_update": {
+    "release_id": "babe702c-e169-4426-abbb-73a95f517c4d",
+    "evidence_assignment_id": "b0e88f85-f229-4e91-b1c1-715aeefa2d9d",
+    "source_core": "3.2.298",
+    "source_foundation": "3.2.298",
+    "windows_edition": "IoTEnterpriseS",
+    "windows_build": "26100.9974",
+    "native_exit": 0,
+    "status": "applied",
+    "soak_seconds": 189.765,
+    "qualification_id": "76a2967b-bd82-46e1-a45f-f6e331600d56",
+    "expires_at": "2027-01-12T05:30:50.081958Z"
+  },
+  "report": "docs/verification/2026-12-13-certificate-agent-pilot.md"
+}

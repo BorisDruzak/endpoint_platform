@@ -1,0 +1,15 @@
+{
+  "version": "3.2.316",
+  "verified_utc": "2026-12-13T05:09:42Z",
+  "setup": {
+    "download_published": true,
+    "release_id": "15647387-c1ab-439f-910a-a2d36dec748d",
+    "source_commit": "0fe9d0b7d5f97ecf81513276ddbf208fa2e04a02",
+    "sha256": "8b6b73b4e172cc70bf7dc18c168d764a689d08df971d3b97520964cf9f7308fe",
+    "msi_sha256": "1773ecdf39e0c8210ddac8f516d36fd7e88176458b79b8a14f4c38248a6c0afe"
+  },
+  "full_setup_update": {
+    "release_id": "15f3c901-ae98-4eb7-bb41-20e4cf18e890"
+  },
+  "observation": "Existing primary in the production catalog, unchanged by the pilot."
+}
