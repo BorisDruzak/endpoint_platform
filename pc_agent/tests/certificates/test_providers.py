@@ -1,4 +1,4 @@
-"""No native store, interactive user or real certificate is used by these tests."""
+"""Synthetic contexts and isolated memory stores only, never a system store."""
 from __future__ import annotations
 
 import ctypes as c
@@ -15,6 +15,7 @@ from unittest.mock import Mock
 import pytest
 
 from pc_agent.certificates import providers, providers_ipc as ipc, providers_native as capi, providers_worker as worker
+from pc_agent.certificates.providers_native import _bind as bind_memory_api
 
 
 @pytest.fixture(autouse=True)
@@ -24,6 +25,16 @@ def isolation(monkeypatch):
     monkeypatch.setattr(capi, "_bind", lambda: pytest.fail("native stores forbidden"))
     monkeypatch.setattr(ipc, "run_worker", lambda **_: pytest.fail("child not mocked"))
     monkeypatch.setattr(providers, "run_worker", lambda **_: pytest.fail("child not mocked"))
+
+
+@pytest.mark.skipif(not hasattr(c, "WinDLL"), reason="Windows crypt32")
+def test_native_memory_store_end_is_unsigned_dword():
+    # Keep read_store() blocked by the isolation fixture. Provider 2 is
+    # CERT_STORE_PROV_MEMORY, with CERT_STORE_CREATE_NEW_FLAG and no store name.
+    api, last_error = bind_memory_api()
+    store = api.CertOpenStore(2, 0, None, 0x2000, None)
+    assert store
+    assert capi._enumerate(api, store, last_error) == ("complete", None, [])
 
 
 def context(raw=b"synthetic object", serial=b"\x80\x00"):

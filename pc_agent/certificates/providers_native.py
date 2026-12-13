@@ -68,10 +68,16 @@ def _entry(context: _Context) -> dict:
     ).model_dump(mode="json")
 
 
+def _windows_last_error() -> int:
+    # ctypes exposes signed C long values. Restore the DWORD before comparing
+    # high-bit CryptoAPI results such as CRYPT_E_NOT_FOUND at end of store.
+    return c.c_uint32(c.get_last_error()).value
+
+
 def _bind():
     if os.name == "nt":
         api = c.WinDLL("crypt32.dll", use_last_error=True, winmode=0x800)  # System32
-        last_error = c.get_last_error
+        last_error = _windows_last_error
     else:
         api = c.CDLL(str(CSP_LIBRARY))
         last_error = api.GetLastError
