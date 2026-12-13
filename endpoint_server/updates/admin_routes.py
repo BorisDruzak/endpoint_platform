@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import UUID
@@ -10,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Security,
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyCookie
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
-from sqlalchemy import and_, case, func, select
+from sqlalchemy import and_, case, func, select, text
 from sqlalchemy.orm import aliased
 
 from endpoint_contracts import UpdateBuildManifestV1, UpdateRolloutCreateV1
@@ -25,8 +27,10 @@ from endpoint_server.auth.admin_sessions import (
 from endpoint_server.console.fleet import PRESENCE_TTL
 from endpoint_server.db.models import Device, DeviceSession, UpdateBuild, UpdateReport, UpdateRollout, UpdateTarget
 from endpoint_server.installation_lifecycle.models import InstallationState
+from endpoint_server.setup_updates.routes import revalidate_admin
 
 from .errors import (
+    RolloutBlocker,
     UpdateConflict,
     UpdateError,
     UpdateNotFound,
@@ -51,6 +55,8 @@ from .admin_contracts import (
     UnrequestedBulkCancellationReceipt,
 )
 from .admin_transaction import NOT_APPLIED
+from .agent_routes import _artifact_path
+from .auto_policy import CoreAutoPolicy, PolicyChange, configure_policy
 from .bulk_cancellation import bulk_cancellation_context, cancel_unrequested_bulk
 
 
@@ -278,6 +284,60 @@ async def _target_counts(session, rollout_ids: list[UUID]) -> dict[UUID, dict[st
     for rollout_id, target_status, count in rows:
         counts[rollout_id][target_status] = count
     return counts
+
+
+@router.get("/automatic")
+async def list_core_policies(
+    request: Request,
+    _: Annotated[AdminPrincipal, Depends(require_admin)],
+) -> dict[str, object]:
+    async with request.app.state.session_provider() as session:
+        rows = (await session.execute(
+            select(CoreAutoPolicy, UpdateBuild).join(UpdateBuild).order_by(CoreAutoPolicy.platform)
+        )).all()
+        return {"data": [{
+            "platform": policy.platform, "build_id": policy.build_id, "version": build.version,
+            "channel": build.channel, "revision": policy.revision, "enabled": policy.enabled,
+            "max_parallel": policy.max_parallel, "stage": policy.stage,
+            "canary_id": policy.canary_id, "verified_at": policy.verified_at, "checked_at": policy.checked_at,
+        } for policy, build in rows]}
+
+
+def _served_build_matches(build: UpdateBuild, settings) -> bool:
+    expected = f"{settings.public_base_url}/agent/v1/updates/artifacts/{build.build_identifier}"
+    if build.artifact_url != expected:
+        return False
+    try:
+        artifact = _artifact_path(settings.artifact_root, build.artifact_identifier)
+        if not artifact or artifact.stat().st_size != build.size:
+            return False
+        with artifact.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest() == build.sha256_digest
+    except OSError:
+        return False
+
+
+@router.post("/automatic")
+async def change_core_policy(
+    body: PolicyChange, request: Request,
+    principal: Annotated[AdminPrincipal, Depends(require_admin_update_scope)],
+) -> dict[str, int]:
+    async def apply(session):
+        if session.bind.dialect.name == "postgresql":
+            await session.execute(text("SET LOCAL lock_timeout = '5s'"))
+            await session.execute(text("SET LOCAL statement_timeout = '10s'"))
+        if body.enabled:
+            build = await session.get(UpdateBuild, body.build_id)
+            if not build:
+                raise UpdateNotFound("update build not found")
+            if not await asyncio.to_thread(_served_build_matches, build, request.app.state.settings):
+                raise UpdateRolloutBlocked(RolloutBlocker.ARTIFACT_UNAVAILABLE)
+        policy = await configure_policy(session, body, principal.user.id, audit_request_id(request))
+        await revalidate_admin(request, session, principal)
+        return {"revision": policy.revision}
+
+    async with request.app.state.session_provider() as session:
+        return await _commit_mutation(session, apply(session))
 
 
 @router.get("/builds")

@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { ApiError, request, type UpdateObservability } from './api'
 import { FullSetupPage } from './FullSetupPage'
+import { CoreAutoPolicyPage } from './CoreAutoPolicyPage'
 
 type Build = {
   id: string; build_identifier: string; version: string; platform: string; channel: string
@@ -225,7 +226,11 @@ export function UpdatesPage({ canWrite }: { canWrite: boolean }) {
   }
   return <>
     <div className="page-heading"><div><p className="eyebrow">ОБНОВЛЕНИЯ</p><h1>Релизы и обновления</h1><p className="muted">Неизменяемые сборки и состояние развёртывания</p></div><button onClick={() => setRevision(value => value + 1)}>Обновить</button></div>
-    <nav className="tabs" aria-label="Разделы обновлений"><button className={tab === 'builds' ? 'selected' : ''} onClick={() => setTab('builds')}>Релизы агента</button><button className={tab === 'rollouts' ? 'selected' : ''} onClick={() => setTab('rollouts')}>Развёртывания</button><button className={tab === 'history' ? 'selected' : ''} onClick={() => setTab('history')}>История</button><button className={tab === 'setup' ? 'selected' : ''} onClick={() => setTab('setup')}>Полный Setup</button></nav>
+    <nav className="tabs" aria-label="Разделы обновлений"><button className={tab === 'builds' ? 'selected' : ''} onClick={() => setTab('builds')}>Релизы агента</button><button className={tab === 'rollouts' ? 'selected' : ''} onClick={() => setTab('rollouts')}>Развёртывания</button><button className={tab === 'history' ? 'selected' : ''} onClick={() => setTab('history')}>История</button><button className={tab === 'setup' ? 'selected' : ''} onClick={() => setTab('setup')}>Полный Setup</button><button className={tab === 'automatic' ? 'selected' : ''} onClick={() => setTab('automatic')}>Автообновление Core</button></nav>
+    {tab === 'automatic' && loaded && <CoreAutoPolicyPage canWrite={canWrite} revision={revision}
+      builds={builds} offset={buildOffset} total={totalBuilds} onPage={setBuildOffset}
+      onChanged={() => setRevision(value => value + 1)}
+      onPilot={id => { setTab('rollouts'); setDetailId(id); setTargetOffset(0) }} />}
     {tab === 'setup' && <FullSetupPage canWrite={canWrite} initialDevice={searchParams.get('device') ?? ''} revision={revision} />}
     {error && <div className="panel error" role="alert">{error} <button onClick={() => setRevision(value => value + 1)}>Повторить</button></div>}
     {!loaded && <p aria-live="polite">Загрузка обновлений…</p>}

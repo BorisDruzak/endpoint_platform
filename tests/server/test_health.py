@@ -403,7 +403,7 @@ def test_worker_module_fails_closed_when_runtime_settings_are_missing() -> None:
 @pytest.fixture
 def isolated_maintenance_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
     # These transaction-domain tests exercise cleanup, expiry and analytics.
-    # Setup preparation/fleet transactions have their own scheduler tests.
+    # Setup and Core admission have separate transaction tests.
     from endpoint_server import worker
 
     async def preparation_noop(session):
@@ -414,7 +414,7 @@ def isolated_maintenance_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
         del provider
 
     async def isolated_transaction(provider, job, **kwargs):
-        if job is fleet_noop:
+        if job is fleet_noop or getattr(job, "func", None) is worker.schedule_core:
             return None
         return await transactional_job(provider, job, **kwargs)
 

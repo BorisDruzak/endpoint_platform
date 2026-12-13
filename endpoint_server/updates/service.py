@@ -552,9 +552,9 @@ async def _lock_assignable_devices(
         raise UpdateConflict("one or more devices already have an active full Setup update")
 
 
-async def _require_successful_canary(session: AsyncSession, build_id: UUID) -> None:
+async def _latest_canary(session: AsyncSession, build_id: UUID) -> UpdateRollout | None:
     # Callers hold the build lock, which also serializes target reports and new waves.
-    canary = await session.scalar(
+    return await session.scalar(
         select(UpdateRollout)
         .where(
             UpdateRollout.build_id == build_id,
@@ -566,6 +566,10 @@ async def _require_successful_canary(session: AsyncSession, build_id: UUID) -> N
         .with_for_update()
         .execution_options(populate_existing=True)
     )
+
+
+async def _require_successful_canary(session: AsyncSession, build_id: UUID) -> None:
+    canary = await _latest_canary(session, build_id)
     if canary is None or canary.status != "completed":
         raise UpdateRolloutBlocked(RolloutBlocker.CANARY_NOT_SUCCESSFUL)
     statuses = await session.scalars(select(UpdateTarget.status).where(UpdateTarget.rollout_id == canary.id))
@@ -658,6 +662,7 @@ async def _create_active_rollout(
     actor_id: str,
     request_id: str,
     now: datetime,
+    actor_kind: str = "admin",
 ) -> UpdateRollout:
     await _lock_assignable_devices(session, device_ids)
     await _require_compatible_channel(session, build, device_ids)
@@ -677,7 +682,7 @@ async def _create_active_rollout(
     session.add(rollout)
     await append_audit_event(
         session,
-        actor_kind="admin",
+        actor_kind=actor_kind,
         actor_identifier=actor_id,
         action="updates.rollout_created",
         object_kind="update_rollout",
@@ -710,7 +715,7 @@ async def _create_active_rollout(
         session.add(target)
         await append_audit_event(
             session,
-            actor_kind="admin",
+            actor_kind=actor_kind,
             actor_identifier=actor_id,
             action="updates.target_assigned",
             object_kind="update_target",

@@ -30,7 +30,7 @@ from tests.server.test_update_postgresql import update_migration_database_urls
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-EXPECTED_SCHEMA_HEAD = "0064_core_update_waiting_reason"
+EXPECTED_SCHEMA_HEAD = "0065_core_auto_policy"
 
 
 pytestmark = pytest.mark.usefixtures("preserve_migration_loggers")
@@ -155,7 +155,8 @@ def test_migration_history_has_exactly_one_head() -> None:
     )
 
     assert script.get_heads() == [EXPECTED_SCHEMA_HEAD]
-    assert script.get_revision(EXPECTED_SCHEMA_HEAD).down_revision == "0063_collection_elapsed"
+    assert script.get_revision(EXPECTED_SCHEMA_HEAD).down_revision == "0064_core_update_waiting_reason"
+    assert script.get_revision("0064_core_update_waiting_reason").down_revision == "0063_collection_elapsed"
     assert script.get_revision("0063_collection_elapsed").down_revision == "0062_delivery_timestamps"
     assert script.get_revision("0062_delivery_timestamps").down_revision == "0061_workstation_diagnostics"
     assert script.get_revision("0061_workstation_diagnostics").down_revision == "0060_peripheral_summary_steps"

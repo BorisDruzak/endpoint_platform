@@ -5,10 +5,12 @@ from uuid import UUID
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -145,3 +147,24 @@ class UpdateReport(OwnershipRecord, Base):
     reported_version: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     safe_code: Mapped[str | None] = mapped_column(String(128))
+
+
+class CoreAutoPolicy(Base):
+    __tablename__ = "core_auto_policies"
+    __table_args__ = (
+        CheckConstraint("platform IN ('windows_amd64', 'linux_amd64')", name="ck_core_auto_platform"),
+        CheckConstraint("revision > 0", name="ck_core_auto_revision"),
+        CheckConstraint("max_parallel BETWEEN 1 AND 5", name="ck_core_auto_parallel"),
+    )
+
+    platform: Mapped[str] = mapped_column(String(64), primary_key=True)
+    build_id: Mapped[UUID] = mapped_column(ForeignKey("update_builds.id"))
+    canary_id: Mapped[UUID] = mapped_column(ForeignKey("update_rollouts.id"))
+    revision: Mapped[int] = mapped_column(Integer)
+    enabled: Mapped[bool] = mapped_column(Boolean)
+    max_parallel: Mapped[int] = mapped_column(Integer)
+    stage: Mapped[str] = mapped_column(String(32))
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cursor_id: Mapped[UUID | None]

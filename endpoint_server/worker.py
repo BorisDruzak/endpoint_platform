@@ -7,6 +7,7 @@ import logging
 import shutil
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -35,6 +36,7 @@ from endpoint_server.activity.analytics_store import (
 )
 from endpoint_server.setup_updates.preparation import advance_preparations, setup_preparation_backlog_age
 from endpoint_server.setup_updates.scheduler import FleetScheduleBatch, schedule_one_with_backlog
+from endpoint_server.updates.auto_policy import schedule_core
 from tools.release.inventory_deployments import read_deployed_release_space
 
 
@@ -314,6 +316,10 @@ async def run_worker(
                 continue_if=lambda result: isinstance(result, FleetScheduleBatch) and result.evaluated,
                 committed_backlog=_committed_batch_backlog_age,
             )
+            for platform in ("windows_amd64", "linux_amd64"):
+                await jobs.run(
+                    f"schedule_core_{platform}", partial(schedule_core, platform=platform), due_at=tick,
+                )
             # 256 user-days per tick, one commit per batch.
             await jobs.run("rebuild_daily", lambda session: rebuild_daily(
                 session, policy=settings.activity_analytics,

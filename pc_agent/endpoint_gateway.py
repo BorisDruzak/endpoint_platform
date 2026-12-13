@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -94,6 +95,33 @@ async def _download_gateway_artifact(
     *,
     endpoint_origin: str | None = None,
     credential_source=None,
+) -> tuple[str, int]:
+    """Retry only interrupted transfers, within one poll and one total budget."""
+    async with asyncio.timeout(CORE_ARTIFACT_TOTAL_SECONDS):
+        delays = iter((2, 8))
+        while True:
+            try:
+                return await _download_once(
+                    session, item, destination, endpoint_origin=endpoint_origin,
+                    credential_source=credential_source,
+                )
+            except (aiohttp.ClientResponseError, aiohttp.ServerDisconnectedError, aiohttp.ClientPayloadError) as error:
+                # Socket idle deadlines still yield to the normal polling loop.
+                if isinstance(error, aiohttp.ClientResponseError) and error.status not in {408, 502, 503, 504}:
+                    raise
+                delay = next(delays, None)
+                if delay is None:
+                    raise
+                await asyncio.sleep(delay)
+
+
+async def _download_once(
+    session: aiohttp.ClientSession,
+    item: EndpointRecommendation,
+    destination: Path,
+    *,
+    endpoint_origin: str | None,
+    credential_source,
 ) -> tuple[str, int]:
     """Stream a controller-hosted artifact through the existing pinned TLS session."""
     origin_scheme, origin_netloc = _endpoint_origin(endpoint_origin)

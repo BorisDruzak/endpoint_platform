@@ -110,6 +110,41 @@ class _ArtifactSession:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failures", [1, 3])
+@pytest.mark.parametrize("platform,archive", [("linux_amd64", "tar.gz"), ("windows_amd64", "zip")])
+async def test_interrupted_transfer_retries_only_verified_bytes(tmp_path, monkeypatch, failures, platform, archive):
+    import aiohttp
+    from dataclasses import replace
+    from unittest.mock import AsyncMock, call
+
+    session = _ArtifactSession(b"verified ALT artifact")
+    destination = tmp_path / f"candidate.{archive}"
+    sleep = AsyncMock()
+    monkeypatch.setattr(endpoint_gateway, "_credential", lambda: "device-token")
+    monkeypatch.setattr(endpoint_gateway.asyncio, "sleep", sleep)
+
+    async def stream(_size):
+        if len(session.requests) <= failures:
+            yield b"partial"
+            raise aiohttp.ServerDisconnectedError()
+        yield b"verified ALT artifact"
+
+    monkeypatch.setattr(session._response, "iter_chunked", stream)
+    item = replace(_recommendation(), platform=platform, archive_type=archive, artifact_name=destination.name)
+    download = endpoint_gateway._download_gateway_artifact(session, item, destination)
+    if failures == 3:
+        with pytest.raises(aiohttp.ServerDisconnectedError):
+            await download
+        assert not destination.exists()
+    else:
+        await download
+        assert destination.read_bytes() == b"verified ALT artifact"
+    assert sleep.await_args_list == [call(2), call(8)][:failures]
+    assert len(session.requests) == min(failures + 1, 3)
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["capacity", "file_fsync"])
 async def test_gateway_disk_failure_prevents_artifact_publication(tmp_path, monkeypatch, failure):
     import errno
@@ -174,6 +209,7 @@ async def test_gateway_download_accepts_only_endpoint_artifacts_with_matching_di
             EndpointRecommendation(**{**_recommendation().__dict__, "size": 1}),
             tmp_path / "wrong-size.tar.gz",
         )
+    assert len(session.requests) == 2  # A digest/size failure is never retried.
     assert not (tmp_path / ".wrong-size.tar.gz.tmp").exists()
     assert not (tmp_path / "wrong-size.tar.gz").exists()
 

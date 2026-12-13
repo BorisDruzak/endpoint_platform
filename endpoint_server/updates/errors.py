@@ -24,6 +24,9 @@ class UpdateStateError(UpdateError):
 
 
 class RolloutBlocker(StrEnum):
+    SETUP_ONLY = "core_setup_only"
+    ARTIFACT_UNAVAILABLE = "core_artifact_unavailable"
+    PILOT_UNAVAILABLE = "core_pilot_unavailable"
     ALT_REQUIRES_CANARY_CHANNEL = "alt_core_requires_canary_channel"
     CANARY_NOT_SUCCESSFUL = "core_canary_not_successful"
     PLATFORM_MISMATCH = "core_target_platform_mismatch"
