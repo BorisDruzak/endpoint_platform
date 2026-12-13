@@ -27,18 +27,17 @@ from endpoint_server.gateway.presence_service import PresenceService
 from endpoint_server.main import create_app
 from tests.gateway.conftest import agent_hello
 from tests.server.test_enrollment_request_api import PEPPER, _settings
-from tests.server.test_update_postgresql import _alembic_config, isolated_update_migration_database_urls
+from tests.server import test_update_postgresql as migration_support
 
 
+isolated_update_migration_database_urls = migration_support.isolated_update_migration_database_urls
 pytestmark = pytest.mark.usefixtures("preserve_migration_loggers")
 
 
 def test_inventory_assignment_has_one_claim_owner_and_returns_connected_device(isolated_update_migration_database_urls):
     url, _ = isolated_update_migration_database_urls
-    config = _alembic_config(url)
-    command.upgrade(config, "0058_setup_windows_profile")
-    command.downgrade(config, "0051_staging_linux_worktime")
-    command.upgrade(config, "0058_setup_windows_profile")
+    config = migration_support._alembic_config(url)
+    command.upgrade(config, "head")
 
     async def scenario():
         provider = AsyncSessionProvider(url)
@@ -147,5 +146,32 @@ def test_inventory_assignment_has_one_claim_owner_and_returns_connected_device(i
             await provider.close()
 
     asyncio.run(scenario())
+
+
+def test_inventory_downgrade_preserves_installation_authority(isolated_update_migration_database_urls):
+    # Exercise the historical rollback boundary before forward-only migration 0060.
+    url, _ = isolated_update_migration_database_urls
+    config = migration_support._alembic_config(url)
+    command.upgrade(config, "0058_setup_windows_profile")
+    command.downgrade(config, "0051_staging_linux_worktime")
+    command.upgrade(config, "0058_setup_windows_profile")
+
+    async def issue_assignment():
+        provider = AsyncSessionProvider(url)
+        try:
+            async with provider() as session:
+                owner = ServiceClient(client_identifier="inventory-fixture", display_name="Inventory Fixture")
+                session.add(owner)
+                await session.flush()
+                now = datetime.now(UTC)
+                session.add(InventoryInstallationAssignment(
+                    installation_digest="a" * 64, fingerprint_digest="b" * 64, platform="windows",
+                    service_client_id=owner.id, issued_at=now, expires_at=now + timedelta(minutes=2),
+                ))
+                await session.commit()
+        finally:
+            await provider.close()
+
+    asyncio.run(issue_assignment())
     with pytest.raises(DBAPIError, match="Inventory installation authority must be preserved"):
         command.downgrade(config, "0051_staging_linux_worktime")
