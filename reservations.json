@@ -3139,7 +3139,40 @@
       "reserved_at": "2026-12-13T03:42:37.131167+00:00",
       "source_revision": "cdf5d1b495ef346b28563873a1bf1aadd385768e",
       "state": "reserved",
-      "version": "3.2.319"
+      "version": "3.2.319",
+      "windows_signed_build": {
+        "artifacts": {
+          "manifest": {
+            "filename": "EndpointAgentSetup-3.2.319-x64.release.json",
+            "sha256": "45b35f6af02a071806936462909787ae1c45571997c8073f1fc29ed3a8f8dfd4",
+            "size": 730
+          },
+          "msi": {
+            "filename": "EndpointAgent-3.2.319-x64.msi",
+            "sha256": "8dfe3eeba26fb2d52e5631fffcdec86bce00aead40d80ad010f00cf516d351b5",
+            "size": 155107328
+          },
+          "msi_manifest": {
+            "filename": "EndpointAgent-3.2.319-x64.release.json",
+            "sha256": "8393300e9c341ce2ac0f384d47f55b02546e63d3325e5206380b4eaf592d8f49",
+            "size": 366
+          },
+          "setup": {
+            "filename": "EndpointAgentSetup-3.2.319-x64.exe",
+            "sha256": "89927b4b26fdbc118f2fa53d21941621c4d62af32e37c83c4593bcecdcbd5df8",
+            "size": 202743144
+          }
+        },
+        "build_receipt_sha256": "b3001f47e677e1af161b6c8f39f0b3939fac50281a59818071958cc391f7978d",
+        "build_revision": "1810c5c02c48d97418023bc5165558499fe82e6a",
+        "msi_source_revision": "1810c5c02c48d97418023bc5165558499fe82e6a",
+        "product_code": "{9254F430-06AE-4BD0-A604-7AA9BEB35537}",
+        "publisher": "CN=Endpoint Platform Code Signing, OU=IT, O=Sosnadmin, L=Sosnovsky, S=Chelyabinsk, C=RU",
+        "publisher_thumbprint": "4D4C23389F5FF77BC4EB32044761019EAE8FB776",
+        "recorded_at": "2026-12-13T04:37:37.845454+00:00",
+        "request_id": "c3aa2250-0bf3-4dc4-a006-7ff169514233",
+        "version": "3.2.319"
+      }
     }
   ],
   "schema_version": 1
