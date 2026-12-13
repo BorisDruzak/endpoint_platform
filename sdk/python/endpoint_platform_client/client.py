@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 import re
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -39,12 +39,15 @@ from .models import (
     is_safe_profile,
 )
 from ._contracts import DeviceContextDiffV1
+from .certificates import CertificateEntry, CertificateEntryPage, CertificateScopePage, CertificateScopeSummary
 
 
 _READ_ATTEMPTS = 3
 _TRANSIENT_STATUS_CODES = frozenset((502, 503, 504))
 _MAX_BASELINE_HISTORY_LIMIT = 100
 _MAX_NETWORK_IDENTITY_PAGES = 100
+_MAX_CERTIFICATE_PAGES = 10_000
+_Page = TypeVar("_Page", CertificateScopePage, CertificateEntryPage)
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _INVENTORY_INSTALLATION_ID = re.compile(rf"inventory-{_UUID}-{_UUID}-[0-9a-f]{{32}}")
 _HARDWARE_FINGERPRINT = re.compile(r"sha256:[a-z0-9][a-z0-9._-]{1,248}")
@@ -110,6 +113,58 @@ class EndpointPlatformClient:
     def list_devices(self) -> list[Device]:
         data = self._get("/api/v1/devices")
         return self._validate(data, lambda value: _DeviceListResponse.model_validate(value)).data
+
+    def _certificate_pages(
+        self, path: str, limit: int, model: type[_Page],
+    ) -> Iterator[_Page]:
+        if type(limit) is not int or not 1 <= limit <= 250:
+            raise EndpointPlatformInvalidRequest()
+        seen: set[str] = set()
+        params = {"limit": str(limit)}
+        for _ in range(_MAX_CERTIFICATE_PAGES):
+            page = self._validate(self._get(path, params=params), model.model_validate)
+            cursor = page.next_cursor
+            if len(page.data) > limit or cursor in seen or (cursor and not page.data):
+                raise EndpointPlatformMalformedResponse()
+            yield page
+            if cursor is None:
+                return
+            seen.add(cursor)
+            params = {"limit": str(limit), "cursor": cursor}
+        raise EndpointPlatformMalformedResponse()
+
+    def list_certificate_scopes(self, *, limit: int = 100) -> list[CertificateScopeSummary]:
+        """Return every granted scope, including devices with no confirmed scope yet."""
+        scopes = []
+        seen = set()
+        for page in self._certificate_pages("/api/v1/certificate-inventory/scopes", limit, CertificateScopePage):
+            for scope in page.data:
+                key = (scope.device_id, scope.scope_id)
+                if key in seen:
+                    raise EndpointPlatformMalformedResponse()
+                seen.add(key)
+                scopes.append(scope)
+        return scopes
+
+    def iter_certificate_entries(self, snapshot_id: UUID, *, limit: int = 100) -> Iterator[CertificateEntry]:
+        """Exhaust successfully before applying the snapshot. A 410 requires fresh scopes."""
+        if not isinstance(snapshot_id, UUID):
+            raise EndpointPlatformInvalidRequest()
+        path = f"/api/v1/certificate-inventory/snapshots/{snapshot_id}/entries"
+        identity = None
+        fingerprints: set[str] = set()
+        for page in self._certificate_pages(path, limit, CertificateEntryPage):
+            current = (page.device_id, page.scope_id, page.revision, page.observed_at, page.entry_count)
+            if page.snapshot_id != snapshot_id or (identity is not None and current != identity):
+                raise EndpointPlatformMalformedResponse()
+            identity = current
+            count = len(fingerprints) + len(page.data)
+            if count > page.entry_count or (count == page.entry_count) != (page.next_cursor is None):
+                raise EndpointPlatformMalformedResponse()
+            fingerprints.update(entry.fingerprint_sha256 for entry in page.data)
+            if len(fingerprints) != count:
+                raise EndpointPlatformMalformedResponse()
+            yield from page.data
 
     def list_agent_network_identities(self) -> list[AgentNetworkIdentity]:
         """Read every bounded safe network-identity page with cursor-loop protection."""
@@ -325,7 +380,10 @@ class EndpointPlatformClient:
             if response.status_code in _TRANSIENT_STATUS_CODES and attempt + 1 < attempts:
                 continue
             if response.status_code < 200 or response.status_code >= 300:
-                raise EndpointPlatformResponseError(response.status_code)
+                raise EndpointPlatformResponseError(
+                    response.status_code,
+                    retry_after=response.headers.get("Retry-After") if response.status_code == 429 else None,
+                )
             try:
                 return response.json()
             except ValueError:

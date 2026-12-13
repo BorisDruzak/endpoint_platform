@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 
 import aiohttp
+from endpoint_contracts.certificates import CAPABILITY as CERTIFICATE_CAPABILITY
 from endpoint_contracts.gateway_ws import COMMAND_JOURNAL_FEATURE, EndpointPolicyAckV1, EndpointPolicyDeliveryV1
 
 if TYPE_CHECKING:
@@ -203,7 +204,13 @@ def _default_dependencies(
 
     diagnostic_evidence = _strict_wss_diagnostic_evidence(settings)
 
+    certificate_session = None
+
     async def after_gateway_hello(hello):
+        nonlocal certificate_session
+        certificate_session = (
+            hello.session_id if CERTIFICATE_CAPABILITY in getattr(hello, "effective_capabilities", ()) else None
+        )
         if diagnostic_evidence is not None:
             await asyncio.to_thread(diagnostic_evidence.record_gateway_ready)
         if staged_writer is not None:
@@ -595,9 +602,13 @@ def _default_dependencies(
             and settings.transport_mode == "gateway_wss"
             and isinstance(transport, WebSocketGatewayTransport)
         ):
+            tasks = []
+            if certificate_session is not None and not settings.migration_http_pull_fallback:
+                from pc_agent.certificates.client import serve
+                tasks.append(serve(settings, credential, certificate_session))
             if os.name == "nt" or 'endpoint.policy.v1' in policy_features:
                 activity_dispatch.begin_connection()
-                tasks = [worktime_companion.serve(settings, credential)]
+                tasks.append(worktime_companion.serve(settings, credential))
                 if os.name == "nt":
                     tasks.append(_serve_windows_device_binding(settings, credential))
                 elif not settings.package_managed_updates:
@@ -615,7 +626,6 @@ def _default_dependencies(
                     sensor_health_runtime.begin_connection()
                     tasks.append(sensor_health_runtime.send_forever(transport))
                 return tuple(tasks)
-            tasks = []
             if not settings.package_managed_updates:
                 tasks.append(_periodic_https_update_checks(settings, credential, _EndpointHttpPullState()))
             if power_runtime is not None:
@@ -851,6 +861,8 @@ def _load_hello(settings: object) -> AgentHelloV1:
     )
     if settings.transport_mode == "gateway_wss" and cups_actions_available():
         values["capabilities"] = [*hello.capabilities, *CUPS_ACTION_PARAMETERS]
+    if settings.transport_mode == 'gateway_wss' and not settings.migration_http_pull_fallback:
+        values['capabilities'] = [*values.get('capabilities', hello.capabilities), CERTIFICATE_CAPABILITY]
     return hello.model_copy(update=values)
 
 

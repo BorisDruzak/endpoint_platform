@@ -9,6 +9,7 @@ from endpoint_contracts.endpoint_policy import EndpointPolicyV1
 from endpoint_contracts.security_events import SecurityEventV1
 from endpoint_contracts.worktime_companion import CompanionReplyV1
 from pc_agent.browser_protocol import BrowserBridgeAckV1
+from pc_agent.certificates.providers_ipc import Reply as CertificateReply, is_certificate_frame, sensor_frame
 from pc_agent.activity_ingress import (
     ActivityIngress as SharedActivityIngress, BrowserHeartbeatFact, _ack,
 )
@@ -42,7 +43,7 @@ def handle_local_sensor_connection(
     on_observation: Callable[[ActivityObservationV1], None],
     on_security_event: Callable[[SecurityEventV1], bool] | None = None,
     received_at: datetime | None = None,
-) -> BrowserBridgeAckV1 | None:
+) -> BrowserBridgeAckV1 | CertificateReply | CompanionReplyV1 | None:
     """Read exactly one frame, then impersonate its writer before projection."""
     try:
         payload = read_pipe_frame(pipe_handle)
@@ -67,7 +68,7 @@ def handle_local_sensor_payload(
     on_security_event: Callable[[SecurityEventV1], bool] | None = None,
     received_at: datetime | None = None,
     companion_handler=None,
-) -> BrowserBridgeAckV1 | CompanionReplyV1:
+) -> BrowserBridgeAckV1 | CompanionReplyV1 | CertificateReply:
     """Authorize the writer of an already-framed request before projection."""
     try:
         identity = authorize_pipe_client(pipe_handle)
@@ -75,6 +76,8 @@ def handle_local_sensor_payload(
         reply = _ack("IDENTITY_MISMATCH")
     else:
         try:
+            if is_certificate_frame(payload):
+                return sensor_frame(identity.user_sid, str(identity.token_session_id), payload)
             from pc_agent.worktime_companion import handle_request
             companion = handle_request(payload, user_login=resolve_user_login(identity), handler=companion_handler)
             if companion is not None:

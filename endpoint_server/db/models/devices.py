@@ -108,3 +108,4 @@ class DeviceSession(OwnershipRecord, Base):
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     source_address: Mapped[str | None] = mapped_column(String(45))
+    certificate_capable: Mapped[bool | None]

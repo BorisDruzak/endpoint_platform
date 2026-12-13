@@ -63,6 +63,7 @@ def run_user_sensor(
     send: Callable[[UserSessionSampleV1], object] = send_user_sample,
     wait: Callable[[float], bool],
     companion=None,
+    certificates=None,
 ) -> None:
     """Keep sampling after transient pipe/service failures until logoff or stop."""
     try:
@@ -77,6 +78,8 @@ def run_user_sensor(
             send(sample)
             if companion is not None and sample.desktop_state == 'UNLOCKED':
                 companion.tick()
+            if certificates is not None:
+                certificates(_companion_exchange)
         except (OSError, LocalIpcRejected, ValidationError, win32_error):
             pass
         if wait(SAMPLE_INTERVAL_SECONDS):
@@ -108,10 +111,11 @@ def main() -> int:
         return 0
     handle, close = mutex
     try:
+        from pc_agent.certificates.providers_ipc import sensor_tick
         from pc_agent.platform.worktime_user import UserCompanion
         from .worktime_notification import notify
         run_user_sensor(WindowsSessionProbe(), wait=Event().wait,
-            companion=UserCompanion(_companion_exchange, notify))
+            companion=UserCompanion(_companion_exchange, notify), certificates=sensor_tick)
     except KeyboardInterrupt:
         return 0
     finally:

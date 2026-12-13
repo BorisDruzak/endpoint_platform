@@ -130,6 +130,8 @@ _SERVICE_OPERATION_PATHS = (
 )
 
 _SERVICE_CONTEXT_PATHS = (
+    "/api/v1/certificate-inventory/scopes",
+    "/api/v1/certificate-inventory/snapshots/{snapshot_id}/entries",
     "/api/v1/devices",
     "/api/v1/devices/context-summary",
     "/api/v1/devices/network-identities",
@@ -815,6 +817,8 @@ def _service_operation_openapi() -> dict[str, object]:
     application.include_router(module_capability_catalog_router)
     application.include_router(module_execution_router)
     application.include_router(context_router)
+    from endpoint_server.certificates.reader import router as certificate_router
+    application.include_router(certificate_router)
     application.include_router(device_binding_router)
     application.include_router(browser_sensor_public_router)
     generated = application.openapi()

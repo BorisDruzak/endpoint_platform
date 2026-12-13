@@ -48,6 +48,8 @@ Service clients receive least-privilege scopes:
   baseline comparison.
 - `context.collect` requests a non-diagnostic collection with an idempotency
   key and audit record.
+- `certificates.read` accesses the separate [certificate inventory service](CERTIFICATE_INVENTORY_API.md)
+  only for explicitly granted devices. It grants no collection rights.
 
 Keep service tokens in their configured private secret storage. Do not copy a
 bearer into ticket text, agent data, panel configuration, logs or diagnostics.

@@ -283,6 +283,14 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments == ["--certificate-store-worker"]:
+        from pc_agent.certificates.providers_worker import worker_main
+
+        if sys.platform == "linux":
+            from pc_agent.platform.linux.user_sensor_runtime import own_session
+
+            return worker_main(machine=False, user_session=own_session)
+        return worker_main(machine=True) if os.name == "nt" else 1
     if arguments == ["--gateway-command-worker"]:
         from pc_agent.runtime.command_worker import worker_main
 

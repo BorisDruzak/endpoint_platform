@@ -1646,6 +1646,182 @@ paths:
             "application/json":
               schema:
                 "$ref": "#/components/schemas/HTTPValidationError"
+  "/api/v1/certificate-inventory/scopes":
+    get:
+      tags:
+        - "certificate-inventory"
+      summary: "List Certificate Scopes"
+      description: "Read granted scopes, including devices with no known store or user yet."
+      operationId: "list_certificate_scopes_api_v1_certificate_inventory_scopes_get"
+      security:
+        -
+          ServiceBearer: []
+      parameters:
+        -
+          name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            maximum: 250
+            minimum: 1
+            default: 100
+            title: "Limit"
+        -
+          name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            anyOf:
+              -
+                type: "string"
+                minLength: 1
+                maxLength: 128
+                pattern: "^[A-Za-z0-9_-]+$"
+              -
+                type: "null"
+            title: "Cursor"
+      responses:
+        "200":
+          description: "Successful Response"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/CertificateScopePage"
+        "401":
+          description: "invalid_credential"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/CertificateReadError"
+        "403":
+          description: "missing_scope"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/CertificateReadError"
+        "422":
+          description: "invalid_request"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/CertificateReadError"
+        "429":
+          description: "rate_limited"
+          headers:
+            Retry-After:
+              schema:
+                type: "string"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/CertificateReadError"
+        "503":
+          description: "inventory_unavailable"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/CertificateReadError"
+      x-required-scopes:
+        - "certificates.read"
+  "/api/v1/certificate-inventory/snapshots/{snapshot_id}/entries":
+    get:
+      tags:
+        - "certificate-inventory"
+      summary: "List Certificate Entries"
+      description: "Read one immutable, complete snapshot. Recheck the device grant on every page."
+      operationId: "list_certificate_entries_api_v1_certificate_inventory_snapshots__snapshot_id__entries_get"
+      security:
+        -
+          ServiceBearer: []
+      parameters:
+        -
+          name: "snapshot_id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+            format: "uuid"
+            title: "Snapshot Id"
+        -
+          name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+            maximum: 250
+            minimum: 1
+            default: 100
+            title: "Limit"
+        -
+          name: "cursor"
+          in: "query"
+          required: false
+          schema:
+            anyOf:
+              -
+                type: "string"
+                minLength: 1
+                maxLength: 128
+                pattern: "^[A-Za-z0-9_-]+$"
+              -
+                type: "null"
+            title: "Cursor"
+      responses:
+        "200":
+          description: "Successful Response"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/CertificateEntryPage"
+        "401":
+          description: "invalid_credential"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/CertificateReadError"
+        "403":
+          description: "missing_scope"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/CertificateReadError"
+        "422":
+          description: "invalid_request"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/CertificateReadError"
+        "429":
+          description: "rate_limited"
+          headers:
+            Retry-After:
+              schema:
+                type: "string"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/CertificateReadError"
+        "503":
+          description: "inventory_unavailable"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/CertificateReadError"
+        "404":
+          description: "Snapshot unavailable to this client"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/CertificateReadError"
+        "410":
+          description: "Snapshot expired. Refresh scopes."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/CertificateReadError"
+      x-required-scopes:
+        - "certificates.read"
   "/api/v1/devices":
     get:
       tags:
@@ -11068,6 +11244,261 @@ components:
         - "observed_at"
         - "extension_seen_at"
       title: "BrowserDiagnosticObservationV1"
+    CertificateAttempt:
+      properties:
+        observed_at:
+          type: "string"
+          format: "date-time"
+          title: "Observed At"
+        status:
+          type: "string"
+          enum:
+            - "complete"
+            - "partial"
+            - "failed"
+            - "unsupported"
+            - "unavailable"
+            - "pending"
+            - "unknown"
+          title: "Status"
+        reason:
+          anyOf:
+            -
+              type: "string"
+              enum:
+                - "no_session"
+                - "provider_missing"
+                - "access_denied"
+                - "interaction_required"
+                - "timeout"
+                - "invalid_data"
+                - "limit_exceeded"
+            -
+              type: "null"
+          title: "Reason"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "observed_at"
+        - "status"
+        - "reason"
+      title: "CertificateAttempt"
+    CertificateEntry:
+      properties:
+        fingerprint_sha256:
+          type: "string"
+          pattern: "^[a-f0-9]{64}$"
+          title: "Fingerprint Sha256"
+        serial_hex:
+          type: "string"
+          pattern: "^[A-F0-9]{1,128}$"
+          title: "Serial Hex"
+        subject_display:
+          type: "null"
+          title: "Subject Display"
+        issuer_display:
+          type: "null"
+          title: "Issuer Display"
+        not_before:
+          type: "string"
+          pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$"
+          title: "Not Before"
+        not_after:
+          type: "string"
+          pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$"
+          title: "Not After"
+        signature_algorithm_oid:
+          type: "string"
+          maxLength: 96
+          pattern: "^[012](\\.(0|[1-9][0-9]*))+$"
+          title: "Signature Algorithm Oid"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "fingerprint_sha256"
+        - "serial_hex"
+        - "subject_display"
+        - "issuer_display"
+        - "not_before"
+        - "not_after"
+        - "signature_algorithm_oid"
+      title: "CertificateEntry"
+    CertificateEntryPage:
+      properties:
+        snapshot_id:
+          type: "string"
+          format: "uuid"
+          title: "Snapshot Id"
+        revision:
+          type: "integer"
+          minimum: 1.0
+          title: "Revision"
+        observed_at:
+          type: "string"
+          format: "date-time"
+          title: "Observed At"
+        entry_count:
+          type: "integer"
+          maximum: 500.0
+          minimum: 0.0
+          title: "Entry Count"
+        device_id:
+          type: "string"
+          format: "uuid"
+          title: "Device Id"
+        scope_id:
+          type: "string"
+          format: "uuid"
+          title: "Scope Id"
+        data:
+          items:
+            "$ref": "#/components/schemas/CertificateEntry"
+          type: "array"
+          maxItems: 250
+          title: "Data"
+        next_cursor:
+          anyOf:
+            -
+              type: "string"
+              maxLength: 128
+              minLength: 1
+              pattern: "^[A-Za-z0-9_-]+$"
+            -
+              type: "null"
+          title: "Next Cursor"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "snapshot_id"
+        - "revision"
+        - "observed_at"
+        - "entry_count"
+        - "device_id"
+        - "scope_id"
+        - "data"
+        - "next_cursor"
+      title: "CertificateEntryPage"
+    CertificateReadError:
+      properties:
+        code:
+          type: "string"
+          title: "Code"
+        correlation_id:
+          type: "string"
+          format: "uuid"
+          title: "Correlation Id"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "code"
+        - "correlation_id"
+      title: "CertificateReadError"
+    CertificateScopePage:
+      properties:
+        data:
+          items:
+            "$ref": "#/components/schemas/CertificateScopeSummary"
+          type: "array"
+          maxItems: 250
+          title: "Data"
+        next_cursor:
+          anyOf:
+            -
+              type: "string"
+              maxLength: 128
+              minLength: 1
+              pattern: "^[A-Za-z0-9_-]+$"
+            -
+              type: "null"
+          title: "Next Cursor"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "data"
+        - "next_cursor"
+      title: "CertificateScopePage"
+    CertificateScopeSummary:
+      properties:
+        device_id:
+          type: "string"
+          format: "uuid"
+          title: "Device Id"
+        scope_id:
+          anyOf:
+            -
+              type: "string"
+              format: "uuid"
+            -
+              type: "null"
+          title: "Scope Id"
+        store:
+          anyOf:
+            -
+              type: "string"
+              enum:
+                - "windows_machine_my"
+                - "windows_user_my"
+                - "alt_user_my"
+            -
+              type: "null"
+          title: "Store"
+        user_ref:
+          anyOf:
+            -
+              type: "string"
+              pattern: "^[a-f0-9]{64}$"
+            -
+              type: "null"
+          title: "User Ref"
+        last_attempt:
+          anyOf:
+            -
+              "$ref": "#/components/schemas/CertificateAttempt"
+            -
+              type: "null"
+        last_complete:
+          anyOf:
+            -
+              "$ref": "#/components/schemas/CertificateSnapshotReference"
+            -
+              type: "null"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "device_id"
+        - "scope_id"
+        - "store"
+        - "user_ref"
+        - "last_attempt"
+        - "last_complete"
+      title: "CertificateScopeSummary"
+    CertificateSnapshotReference:
+      properties:
+        snapshot_id:
+          type: "string"
+          format: "uuid"
+          title: "Snapshot Id"
+        revision:
+          type: "integer"
+          minimum: 1.0
+          title: "Revision"
+        observed_at:
+          type: "string"
+          format: "date-time"
+          title: "Observed At"
+        entry_count:
+          type: "integer"
+          maximum: 500.0
+          minimum: 0.0
+          title: "Entry Count"
+      additionalProperties: false
+      type: "object"
+      required:
+        - "snapshot_id"
+        - "revision"
+        - "observed_at"
+        - "entry_count"
+      title: "CertificateSnapshotReference"
     CollectionRequest:
       properties:
         profile:

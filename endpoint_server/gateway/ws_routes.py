@@ -91,6 +91,7 @@ _SUPPORTED_CAPABILITIES = frozenset(
         "context.diagnostic.collect",
         "context.inventory.collect",
         "context.session.collect",
+        "context.certificates.collect",
         *MODULE_CAPABILITY_REGISTRY,
         *CUPS_ACTION_PARAMETERS,
     }

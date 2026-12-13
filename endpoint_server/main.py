@@ -36,6 +36,7 @@ from endpoint_server.console.routes import (
     install_console_assets,
     router as console_router,
 )
+from endpoint_server.certificates import agent as certificate_agent, reader as certificate_reader
 from endpoint_server.context.routes import router as context_router
 from endpoint_server.db.session import SessionProvider, create_session_provider
 from endpoint_server.enrollment.agent_routes import router as enrollment_agent_router
@@ -257,6 +258,8 @@ def create_app(
     app.include_router(setup_updates_admin_router)
     app.include_router(setup_fleet_router)
     app.include_router(setup_updates_agent_router)
+    app.include_router(certificate_agent.router)
+    app.include_router(certificate_reader.router)
     app.include_router(context_router)
     if settings.endpoint_operations_api_enabled:
         app.include_router(operations_router)

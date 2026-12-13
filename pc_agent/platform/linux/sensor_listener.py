@@ -188,6 +188,11 @@ def create_activity_listener(*, ingress, policy_provider, on_observation,
         peer, current_credentials = authenticate_connection(connection)
         if current_credentials != credentials:
             raise LocalIpcRejected('IDENTITY_MISMATCH')
+        from pc_agent.certificates.providers_ipc import is_certificate_frame, sensor_frame
+        if is_certificate_frame(payload):
+            certificate = sensor_frame(str(peer.uid), peer.session.session_id, payload)
+            write_frame(connection, certificate.model_dump_json().encode('utf-8'))
+            return
         from pc_agent.worktime_companion import handle_request
         companion = handle_request(payload,
             user_login=peer.user_login if peer.session.active and not peer.session.locked else None,

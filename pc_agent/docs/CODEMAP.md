@@ -1,5 +1,21 @@
 # Endpoint Agent code map
 
+## Certificate inventory and automatic Core updates
+
+- `runtime/application.py` announces `context.certificates.collect` on strict
+  WSS. `certificates/client.py` uses that live session and the enrolled HTTPS
+  origin for typed plans and parts. The protected outbox stores only minimized
+  fields and a random local salt for device-specific user references.
+- `certificates/providers.py` discovers fixed MY stores. The authenticated
+  user-sensor channel in `certificates/providers_ipc.py` binds each lease to a
+  session. The fixed `--certificate-store-worker` mode of Core or the Windows
+  User Sensor isolates the native call. `providers_native.py` reads public
+  metadata only. Windows requires the current MSI-owned User Sensor.
+- `endpoint_gateway.py` retries interrupted Core downloads on both platforms.
+  The operator selects an exact pilot and concurrency in the Console. See
+  [Core policy](../../docs/runbooks/CORE_AUTO_POLICY.md) and
+  [inventory](../../docs/runbooks/CERTIFICATE_INVENTORY_API.md).
+
 ## Runtime boundary
 
 `runtime/lifecycle.py` assigns each Gateway WSS connection one command task and

@@ -20,6 +20,7 @@ from .service_tokens import (
 
 
 DEVICES_READ_SCOPE = "devices.read"
+CERTIFICATES_READ_SCOPE = "certificates.read"
 CONTEXT_READ_SCOPE = "context.read"
 CONTEXT_COLLECT_SCOPE = "context.collect"
 OPERATIONS_CREATE_SCOPE = "operations.create"

@@ -183,6 +183,8 @@ class PresenceService:
                     closed_at=None,
                     last_seen_at=now,
                     source_address=canonical_source,
+                    certificate_capable=(None if effective_capabilities is None else
+                                         'context.certificates.collect' in effective_capabilities),
                 )
                 session.add(gateway_session)
                 if effective_capabilities is not None:

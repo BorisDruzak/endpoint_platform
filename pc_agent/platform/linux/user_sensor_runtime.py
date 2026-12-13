@@ -31,8 +31,11 @@ def own_session():
 
 
 def send_user_sample(sample) -> BrowserBridgeAckV1:
+    from pc_agent.certificates.providers_ipc import sensor_tick
     envelope = LocalUserSessionEnvelopeV1(schema_version='local_sensor_envelope_v1', source='user_session', sample=sample)
-    return BrowserBridgeAckV1.model_validate_json(exchange(serialize_local_sensor_payload(envelope)))
+    reply = BrowserBridgeAckV1.model_validate_json(exchange(serialize_local_sensor_payload(envelope)))
+    sensor_tick(exchange)
+    return reply
 
 
 async def _stop_probe(probe):

@@ -1,6 +1,7 @@
 """Safe, TLS-verifying client for Endpoint Platform Device Context APIs."""
 
 from .client import EndpointPlatformClient
+from .certificates import CertificateEntry, CertificateScopeSummary, CertificateSnapshotReference
 from .provisioning import EndpointProvisioningClient, InstallClaim
 from .errors import (
     EndpointPlatformConfigurationError,
@@ -36,6 +37,9 @@ __all__ = [
     "AgentNetworkIdentityPage",
     "AgentNetworkProfile",
     "BaselineHistory",
+    "CertificateEntry",
+    "CertificateScopeSummary",
+    "CertificateSnapshotReference",
     "Collection",
     "CollectionDetails",
     "ContextComparison",

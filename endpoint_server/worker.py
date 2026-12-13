@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from endpoint_server.certificates.service import retain_scans
 from endpoint_server.config import Settings
 from endpoint_server.context.retention import (
     ContextCleanupBatch, cleanup_context_collections_with_backlog,
@@ -328,6 +329,7 @@ async def run_worker(
             )
             await _run_worktime_maintenance(provider, enabled=settings.worktime_enabled, jobs=jobs, due_at=tick)
             if loop.time() >= next_payload:
+                await jobs.run('retain_certificate_scans', retain_scans, due_at=next_payload)
                 for name, job in (
                     ("cleanup_raw_context_payloads", cleanup_raw_context_payloads_with_backlog),
                     ("cleanup_context_collections", cleanup_context_collections_with_backlog),
