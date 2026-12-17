@@ -4245,6 +4245,8 @@
     },
     {
       "after": "3.3.2",
+      "bound_at": "2026-12-17T09:39:10.802917+00:00",
+      "build_revision": "a661382d89670f075d999b5b657f12ecb7ff1e6e",
       "inventories": {
         "production": {
           "observed_at": "2026-12-17T09:32:17.731524+00:00",
