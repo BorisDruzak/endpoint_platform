@@ -4463,6 +4463,13 @@
     },
     {
       "after": "3.3.5",
+      "alt_unsigned_build": {
+        "build_receipt_sha256": "70affd4634a0a8cc720c5cc5d26e39c0b570c4998c2725c4b3b28f8a626a9a6b",
+        "build_revision": "32c8880f2b14bbcfa40a46bc13874a63b9014c80",
+        "recorded_at": "2026-12-23T08:07:34.718811+00:00",
+        "request_id": "2fc4b63e-a8f9-49d8-9e32-7b0cf4563124",
+        "version": "3.3.6"
+      },
       "bound_at": "2026-12-23T07:56:20.710976+00:00",
       "build_revision": "32c8880f2b14bbcfa40a46bc13874a63b9014c80",
       "inventories": {
