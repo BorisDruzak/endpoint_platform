@@ -4806,6 +4806,30 @@
     },
     {
       "after": "3.3.8",
+      "alt_enrollment_qualifications": {
+        "8e84f271-ff8f-4d76-b3d9-2c0f4aa626f1": {
+          "activity_collected_at": "2026-12-30T13:37:22.106827+00:00",
+          "baseline_snapshot_id": "7b0eb895-86da-40ec-80cf-b8a30631ca4d",
+          "build_revision": "32da996799c7f93de13c1ba2622d2812f34aa3e4",
+          "checked_at": "2026-12-30T13:37:25.054440+00:00",
+          "device_id": "f248f53e-f47e-4a25-8d1b-905d8491c54d",
+          "enrollment_request_id": "2dc9cbe8-6c32-4eff-9028-18f294983078",
+          "enrollment_status": "device_registered",
+          "kit_sha256": "6f815cea63afcb8a392419fd575da4468be8d9228070fa97f64e41909cb9d729",
+          "native_event_id": "3905a8b1-3c03-4ac1-92f5-ef6c2eae59c3",
+          "native_release_id": "e9c25803-e0d9-4bbc-b4a1-75ac360049a3",
+          "native_sequence": 1,
+          "platform": "alt",
+          "qualification_id": "8e84f271-ff8f-4d76-b3d9-2c0f4aa626f1",
+          "request_id": "f5955ec2-c370-480f-aef8-f754b30950ab",
+          "schema_version": 1,
+          "scope": "first_enrollment",
+          "session_id": "8ca71273-f403-4e14-b7dd-2d4b77412171",
+          "state": "accepted",
+          "valid_until": "2027-01-13T13:00:00+00:00",
+          "version": "3.3.9"
+        }
+      },
       "alt_unsigned_build": {
         "build_receipt_sha256": "11bb3d6394a77ac16d84ed97bff696f2465a23191664f7202b7b5b4c8a8933ac",
         "build_revision": "32da996799c7f93de13c1ba2622d2812f34aa3e4",
